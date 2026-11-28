@@ -65,6 +65,12 @@ struct EncoderBuild {
     ggml_tensor * pre_encode_mask_s1_in = nullptr;  // after conv0 relu
     ggml_tensor * pre_encode_mask_s2_in = nullptr;  // after conv2 relu
 
+    // Zapformer odd-length tail masks (non-null only when T_orig is not
+    // divisible by max downsampling factor).
+    ggml_tensor * zap_valid_mask_in = nullptr;  // [1, T_pad, 1] f32: 1 real / 0 pad
+    ggml_tensor * zap_attn_mask_in  = nullptr;  // [T_pad, 1, 1, 1] f32: 0 real / -INF pad
+    int           zap_T_orig        = 0;
+
     EncoderDumps  dumps{};
     ggml_cgraph * graph = nullptr;
 };

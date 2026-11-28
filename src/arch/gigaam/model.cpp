@@ -238,7 +238,7 @@ transcribe_status reset_compute_ctx(GigaamSession * gc) {
     gc->encoder_out = nullptr;
 
     ggml_init_params ip{};
-    ip.mem_size     = 4 * 1024 * 1024;
+    ip.mem_size     = 8 * 1024 * 1024;
     ip.mem_buffer   = nullptr;
     ip.no_alloc     = true;
     gc->compute_ctx = ggml_init(ip);
@@ -347,6 +347,24 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
             pos[i] = static_cast<int32_t>(i);
         }
         ggml_backend_tensor_set(eb.dumps.pos_emb, pos.data(), 0, pos.size() * sizeof(int32_t));
+    }
+
+    // Zapformer odd-length tail masks (when T_orig was padded to T_pad).
+    if (eb.zap_valid_mask_in != nullptr) {
+        const int64_t      T_pad = eb.zap_valid_mask_in->ne[1];
+        std::vector<float> vm(static_cast<size_t>(T_pad), 0.0f);
+        for (int i = 0; i < eb.zap_T_orig && i < T_pad; ++i) {
+            vm[static_cast<size_t>(i)] = 1.0f;
+        }
+        ggml_backend_tensor_set(eb.zap_valid_mask_in, vm.data(), 0, vm.size() * sizeof(float));
+    }
+    if (eb.zap_attn_mask_in != nullptr) {
+        const int64_t      T_pad = eb.zap_attn_mask_in->ne[0];
+        std::vector<float> am(static_cast<size_t>(T_pad), -std::numeric_limits<float>::infinity());
+        for (int i = 0; i < eb.zap_T_orig && i < T_pad; ++i) {
+            am[static_cast<size_t>(i)] = 0.0f;
+        }
+        ggml_backend_tensor_set(eb.zap_attn_mask_in, am.data(), 0, am.size() * sizeof(float));
     }
 
     const int64_t t_enc_start = ggml_time_us();
@@ -804,7 +822,9 @@ transcribe_status run_batch(transcribe_session *          session,
         // A batch whose longest clip needs more than one encoder window takes
         // the per-utterance path below, which windows each clip, so the
         // batched workspace stays bounded by n x one window.
-        if (plan_windows(enc_frames_for_mel(T_max)).n_windows() <= 1) {
+        // shortcut: Zapformer run_batch uses per-utterance loop instead of packed batching, upgrade when multi-utterance throughput matters.
+        if (gm->hparams.encoder_kind == EncoderKind::Conformer &&
+            plan_windows(enc_frames_for_mel(T_max)).n_windows() <= 1) {
             return run_batch_encode(gc, gm, mels, nf, n_mels, T_max, total_mel_us);
         }
     }

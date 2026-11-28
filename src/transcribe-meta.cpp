@@ -168,6 +168,30 @@ KvResult read_int32_array_kv(const gguf_context * ctx, const char * key, std::ve
     return KvResult::Ok;
 }
 
+KvResult read_float32_array_kv(const gguf_context * ctx, const char * key, std::vector<float> & out) {
+    const int64_t key_id = gguf_find_key(ctx, key);
+    if (key_id < 0) {
+        return KvResult::Absent;
+    }
+    if (gguf_get_kv_type(ctx, key_id) != GGUF_TYPE_ARRAY) {
+        return KvResult::BadType;
+    }
+    if (gguf_get_arr_type(ctx, key_id) != GGUF_TYPE_FLOAT32) {
+        return KvResult::BadType;
+    }
+    const size_t n    = gguf_get_arr_n(ctx, key_id);
+    const void * data = gguf_get_arr_data(ctx, key_id);
+    if (data == nullptr && n > 0) {
+        return KvResult::BadType;
+    }
+    std::vector<float> tmp(n);
+    if (n > 0) {
+        std::memcpy(tmp.data(), data, n * sizeof(float));
+    }
+    out = std::move(tmp);
+    return KvResult::Ok;
+}
+
 // ---------------------------------------------------------------------------
 // Higher-level required / optional KV helpers
 // ---------------------------------------------------------------------------
