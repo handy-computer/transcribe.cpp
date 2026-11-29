@@ -343,17 +343,11 @@ class BackendDevice:
     # Registry index for display. Exact model selection uses the BackendDevice
     # itself; indices are process-local and not stable across driver updates.
     index: Optional[int] = None
-    # The device's UUID as lower-case 8-4-4-4-12 hex (the backend's 16 bytes in
-    # order, as vulkaninfo and nvidia-smi print it), or None when unknown. Only
-    # Vulkan devices report one today. Not guaranteed unique among the listed
-    # devices (MoltenVK can report one UUID for distinct GPUs). Stable across
-    # processes and reboots, but may change with a driver update or when the
-    # card moves to another slot.
+    # Device UUID (lower-case 8-4-4-4-12 hex), or None (Vulkan and CUDA report
+    # one). Not guaranteed unique; see transcribe_device_info in transcribe.h.
     device_uuid: Optional[str] = None
-    # Opaque process-local native device handle. Applications never persist
-    # this value: they save device_uuid when present, else device_id (the PCI
-    # bus id, which names the slot rather than the card), with kind and
-    # description beside it since neither id is guaranteed unique or permanent.
+    # Opaque process-local native device handle. Applications persist
+    # device_uuid or device_id, never this value.
     _handle: Optional[int] = field(default=None, repr=False, compare=False)
 
     def __eq__(self, other: object) -> bool:

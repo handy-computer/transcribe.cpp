@@ -128,12 +128,8 @@ export interface BackendInfo {
   /** Stable hardware id (PCI bus id) when the backend reports one, else null
    *  (e.g. Metal). */
   deviceId: string | null;
-  /** The device's UUID as lower-case 8-4-4-4-12 hex (the backend's 16 bytes in
-   *  order, as `vulkaninfo` and `nvidia-smi` print it), else null. Only Vulkan
-   *  devices report one today. Not guaranteed unique among the listed devices
-   *  (MoltenVK can report one UUID for distinct GPUs). Stable across processes
-   *  and reboots, but may change with a driver update or when the card moves
-   *  to another slot. */
+  /** Device UUID (lower-case 8-4-4-4-12 hex), else null (Vulkan and CUDA
+   *  report one). Not guaranteed unique. */
   deviceUuid: string | null;
   /** Reported device memory capacity in bytes, or 0 if unreported. */
   memoryTotal: number;

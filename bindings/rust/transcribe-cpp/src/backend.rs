@@ -46,12 +46,8 @@ pub struct Device {
     /// Stable hardware id when the backend reports one (PCI bus id for PCI
     /// devices), or `None` (e.g. Metal).
     pub device_id: Option<String>,
-    /// The device's UUID as lower-case 8-4-4-4-12 hex (the backend's 16 bytes
-    /// in order, as `vulkaninfo` and `nvidia-smi` print it), or `None` when
-    /// unknown. Only Vulkan devices report one today. Not guaranteed unique
-    /// among the listed devices (MoltenVK can report one UUID for distinct
-    /// GPUs). Stable across processes and reboots, but may change with a
-    /// driver update or when the card moves to another slot.
+    /// Device UUID (lower-case 8-4-4-4-12 hex), or `None` (Vulkan and CUDA
+    /// report one). Not guaranteed unique.
     pub device_uuid: Option<String>,
     /// Reported device memory capacity in bytes, or 0 if unreported.
     pub memory_total: u64,
