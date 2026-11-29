@@ -30,6 +30,7 @@ from lib.gguf_common import (  # noqa: E402
     gguf_writer,
     safe_id,
 )
+from lib.gigaam_v4_hf import HEADS, REPO_ID, REVISION, snapshot_dir  # noqa: E402
 
 
 def parse_int_list(value) -> list[int]:
@@ -367,13 +368,33 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(description="Convert ai-sage/GigaAM-v4 directory to GGUF.")
-    p.add_argument("model_dir", type=Path, help="Directory with model.safetensors, config.json, *_tokenizer.model")
-    p.add_argument("out_path", type=Path, help="Output .gguf path")
-    p.add_argument("--head", choices=("e2e", "raw"), default="e2e", help="RNN-T head to export (default: e2e)")
-    p.add_argument("--repo-id", default="ai-sage/GigaAM-v4", help="Upstream HF repo id for metadata")
+    p = argparse.ArgumentParser(description="Convert ai-sage/GigaAM-v4 to GGUF.")
+    p.add_argument(
+        "model",
+        help=f"{REPO_ID}, fetched at the commit pinned in scripts/lib/gigaam_v4_hf.py "
+             f"({REVISION[:12]}), or a local directory with model.safetensors, "
+             "config.json and *_tokenizer.model from that commit",
+    )
+    p.add_argument("out_path", type=Path, nargs="?",
+                   help="Output .gguf path (default: models/gigaam-v4-<head>-rnnt/gigaam-v4-<head>-rnnt-F32.gguf)")
+    p.add_argument("--head", choices=HEADS, default="e2e", help="RNN-T head to export (default: e2e)")
     args = p.parse_args(argv[1:])
-    convert(args.model_dir, args.out_path, args.head, args.repo_id)
+
+    local = Path(args.model).expanduser()
+    if local.is_dir():
+        model_dir = local.resolve()
+        print(f"Converting local directory {model_dir}; make sure it holds {REPO_ID}@{REVISION}")
+    elif args.model == REPO_ID:
+        model_dir = snapshot_dir()
+    else:
+        print(f"error: expected {REPO_ID} or a local directory, got {args.model!r}", file=sys.stderr)
+        return 2
+
+    out_path = args.out_path
+    if out_path is None:
+        slug = f"gigaam-v4-{args.head}-rnnt"
+        out_path = Path(__file__).resolve().parent.parent / "models" / slug / f"{slug}-F32.gguf"
+    convert(model_dir, out_path, args.head, REPO_ID)
     return 0
 
 

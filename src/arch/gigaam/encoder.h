@@ -37,6 +37,10 @@ struct EncoderDumps {
     // Block-0 sub-step taps (batch-drift localization).
     ggml_tensor *              block0_after_attn = nullptr;
     ggml_tensor *              block0_after_conv = nullptr;
+    // Zapformer stage outputs before the frame unstacking, ne=[ds * d_model,
+    // T_pad / ds, 1] = PyTorch ZapformerStack output (1, T_pad / ds, ds * D).
+    // Dumped as `enc.stage.<s>.out`; empty for the Conformer encoder.
+    std::vector<ggml_tensor *> zap_stage_outs;
 };
 
 struct EncoderBuild {

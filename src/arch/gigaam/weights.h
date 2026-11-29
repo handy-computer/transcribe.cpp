@@ -79,9 +79,9 @@ struct GigaamHParams {
     bool                               zap_causal_frontend = true;
     int32_t                            zap_fe_channels[3]  = { 16, 32, 64 };
     std::vector<ZapformerStageHParams> zap_stages;
-    float                              zap_out_norm_scale  = 0.2f;
-    float                              zap_out_norm_eps    = 0.1f;
-    float                              zap_rope_base       = 10000.0f;
+    float                              zap_out_norm_scale = 0.2f;
+    float                              zap_out_norm_eps   = 0.1f;
+    float                              zap_rope_base      = 10000.0f;
 
     // RNN-T predictor + joint (HeadKind::RNNT only).
     int32_t     pred_hidden     = 0;
@@ -209,12 +209,12 @@ struct GigaamCtcHead {
 };
 
 struct ZapformerFrontendWeights {
-    ggml_tensor * conv0_w = nullptr;  // [3, 3, 1, c0]
-    ggml_tensor * conv0_b = nullptr;  // [c0]
-    ggml_tensor * conv1_w = nullptr;  // [3, 3, c0, c1]
-    ggml_tensor * conv1_b = nullptr;  // [c1]
-    ggml_tensor * conv2_w = nullptr;  // [3, 3, c1, c2]
-    ggml_tensor * conv2_b = nullptr;  // [c2]
+    ggml_tensor * conv0_w = nullptr;   // [3, 3, 1, c0]
+    ggml_tensor * conv0_b = nullptr;   // [c0]
+    ggml_tensor * conv1_w = nullptr;   // [3, 3, c0, c1]
+    ggml_tensor * conv1_b = nullptr;   // [c1]
+    ggml_tensor * conv2_w = nullptr;   // [3, 3, c1, c2]
+    ggml_tensor * conv2_b = nullptr;   // [c2]
 
     ggml_tensor * cn_dw_w  = nullptr;  // [k, k, 1, c2]
     ggml_tensor * cn_dw_b  = nullptr;  // [c2]
@@ -223,8 +223,8 @@ struct ZapformerFrontendWeights {
     ggml_tensor * cn_pw2_w = nullptr;  // [1, 1, 3*c2, c2]
     ggml_tensor * cn_pw2_b = nullptr;  // [c2]
 
-    ggml_tensor * out_w = nullptr;  // [c2 * freq_out, d_model]
-    ggml_tensor * out_b = nullptr;  // [d_model]
+    ggml_tensor * out_w = nullptr;     // [c2 * freq_out, d_model]
+    ggml_tensor * out_b = nullptr;     // [d_model]
 };
 
 struct ZapformerLayerWeights {

@@ -1,0 +1,24 @@
+[project]
+name = "transcribe-gigaam-v4-env"
+version = "0.1.0"
+description = "Python env for GigaAM-v4 reference dumps and conversion (HF modeling_gigaam.py)"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    # GigaAM-v4's reference is the modeling_gigaam.py shipped in
+    # ai-sage/GigaAM-v4 at the commit pinned in scripts/lib/gigaam_v4_hf.py,
+    # not the gigaam package pinned in scripts/envs/gigaam (it has no
+    # Zapformer). The model card installs: numpy "transformers<5" omegaconf
+    # sentencepiece tqdm (+ onnx/hydra for export paths we do not use).
+    "torch>=2.6",
+    "torchaudio>=2.6",
+    "transformers>=4.57,<5",
+    "omegaconf>=2.3",
+    "sentencepiece>=0.2",
+    "tqdm",
+    "safetensors>=0.4",
+    "soundfile>=0.12",
+    "numpy>=1.26,<3",
+    "huggingface-hub>=0.30",
+    # Conversion-side helpers.
+    "gguf>=0.10",
+]

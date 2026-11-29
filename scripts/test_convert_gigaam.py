@@ -30,6 +30,8 @@ from unittest import mock
 _SCRIPTS = Path(__file__).resolve().parent
 _GOLDEN = _SCRIPTS.parent / "tests" / "golden" / "gigaam"
 
+_AUTHOR_DUMPER = "scripts/dump_reference_gigaam_author.py"
+
 _spec = importlib.util.spec_from_file_location("convert_gigaam", _SCRIPTS / "convert-gigaam.py")
 convert_gigaam = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(convert_gigaam)
@@ -54,12 +56,26 @@ class VariantProfilesTest(unittest.TestCase):
         manifests = {}
         for path in sorted(_GOLDEN.glob("*.manifest.json")):
             m = json.loads(path.read_text(encoding="utf-8"))
+            # GigaAM-v4 has its own converter and reference (GigaamV4PinTest).
+            if m["reference"]["entrypoint"] != _AUTHOR_DUMPER:
+                continue
             manifests[m["variant"]] = (m["reference"]["variant_key"], m["capabilities"]["languages"])
         profiles = {
             slug: (p["variant_key"], p["languages"])
             for slug, p in convert_gigaam.VARIANT_PROFILES.items()
         }
         self.assertEqual(profiles, manifests)
+
+
+class GigaamV4PinTest(unittest.TestCase):
+    def test_the_v4_manifest_names_the_pinned_repo_and_commit(self):
+        from lib.gigaam_v4_hf import REPO_ID, REVISION
+
+        m = json.loads((_GOLDEN / "gigaam-v4-e2e-rnnt.manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            (m["source_model"]["hf_repo"], m["source_model"]["hf_revision"], m["reference"]["revision"]),
+            (REPO_ID, REVISION, REVISION),
+        )
 
 
 class MainTest(unittest.TestCase):

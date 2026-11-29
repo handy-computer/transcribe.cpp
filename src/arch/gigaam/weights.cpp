@@ -12,6 +12,7 @@
 #include "transcribe-meta.h"
 #include "transcribe-weights-util.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -89,13 +90,13 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
             st != TRANSCRIBE_OK) {
             return st;
         }
-        if (auto st = read_required_u32_kv(gguf, "stt.gigaam.encoder.subs_kernel_size", kFamilyTag,
-                                           hp.enc_subs_kernel_size);
+        if (auto st =
+                read_required_u32_kv(gguf, "stt.gigaam.encoder.subs_kernel_size", kFamilyTag, hp.enc_subs_kernel_size);
             st != TRANSCRIBE_OK) {
             return st;
         }
-        if (auto st = read_required_u32_kv(gguf, "stt.gigaam.encoder.pos_emb_max_len", kFamilyTag,
-                                           hp.enc_pos_emb_max_len);
+        if (auto st =
+                read_required_u32_kv(gguf, "stt.gigaam.encoder.pos_emb_max_len", kFamilyTag, hp.enc_pos_emb_max_len);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -155,7 +156,8 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
             st != TRANSCRIBE_OK) {
             return st;
         }
-        if (auto st = read_required_f32_kv(gguf, "stt.gigaam.encoder.out_norm.scale", kFamilyTag, hp.zap_out_norm_scale);
+        if (auto st =
+                read_required_f32_kv(gguf, "stt.gigaam.encoder.out_norm.scale", kFamilyTag, hp.zap_out_norm_scale);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -185,7 +187,9 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
 
         std::vector<int32_t> fe_ch, st_layers, st_dims, st_heads, st_qdim, st_vdim, st_ff, st_conv, st_ds;
         std::vector<float>   st_in_scales;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.frontend_channels", fe_ch); st != TRANSCRIBE_OK) return st;
+        if (auto st = req_i32_arr("stt.gigaam.encoder.frontend_channels", fe_ch); st != TRANSCRIBE_OK) {
+            return st;
+        }
         if (fe_ch.size() != 3) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: expected 3 frontend_channels, got %zu", fe_ch.size());
             return TRANSCRIBE_ERR_GGUF;
@@ -193,14 +197,30 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
         for (int i = 0; i < 3; ++i) {
             hp.zap_fe_channels[i] = fe_ch[i];
         }
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_layers", st_layers); st != TRANSCRIBE_OK) return st;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_dims", st_dims); st != TRANSCRIBE_OK) return st;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_heads", st_heads); st != TRANSCRIBE_OK) return st;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_qdim", st_qdim); st != TRANSCRIBE_OK) return st;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_vdim", st_vdim); st != TRANSCRIBE_OK) return st;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_ff_mult", st_ff); st != TRANSCRIBE_OK) return st;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_conv_kernel", st_conv); st != TRANSCRIBE_OK) return st;
-        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_downsampling", st_ds); st != TRANSCRIBE_OK) return st;
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_layers", st_layers); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_dims", st_dims); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_heads", st_heads); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_qdim", st_qdim); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_vdim", st_vdim); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_ff_mult", st_ff); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_conv_kernel", st_conv); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (auto st = req_i32_arr("stt.gigaam.encoder.stage_downsampling", st_ds); st != TRANSCRIBE_OK) {
+            return st;
+        }
         if (auto st = req_f32_arr("stt.gigaam.encoder.stage_input_scales", st_in_scales); st != TRANSCRIBE_OK) {
             return st;
         }
@@ -215,16 +235,16 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
 
         hp.zap_stages.resize(n_stages);
         for (size_t s = 0; s < n_stages; ++s) {
-            auto & st        = hp.zap_stages[s];
-            st.n_layers      = st_layers[s];
-            st.dim           = st_dims[s];
-            st.n_heads       = st_heads[s];
-            st.qdim          = st_qdim[s];
-            st.vdim          = st_vdim[s];
-            st.ff_mult       = st_ff[s];
-            st.conv_kernel   = st_conv[s];
-            st.downsampling  = st_ds[s];
-            st.input_scale   = st_in_scales[s];
+            auto & st       = hp.zap_stages[s];
+            st.n_layers     = st_layers[s];
+            st.dim          = st_dims[s];
+            st.n_heads      = st_heads[s];
+            st.qdim         = st_qdim[s];
+            st.vdim         = st_vdim[s];
+            st.ff_mult      = st_ff[s];
+            st.conv_kernel  = st_conv[s];
+            st.downsampling = st_ds[s];
+            st.input_scale  = st_in_scales[s];
             char key[96];
             std::snprintf(key, sizeof(key), "stt.gigaam.encoder.stage_%zu.residual_scales", s);
             if (auto r = req_f32_arr(key, st.residual_scales); r != TRANSCRIBE_OK) {
@@ -235,6 +255,36 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
                         st.residual_scales.size(), st.n_layers + 1);
                 return TRANSCRIBE_ERR_GGUF;
             }
+            // Geometry the graph relies on: RoPE rotates query/key pairs (even
+            // qdim), and the depthwise conv pads (k - 1) / 2 per side (odd k,
+            // or 0 for no conv module).
+            if (st.n_layers < 0 || st.dim <= 0 || st.n_heads <= 0 || st.qdim <= 0 || st.qdim % 2 != 0 || st.vdim <= 0 ||
+                st.ff_mult <= 0 || st.conv_kernel < 0 || (st.conv_kernel > 0 && st.conv_kernel % 2 == 0) ||
+                st.downsampling < 1) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                        "gigaam: stage %zu has unsupported geometry (layers=%d dim=%d heads=%d qdim=%d vdim=%d "
+                        "ff_mult=%d conv_kernel=%d downsampling=%d)",
+                        s, st.n_layers, st.dim, st.n_heads, st.qdim, st.vdim, st.ff_mult, st.conv_kernel,
+                        st.downsampling);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+        }
+        // Frames are padded to the largest downsampling factor, so every
+        // stage's factor must divide it.
+        int32_t max_ds = 1;
+        for (const auto & st : hp.zap_stages) {
+            max_ds = std::max(max_ds, st.downsampling);
+        }
+        for (size_t s = 0; s < n_stages; ++s) {
+            if (max_ds % hp.zap_stages[s].downsampling != 0) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: stage %zu downsampling %d does not divide %d", s,
+                        hp.zap_stages[s].downsampling, max_ds);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+        }
+        if (n_stages == 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: zapformer has no stages");
+            return TRANSCRIBE_ERR_GGUF;
         }
     }
 
@@ -497,12 +547,12 @@ transcribe_status build_gigaam_weights(ggml_context * ctx_meta, const GigaamHPar
         }
     } else {
         // Zapformer frontend.
-        auto &    fe     = weights.zapformer.frontend;
-        const int c0     = hp.zap_fe_channels[0];
-        const int c1     = hp.zap_fe_channels[1];
-        const int c2     = hp.zap_fe_channels[2];
-        const int cn_k   = hp.zap_causal_frontend ? 3 : 7;
-        const int f_out  = (((feat_in - 1) / 2) - 1) / 2;
+        auto &    fe    = weights.zapformer.frontend;
+        const int c0    = hp.zap_fe_channels[0];
+        const int c1    = hp.zap_fe_channels[1];
+        const int c2    = hp.zap_fe_channels[2];
+        const int cn_k  = hp.zap_causal_frontend ? 3 : 7;
+        const int f_out = (((feat_in - 1) / 2) - 1) / 2;
         GET_CONV2D_W(fe.conv0_w, "enc.frontend.conv.0.weight", 3, 3, 1, c0);
         GET_LIN_B(fe.conv0_b, "enc.frontend.conv.0.bias", c0);
         GET_CONV2D_W(fe.conv1_w, "enc.frontend.conv.1.weight", 3, 3, c0, c1);

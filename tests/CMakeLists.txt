@@ -968,6 +968,23 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     set_tests_properties(transcribe_granite5_ctc_e2e_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
 
+    # GigaAM-v4 (Zapformer) public-ABI transcript gate, single and batched.
+    add_executable(transcribe_gigaam_v4_e2e_smoke
+        gigaam_v4_e2e_smoke.cpp)
+
+    target_link_libraries(transcribe_gigaam_v4_e2e_smoke
+        PRIVATE transcribe transcribe-common-example)
+
+    target_compile_definitions(transcribe_gigaam_v4_e2e_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+
+    transcribe_apply_warnings(transcribe_gigaam_v4_e2e_smoke)
+
+    add_test(NAME transcribe_gigaam_v4_e2e_smoke
+        COMMAND transcribe_gigaam_v4_e2e_smoke)
+    set_tests_properties(transcribe_gigaam_v4_e2e_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
     # Real-model GigaAM workspace-retention regression.
     add_executable(transcribe_gigaam_workspace_release_smoke
         gigaam_workspace_release_smoke.cpp)

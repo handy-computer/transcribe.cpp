@@ -1,0 +1,209 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "gigaam",
+  "hf_repo": "ai-sage/GigaAM-v4",
+  "hf_revision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "config.json",
+      "status": "found",
+      "detail": "Branch main (the model card says main is the rnnt revision; the rnnt branch, 9fe3ebf5, holds byte-identical files). Hydra-style config under cfg: encoder=gigaam.encoder.ZapformerEncoder (frontend_channels 16,32,64; num_encoder_layers 4,11,4; encoder_dim 768,1024,768; num_heads 12,16,12; query/value_head_dim 32; feedforward_multiple 4; conv_params 5,0,5; downsampling_factor 1,2,1; activation SiLU; causal_frontend true; dual_mode true with chunk_size [-1,4,8,16]). Two RNN-T heads, e2e and raw, each pred_hidden=320, 1 LSTM layer, joint_hidden=320, num_classes=1025. No language_conditioning section."
+    },
+    "preprocessor": {
+      "kind": "hf_file",
+      "path": "preprocessor_config.json|feature_extractor_config.json",
+      "status": "missing",
+      "detail": "Frontend declared inside config.json under cfg.preprocessor: features=64, n_fft=320, win_length=320, hop_length=160, center=false, mel_scale=htk, mel_norm=null, lowfreq=0, highfreq=8000. Same values as gigaam-v3."
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "tokenizer_config.json",
+      "status": "missing",
+      "detail": "Not used; decodings name the SentencePiece files directly."
+    },
+    "tokenizer_model": {
+      "kind": "hf_file",
+      "path": "e2e_tokenizer.model|raw_tokenizer.model",
+      "status": "found",
+      "detail": "Two SentencePiece models, 1024 pieces each; blank = 1024 appended after the vocabulary. e2e (LFS sha256 f547bcb3...) emits cased, punctuated text; raw (dcbe2598...) emits lowercase text without punctuation. This variant is e2e; the converter also writes raw (--head raw), which is not validated."
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "missing",
+      "detail": "Not used."
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "generation_config.json",
+      "status": "missing",
+      "detail": "Greedy RNN-T decoding (max_symbols_per_step=10); no HF generation_config."
+    },
+    "model_weights": {
+      "kind": "hf_file",
+      "path": "model.safetensors",
+      "status": "found",
+      "detail": "486,276,070 bytes, LFS sha256 2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a. 373 tensors: 349 F16 (the encoder, including the stage input_scale / residual_scales and the output RmsNorm scale and eps) and 24 F32 (the 22 tensors of the two RNN-T heads, plus the mel filterbank and window buffers). Every key is prefixed `model.` by the HF wrapper. The repo also ships vad.safetensors for long-form segmentation, which is not used."
+    },
+    "safetensors_metadata": {
+      "kind": "hf_api",
+      "path": "HfApi.get_safetensors_metadata",
+      "status": "found",
+      "detail": "Header metadata {format: pt}; dtype split as in model_weights."
+    },
+    "model_card": {
+      "kind": "hf_api",
+      "path": "https://huggingface.co/ai-sage/GigaAM-v4",
+      "status": "found",
+      "detail": "Russian WER table (Golos, Russian LibriSpeech, Common Voice 27, in-house sets) and English Open ASR public-subset table; full-context and streaming (160/320/640 ms) modes; ssl, ctc and rnnt branches."
+    },
+    "reference_modeling_code": {
+      "kind": "reference_code",
+      "path": "modeling_gigaam.py in ai-sage/GigaAM-v4 @ 180301a1 (built locally by scripts/lib/gigaam_v4_hf.py)",
+      "status": "found",
+      "detail": "Author code, MIT, the transformers remote-code module for this repo. Defines ZapformerEncoder, GigaAMDualASR, RNNTHead and RNNTGreedyDecoding. The gigaam package pinned for v3 (salute-developers/GigaAM 6e4b027c) has no Zapformer."
+    }
+  },
+  "variants": [
+    {
+      "name": "gigaam-v4-e2e-rnnt",
+      "memory_gb": 0.49,
+      "files": [
+        "config.json",
+        "modeling_gigaam.py",
+        "model.safetensors",
+        "e2e_tokenizer.model",
+        "raw_tokenizer.model"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "model_type": "gigaam",
+      "model_name": "rnnt",
+      "encoder.type": "ZapformerEncoder",
+      "encoder.in_channels": 64,
+      "encoder.frontend_channels": [16, 32, 64],
+      "encoder.num_encoder_layers": [4, 11, 4],
+      "encoder.encoder_dim": [768, 1024, 768],
+      "encoder.num_heads": [12, 16, 12],
+      "encoder.query_head_dim": 32,
+      "encoder.value_head_dim": 32,
+      "encoder.feedforward_multiple": 4,
+      "encoder.conv_kernel": [5, 0, 5],
+      "encoder.downsampling_factor": [1, 2, 1],
+      "encoder.activation": "SiLU",
+      "encoder.causal_frontend": true,
+      "encoder.dual_mode": true,
+      "encoder.subsampling_factor": 4,
+      "head.type": "RNNTHead",
+      "head.pred_hidden": 320,
+      "head.pred_rnn_layers": 1,
+      "head.joint_hidden": 320,
+      "head.num_classes": 1025,
+      "decoding": "RNNTGreedyDecoding",
+      "tokenizer.kind": "sentencepiece",
+      "tokenizer.vocab_size_plus_blank": 1025
+    },
+    "varying_across_variants": [
+      "head (e2e vs raw tokenizer and joint weights)"
+    ]
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "manual",
+    "evidence": "The checkpoint stores the encoder in F16 and the heads in F32. modeling_gigaam.py computes in F32 on CPU (autocast only on CUDA with an F16 encoder), and the reference upcasts with .float(). The F32 GGUF holds exact upcasts of the checkpoint values, except the stage proj / proj_out weights, which the converter multiplies by the OrthogonalLinear weight_scale (in_channels^-0.5 / 0.3) in F32. The F16 GGUF re-rounds those projections and the head tensors.",
+    "details": {
+      "config_declared": "float32",
+      "header_distribution": {
+        "F16": 349,
+        "F32": 24
+      }
+    },
+    "expected_f32_tensors": []
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 64,
+    "hop_length": 160,
+    "fft_size": 320,
+    "window": "hann_periodic",
+    "normalization": "none",
+    "preemphasis": null,
+    "dither": null,
+    "center": false,
+    "padding_mode": null,
+    "mel_filterbank_norm": "htk"
+  },
+  "tokenizer": {
+    "type": "sentencepiece",
+    "vocab_size": 1024,
+    "special_tokens": {
+      "blank": 1024
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": null
+  },
+  "capabilities": {
+    "languages": ["ru", "en"],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "Russian LibriSpeech",
+      "language": "ru",
+      "metric": "wer",
+      "score": 3.69,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/ai-sage/GigaAM-v4",
+      "notes": "GigaAM-v4 RNN-T column, full-context e2e output. The card does not report FLEURS."
+    },
+    {
+      "dataset": "Mozilla Common Voice 27",
+      "language": "ru",
+      "metric": "wer",
+      "score": 2.29,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/ai-sage/GigaAM-v4",
+      "notes": "Same column."
+    },
+    {
+      "dataset": "Open ASR public subset (average of 7 sets)",
+      "language": "en",
+      "metric": "wer",
+      "score": 7.28,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/ai-sage/GigaAM-v4",
+      "notes": "GigaAM-v4 RNN-T column, full-context e2e output."
+    }
+  ],
+  "reference_framework": "author_repo_gigaam",
+  "reference_rationale": "The family's reference package (salute-developers/GigaAM 6e4b027c) has no Zapformer, and the variant's own repo ships the author implementation as modeling_gigaam.py. scripts/lib/gigaam_v4_hf.py imports that file from the pinned snapshot and builds GigaAMDualASR from config.json and model.safetensors on CPU in F32, without trust_remote_code or transformers' download path. It runs in its own env, scripts/envs/gigaam-v4, so the v3 env and its reference stay as they are.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "New encoder: Zapformer (2D conv frontend + ConvNeXt, then three stacks with OrthogonalLinear in/out projections, learned residual_scales and input_scale, RoPE attention with separate qk / vg inputs, a convolution module with a weighted-mean gate, an output RmsNorm with a learned scale and eps, 0.9951 and 7.7e-6 in this checkpoint). Nothing is shared with the v3 Conformer graph except the mel frontend and the RNN-T head.",
+    "Stage 1 runs at half the frame rate by stacking pairs of frames into a 1536-wide input; an odd frame count is padded to the largest downsampling factor, and the padded frame must be masked in attention and in the convolution module of the full-rate stages.",
+    "dual_mode checkpoints carry chunked/windowed attention rules for streaming; the offline path uses chunk_size=-1 (full context), which is the only mode ported.",
+    "The dual checkpoint has two heads on one encoder. Only e2e is validated; `convert-gigaam-v4.py --head raw` writes a raw GGUF (same encoder tensors, different head and tokenizer) that has no golden manifest or reference variant.",
+    "Encoder weights are F16 in the checkpoint; F32 GGUF values are exact upcasts except the stage projections, which carry the baked OrthogonalLinear scale.",
+    "The C++ batch path runs Zapformer utterances one by one instead of packing them into one encoder graph."
+  ],
+  "intake_gaps": [
+    {
+      "field": "upstream_benchmarks",
+      "reason": "Published scores are context only and are not on FLEURS. The FLEURS ru / en reference WER baseline was measured with the PyTorch module (scripts/wer/run_reference_gigaam_v4_hf.py): 4.34% / 4.92%; C++ F32 4.35% / 4.92% (see the porting log)."
+    },
+    {
+      "field": "variants",
+      "reason": "The raw head (convertible but not validated) and the ctc branch (5b81216a) are not part of this port."
+    }
+  ]
+}

@@ -397,6 +397,11 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
             std::snprintf(nm, sizeof(nm), "enc.block.%d.out", eb.dumps.last_block_idx);
             transcribe::debug::dump_tensor(nm, eb.dumps.last_block_out, "encoder.block.last");
         }
+        for (size_t s = 0; s < eb.dumps.zap_stage_outs.size(); ++s) {
+            char nm[32];
+            std::snprintf(nm, sizeof(nm), "enc.stage.%zu.out", s);
+            transcribe::debug::dump_tensor(nm, eb.dumps.zap_stage_outs[s], "encoder.stage");
+        }
         if (eb.dumps.final_out) {
             transcribe::debug::dump_tensor("enc.out", eb.dumps.final_out, "encoder.out");
         }
@@ -569,6 +574,16 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
         return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1);
     }
 
+    // Zapformer stacks with downsampling > 1 group frames from the start of
+    // the window, so a window must start on a multiple of the largest factor
+    // for its frame groups to match whole-clip inference.
+    int ws_align = 1;
+    if (gm->hparams.encoder_kind == EncoderKind::Zapformer) {
+        for (const auto & shp : gm->hparams.zap_stages) {
+            ws_align = std::max(ws_align, static_cast<int>(shp.downsampling));
+        }
+    }
+
     const int64_t      t_enc_start = ggml_time_us();
     std::vector<float> win_out;
     std::vector<float> stitched;
@@ -577,10 +592,11 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
             return TRANSCRIBE_ERR_ABORTED;
         }
         // Kept frames [a, b); encoded frames [ws, we) add context each side.
-        const int a  = wp.bounds[w];
-        const int b  = wp.bounds[w + 1];
-        const int ws = std::max(0, a - k_window_ctx_frames);
-        const int we = std::min(T_total, b + k_window_ctx_frames);
+        const int a      = wp.bounds[w];
+        const int b      = wp.bounds[w + 1];
+        const int ws_ctx = std::max(0, a - k_window_ctx_frames);
+        const int ws     = ws_ctx - ws_ctx % ws_align;
+        const int we     = std::min(T_total, b + k_window_ctx_frames);
 
         // Encoder frame g is centred on mel frame 4g, so a window starting
         // at encoder frame ws starts at mel frame 4*ws. A window that ends
@@ -768,6 +784,31 @@ transcribe_status run_batch_encode(GigaamSession *                         gc,
                                            });
 }
 
+// Runs each utterance through run(): clips longer than one encoder window,
+// the malformed-input fallback, and every Zapformer batch.
+transcribe_status run_batch_per_utterance(transcribe_session *          session,
+                                          const float * const *         pcm,
+                                          const int *                   n_samples,
+                                          int                           n,
+                                          const transcribe_run_params * params) {
+    auto * gc = static_cast<GigaamSession *>(session);
+    for (int i = 0; i < n; ++i) {
+        if (gc->poll_abort()) {
+            return TRANSCRIBE_ERR_ABORTED;
+        }
+        if (pcm[i] == nullptr || n_samples[i] <= 0) {
+            transcribe_session::ResultSet rs;
+            rs.status = TRANSCRIBE_ERR_INVALID_ARG;
+            gc->batch_results.push_back(std::move(rs));
+            continue;
+        }
+        gc->clear_result();
+        const transcribe_status st = run(session, pcm[i], n_samples[i], params);
+        gc->batch_results.push_back(gc->capture_result(st));
+    }
+    return TRANSCRIBE_OK;
+}
+
 transcribe_status run_batch(transcribe_session *          session,
                             const float * const *         pcm,
                             const int *                   n_samples,
@@ -782,6 +823,12 @@ transcribe_status run_batch(transcribe_session *          session,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
     transcribe::debug::init();
+
+    // shortcut: Zapformer run_batch uses per-utterance loop instead of packed batching, upgrade when multi-utterance throughput matters.
+    // Dispatch it before the batch mel pass, which only the packed path uses.
+    if (gm->hparams.encoder_kind == EncoderKind::Zapformer) {
+        return run_batch_per_utterance(session, pcm, n_samples, n, params);
+    }
 
     // Compute each utterance's mel in parallel (pure host code, no
     // cross-utterance state). A malformed/failed utterance drops the whole
@@ -822,30 +869,14 @@ transcribe_status run_batch(transcribe_session *          session,
         // A batch whose longest clip needs more than one encoder window takes
         // the per-utterance path below, which windows each clip, so the
         // batched workspace stays bounded by n x one window.
-        // shortcut: Zapformer run_batch uses per-utterance loop instead of packed batching, upgrade when multi-utterance throughput matters.
-        if (gm->hparams.encoder_kind == EncoderKind::Conformer &&
-            plan_windows(enc_frames_for_mel(T_max)).n_windows() <= 1) {
+        if (plan_windows(enc_frames_for_mel(T_max)).n_windows() <= 1) {
             return run_batch_encode(gc, gm, mels, nf, n_mels, T_max, total_mel_us);
         }
     }
 
     // Per-utterance path: clips longer than one encoder window, and the
     // malformed-input fallback.
-    for (int i = 0; i < n; ++i) {
-        if (gc->poll_abort()) {
-            return TRANSCRIBE_ERR_ABORTED;
-        }
-        if (pcm[i] == nullptr || n_samples[i] <= 0) {
-            transcribe_session::ResultSet rs;
-            rs.status = TRANSCRIBE_ERR_INVALID_ARG;
-            gc->batch_results.push_back(std::move(rs));
-            continue;
-        }
-        gc->clear_result();
-        const transcribe_status st = run(session, pcm[i], n_samples[i], params);
-        gc->batch_results.push_back(gc->capture_result(st));
-    }
-    return TRANSCRIBE_OK;
+    return run_batch_per_utterance(session, pcm, n_samples, n, params);
 }
 
 }  // namespace

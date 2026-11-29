@@ -286,7 +286,8 @@ ggml_tensor * zap_rms_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * w)
 }
 
 ggml_tensor * zap_causal_time_pad(ggml_context * ctx, ggml_tensor * x, int64_t pad_top) {
-    ggml_tensor * z = ggml_fill(ctx, ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0], pad_top, x->ne[2], x->ne[3]), 0.0f);
+    ggml_tensor * z =
+        ggml_fill(ctx, ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0], pad_top, x->ne[2], x->ne[3]), 0.0f);
     return ggml_concat(ctx, z, x, /*dim=*/1);
 }
 
@@ -356,19 +357,19 @@ ggml_tensor * build_zapformer_attn(ggml_context *                ctx,
                                    float                         rope_base,
                                    bool                          use_flash,
                                    ggml_tensor *                 attn_mask) {
-    const int     H    = shp.n_heads;
-    const int     qdim = shp.qdim;
-    const int     vdim = shp.vdim;
-    const int     dq   = H * qdim;
-    const int     dv   = H * vdim;
-    const int64_t T_s  = x_qk->ne[1];
-    const int64_t B    = x_qk->ne[2];
+    const int     H     = shp.n_heads;
+    const int     qdim  = shp.qdim;
+    const int     vdim  = shp.vdim;
+    const int     dq    = H * qdim;
+    const int     dv    = H * vdim;
+    const int64_t T_s   = x_qk->ne[1];
+    const int64_t B     = x_qk->ne[2];
     const float   scale = 1.0f / std::sqrt(static_cast<float>(qdim));
 
     ggml_tensor * qk_norm = zap_rms_norm(ctx, x_qk, lw.attn_in_norm_w);
     ggml_tensor * qk      = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_qk_in_w, qk_norm), lw.attn_qk_in_b);
-    ggml_tensor * q = ggml_cont(ctx, ggml_view_3d(ctx, qk, dq, T_s, B, qk->nb[1], qk->nb[2], 0));
-    ggml_tensor * k = ggml_cont(ctx, ggml_view_3d(ctx, qk, dq, T_s, B, qk->nb[1], qk->nb[2], dq * qk->nb[0]));
+    ggml_tensor * q       = ggml_cont(ctx, ggml_view_3d(ctx, qk, dq, T_s, B, qk->nb[1], qk->nb[2], 0));
+    ggml_tensor * k       = ggml_cont(ctx, ggml_view_3d(ctx, qk, dq, T_s, B, qk->nb[1], qk->nb[2], dq * qk->nb[0]));
 
     // Standard interleaved RoPE (GGML_ROPE_TYPE_NORMAL = 0) on [qdim, H, T_s, B].
     q = ggml_reshape_4d(ctx, q, qdim, H, T_s, B);
@@ -378,7 +379,7 @@ ggml_tensor * build_zapformer_attn(ggml_context *                ctx,
     k = ggml_rope_ext(ctx, k, positions, nullptr, qdim, GGML_ROPE_TYPE_NORMAL, 0, rope_base, 1.0f, 0.0f, 1.0f, 32.0f,
                       1.0f);
 
-    ggml_tensor * vg = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_vg_in_w, x_vg), lw.attn_vg_in_b);
+    ggml_tensor * vg    = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_vg_in_w, x_vg), lw.attn_vg_in_b);
     ggml_tensor * v_raw = ggml_cont(ctx, ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 0));
     ggml_tensor * g_in  = ggml_cont(ctx, ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], dv * vg->nb[0]));
     ggml_tensor * g_out = ggml_cont(ctx, ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 2 * dv * vg->nb[0]));
@@ -556,6 +557,13 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
         }
 
         x = ggml_add(ctx, stack_res, ggml_mul_mat(ctx, sw.proj_out_w, bypass));
+        {
+            char nm[32];
+            std::snprintf(nm, sizeof(nm), "enc.stage.%zu.out", s);
+            ggml_set_name(x, nm);
+            eb.dumps.zap_stage_outs.push_back(x);
+            transcribe::debug::mark_tensor_for_dump(x);
+        }
         if (ds > 1) {
             x = ggml_reshape_3d(ctx, x, d_model, T_pad, 1);
         }
