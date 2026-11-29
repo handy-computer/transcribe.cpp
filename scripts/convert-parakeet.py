@@ -28,6 +28,9 @@ Layout notes:
     already in the OIHW / [O, I_per_group, k] layouts the loader
     expects — no transposes here.
 
+    The conformer pointwise Conv1d kernels ([O, I, 1]) are written 2-D
+    ([O, I]) so transcribe-quantize treats them as Linear.
+
     PyTorch's LSTM stores per-layer weights as
     weight_ih_l{i} / weight_hh_l{i} and *two* bias vectors
     (bias_ih_l{i}, bias_hh_l{i}) that are both added to the gate
@@ -1402,9 +1405,12 @@ def resolve_runtime_hparams(hp: dict, model, config: dict, head_kind: str) -> No
 # ---------------------------------------------------------------------------
 #
 # NeMo ships tensors in the layout the loader expects, so every entry
-# is a plain passthrough. The ordering here is for human readability
+# is a plain passthrough except POINTWISE_2D (written without the
+# kernel axis). The ordering here is for human readability
 # and matches src/arch/parakeet/weights.cpp; gguf-py writes tensors in
 # add_tensor() call order, but the loader looks up by name.
+
+POINTWISE_2D = ("conv.pointwise1.weight", "conv.pointwise2.weight")
 
 
 ENCODER_BLOCK_TABLE: list[tuple[str, str]] = [
@@ -2060,11 +2066,15 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     n_added = 0
     bytes_out = 0
 
-    def add(nemo_name: str, gguf_name: str) -> None:
+    def add(nemo_name: str, gguf_name: str, drop_k: bool = False) -> None:
         nonlocal n_added, bytes_out
         if nemo_name not in sd_keys:
             raise KeyError(f"state_dict missing tensor: {nemo_name!r}")
         arr = tensor_to_fp32_numpy(sd[nemo_name])
+        if drop_k and arr.ndim == 3:
+            if arr.shape[2] != 1:
+                raise ValueError(f"{nemo_name}: expected [out, in, 1], got {arr.shape}")
+            arr = np.ascontiguousarray(arr[:, :, 0])
         writer.add_tensor(gguf_name, arr)
         consumed.add(nemo_name)
         bytes_out += int(arr.nbytes)
@@ -2103,6 +2113,7 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
             add(
                 f"encoder.layers.{i}.{suffix_nemo}",
                 f"enc.blocks.{i}.{suffix_gguf}",
+                drop_k=suffix_gguf in POINTWISE_2D,
             )
         # BN running stats only exist when conv_norm_type=batch_norm.
         # LayerNorm checkpoints (nemotron-speech-streaming-en-0.6b)
