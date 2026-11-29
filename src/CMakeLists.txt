@@ -63,6 +63,19 @@ add_library(transcribe
     arch/qwen3_asr/weights.cpp
     arch/qwen3_asr/encoder.cpp
     arch/qwen3_asr/decoder.cpp
+    # Confucius4-R2T2 is a repackaging of this same encoder/decoder graph, so it
+    # ships inside this family rather than as its own plugin: the extra work is
+    # package adaptation and text post-processing, not a new network. The
+    # adapter rewrites the sibling's `audiocpp.*` metadata and tensor names into
+    # the `stt.qwen3_asr.*` / `stt.frontend.*` keys this family's weights loader
+    # already reads, so nothing here reaches the runtime until a loader path
+    # calls it.
+    arch/qwen3_asr/r2t2-package.cpp
+    arch/qwen3_asr/r2t2-text.cpp
+    # cJSON parses the JSON sidecars the sibling's GGUF embeds (config.json,
+    # tokenizer.json). Same vendoring posture as whisper's miniz below: one C
+    # file pulled into the family that needs it, not a new dependency.
+    third_party/cJSON/cJSON.c
     arch/moss/model.cpp
     arch/moss/capabilities.cpp
     arch/moss/diarize.cpp
@@ -328,13 +341,13 @@ target_compile_definitions(transcribe PRIVATE
     MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 )
 
-# miniz is third-party C; its style trips our -Wshadow/-Wpedantic/-Wextra set.
-# Silence warnings for this one translation unit only (-w / MSVC /w wins over
+# miniz and cJSON are third-party C; their style trips our -Wshadow/-Wpedantic/-Wextra set.
+# Silence warnings for those translation units only (-w / MSVC /w wins over
 # the project flags transcribe_apply_warnings appends to the whole target).
 if(MSVC)
-    set_source_files_properties(third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "/w")
+    set_source_files_properties(third_party/miniz/miniz.c third_party/cJSON/cJSON.c PROPERTIES COMPILE_OPTIONS "/w")
 else()
-    set_source_files_properties(third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "-w")
+    set_source_files_properties(third_party/miniz/miniz.c third_party/cJSON/cJSON.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
 if(WIN32)

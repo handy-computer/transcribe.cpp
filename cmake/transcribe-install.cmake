@@ -43,6 +43,12 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/transcribe"
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/silero_vad/LICENSE"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/transcribe
     RENAME LICENSE.silero_vad)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/cJSON/LICENSE"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/transcribe
+    RENAME LICENSE.cjson)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/licenses/audio-cpp-Apache-2.0.txt"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/transcribe
+    RENAME LICENSE.audio-cpp)
 
 # --- libtranscribe ------------------------------------------------------------
 # ggml's own install rules cover ggml / ggml-base. They ALSO declare an install

@@ -90,6 +90,8 @@ for (const [name, rel] of [
   ["LICENSE.ggml", "ggml/LICENSE"],
   ["LICENSE.miniz", "src/third_party/miniz/LICENSE"],
   ["LICENSE.silero_vad", "src/third_party/silero_vad/LICENSE"],
+  ["LICENSE.cjson", "src/third_party/cJSON/LICENSE"],
+  ["LICENSE.audio-cpp", "licenses/audio-cpp-Apache-2.0.txt"],
 ]) {
   const p = path.join(REPO, rel);
   if (fs.existsSync(p)) fs.cpSync(p, path.join(pkgDir, "licenses", name));
