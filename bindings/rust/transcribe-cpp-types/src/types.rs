@@ -66,6 +66,21 @@ pub enum KvType {
     F16,
 }
 
+/// How far `RunOptions::allowed_languages` reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AllowlistLetters {
+    /// The list restricts the language the model detects AND the letters it
+    /// may write (no other script, no letter none of the listed languages
+    /// uses): what stops a short utterance coming out in Cyrillic or Hangul.
+    #[default]
+    Default,
+    /// The list restricts the detected language only; any letter may be
+    /// written, so a foreign name keeps its own spelling. Models without a
+    /// language decision (Parakeet TDT, Granite) are then unconstrained.
+    Any,
+}
+
 /// Punctuation + capitalization runtime toggle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -153,6 +168,8 @@ pub enum Feature {
     Instruct,
     /// Honors `RunOptions::prefix` as forced decoder text.
     TranscriptPrefix,
+    /// `RunOptions::allowed_languages` restricts automatic language detection.
+    LanguageAllowlist,
 }
 
 impl Feature {
@@ -173,6 +190,7 @@ impl Feature {
             Feature::ContextPrompt => 8,
             Feature::Instruct => 9,
             Feature::TranscriptPrefix => 10,
+            Feature::LanguageAllowlist => 11,
         }
     }
 }

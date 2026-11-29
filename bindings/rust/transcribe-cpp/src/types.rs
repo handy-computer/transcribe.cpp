@@ -16,8 +16,8 @@
 
 use transcribe_cpp_sys as sys;
 use transcribe_cpp_types::{
-    Backend, CommitPolicy, Diarize, ExtSlot, Feature, Itn, KvType, Pnc, StreamState, Task,
-    TimestampKind,
+    AllowlistLetters, Backend, CommitPolicy, Diarize, ExtSlot, Feature, Itn, KvType, Pnc,
+    StreamState, Task, TimestampKind,
 };
 
 /// Convert a plain-data value into its C representation.
@@ -86,6 +86,17 @@ impl ToRaw for Pnc {
             Pnc::Default => P::TRANSCRIBE_PNC_MODE_DEFAULT,
             Pnc::Off => P::TRANSCRIBE_PNC_MODE_OFF,
             Pnc::On => P::TRANSCRIBE_PNC_MODE_ON,
+        }
+    }
+}
+
+impl ToRaw for AllowlistLetters {
+    type Raw = sys::transcribe_allowlist_letters;
+    fn to_raw(self) -> Self::Raw {
+        use sys::transcribe_allowlist_letters as A;
+        match self {
+            AllowlistLetters::Default => A::TRANSCRIBE_ALLOWLIST_LETTERS_DEFAULT,
+            AllowlistLetters::Any => A::TRANSCRIBE_ALLOWLIST_LETTERS_ANY,
         }
     }
 }
@@ -308,6 +319,10 @@ mod tests {
                 (
                     Feature::TranscriptPrefix,
                     F::TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX,
+                ),
+                (
+                    Feature::LanguageAllowlist,
+                    F::TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST,
                 ),
             ],
             Feature::to_raw,

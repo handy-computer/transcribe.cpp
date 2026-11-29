@@ -548,6 +548,24 @@ enum transcribe_pnc_mode {
 };
 
 /*
+ * How far a language allowlist reaches (transcribe_run_params::
+ * allowlist_letters). Only read when a list is active.
+ *   DEFAULT: the list restricts the model's language decision AND the letters
+ *            it may write (no other script, no letter none of the listed
+ *            languages uses). Right when the speaker only ever speaks the
+ *            listed languages: it is what stops a short utterance coming out
+ *            in Cyrillic or Hangul.
+ *   ANY:     the list restricts the language decision only; any letter may be
+ *            written, so a foreign name or quote keeps its own spelling and
+ *            script. Families with no language decision (Parakeet TDT,
+ *            Granite) are then not constrained at all.
+ */
+enum transcribe_allowlist_letters {
+    TRANSCRIBE_ALLOWLIST_LETTERS_DEFAULT = 0,
+    TRANSCRIBE_ALLOWLIST_LETTERS_ANY     = 1,
+};
+
+/*
  * Inverse text normalization (ITN) toggle on the run params.
  *
  * Symmetric semantics to transcribe_pnc_mode but for ITN — the
@@ -1235,6 +1253,41 @@ TRANSCRIBE_API void transcribe_session_params_init(struct transcribe_session_par
  *              (TRANSCRIPT_PREFIX). Results hold only the continuation,
  *              except raw_text. An error when unsupported, and under
  *              INSTRUCT, batch or streaming.
+ *
+ * n_allowed_languages / allowed_languages: optional language allowlist
+ *              (LANGUAGE_ALLOWLIST): the languages the speaker uses, who
+ *              may switch between them at any point, mid-sentence
+ *              included. Nothing is locked to one of them: the model is
+ *              limited to their union, through whatever it decides
+ *              language with:
+ *                - its language label (Nemotron's locale tags, Whisper's
+ *                  per-window language token, Qwen3-ASR's "language X"
+ *                  envelope, SenseVoice's LID tag), restricted to the list
+ *                  when the model can name every listed language (otherwise
+ *                  the labels stay free, with a WARN);
+ *                - the alphabet it writes: no token carrying a letter none
+ *                  of the listed languages writes (another script, a
+ *                  foreign diacritic, a Cyrillic letter of a neighbouring
+ *                  language), on every family with the feature, including
+ *                  those without a label (Parakeet TDT, Granite).
+ *              An empty list (0 / NULL) changes nothing. Ignored when
+ *              `language` is set. Codes are matched loosely: case, '_' vs
+ *              '-', a bare primary subtag ("fr" allows fr-FR and fr-CA) and
+ *              the common aliases (he/iw, id/in, jv/jw, nb/no, tl/fil).
+ *              Codes the model cannot detect are WARNed and still widen
+ *              the alphabet, so one list can serve every model a host
+ *              runs; a list with none it can detect is
+ *              TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE. A negative count, a NULL
+ *              list with a positive count, or a NULL/empty element is
+ *              TRANSCRIBE_ERR_INVALID_ARG; a non-empty list on a model
+ *              without the feature is TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE
+ *              (probe transcribe_model_supports first). Borrowed for the
+ *              call; transcribe_stream_begin copies it for the stream,
+ *              which applies it at every decode step.
+ *
+ * allowlist_letters: whether the list also restricts the letters
+ *              (transcribe_allowlist_letters; DEFAULT = yes, ANY = the
+ *              language decision only). Ignored without a list.
  */
 struct transcribe_run_params {
     uint64_t struct_size;
@@ -1254,6 +1307,11 @@ struct transcribe_run_params {
     int32_t              n_vocabulary;
     const char *         prompt;
     const char *         prefix;
+
+    int32_t              n_allowed_languages;
+    const char * const * allowed_languages;
+
+    enum transcribe_allowlist_letters allowlist_letters;
 };
 
 TRANSCRIBE_API void transcribe_run_params_init(struct transcribe_run_params * params);
@@ -1525,6 +1583,9 @@ typedef enum {
     TRANSCRIBE_FEATURE_CONTEXT_PROMPT       = 8,
     TRANSCRIBE_FEATURE_INSTRUCT             = 9,
     TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX    = 10,
+    /* transcribe_run_params::allowed_languages restricts automatic language
+     * detection (see transcribe_run_params). */
+    TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST   = 11,
 } transcribe_feature;
 
 TRANSCRIBE_API bool transcribe_model_supports(const struct transcribe_model * model, transcribe_feature feature);

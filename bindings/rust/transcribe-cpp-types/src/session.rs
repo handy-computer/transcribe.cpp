@@ -2,7 +2,7 @@
 //! `run_batch` and `stream`.
 
 use crate::family::RunExtension;
-use crate::types::{Diarize, Itn, Pnc, Task, TimestampKind};
+use crate::types::{AllowlistLetters, Diarize, Itn, Pnc, Task, TimestampKind};
 
 /// Per-run parameters.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +38,18 @@ pub struct RunOptions {
     /// an error elsewhere, and in batch and streaming runs). `text` holds only
     /// the continuation; `raw_text` leads with the prefix.
     pub prefix: Option<String>,
+    /// The languages the speaker uses and may switch between, even
+    /// mid-sentence (`Feature::LanguageAllowlist`). The model is limited to
+    /// their union, never locked to one: its language label (when it can
+    /// name every listed language) and the alphabet it writes. Empty =
+    /// unrestricted; ignored when `language` is set. Codes match loosely
+    /// (`"fr"` allows fr-FR and fr-CA, `"en_us"` names en-US); codes a model
+    /// cannot detect are skipped for its label but still widen the alphabet.
+    /// A streaming run applies it to every step.
+    pub allowed_languages: Vec<String>,
+    /// Whether `allowed_languages` also restricts the letters (default) or
+    /// only the detected language (`AllowlistLetters::Any`).
+    pub allowlist_letters: AllowlistLetters,
 }
 
 impl Default for RunOptions {
@@ -56,6 +68,8 @@ impl Default for RunOptions {
             vocabulary: Vec::new(),
             prompt: None,
             prefix: None,
+            allowed_languages: Vec::new(),
+            allowlist_letters: AllowlistLetters::Default,
         }
     }
 }

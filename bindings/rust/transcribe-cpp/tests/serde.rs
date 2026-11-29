@@ -4,15 +4,15 @@
 #![cfg(feature = "serde")]
 
 use transcribe_cpp::{
-    Backend, Capabilities, CommitPolicy, DeviceType, Diarize, DiarizeExtension, DiarizeInfo,
-    DiarizeOptions, DiarizeSessionOptions, ExtSlot, Feature, Itn, KvType, LangIdCandidate,
-    LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions, MoonshineStreamingOptions,
-    ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc, Role, Roles, RunExtension,
-    RunOptions, Segment, SessionLimits, SessionOptions, SortformerDiarizeOptions, SortformerPreset,
-    SpeakerSegment, StreamExtension, StreamOptions, StreamState, StreamText, StreamUpdate, Task,
-    TimestampKind, Timings, Token, Transcript, TurnInfo, TurnOptions, TurnResult,
-    TurnSessionOptions, VadInfo, VadOptions, VadResult, VadSegment, VadSessionOptions,
-    VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
+    AllowlistLetters, Backend, Capabilities, CommitPolicy, DeviceType, Diarize, DiarizeExtension,
+    DiarizeInfo, DiarizeOptions, DiarizeSessionOptions, ExtSlot, Feature, Itn, KvType,
+    LangIdCandidate, LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions,
+    MoonshineStreamingOptions, ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc, Role,
+    Roles, RunExtension, RunOptions, Segment, SessionLimits, SessionOptions,
+    SortformerDiarizeOptions, SortformerPreset, SpeakerSegment, StreamExtension, StreamOptions,
+    StreamState, StreamText, StreamUpdate, Task, TimestampKind, Timings, Token, Transcript,
+    TurnInfo, TurnOptions, TurnResult, TurnSessionOptions, VadInfo, VadOptions, VadResult,
+    VadSegment, VadSessionOptions, VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
 };
 
 fn assert_serde<T: serde::Serialize + serde::de::DeserializeOwned>() {}
@@ -63,6 +63,7 @@ fn plain_data_types_are_serializable() {
     assert_serde::<VadSegment>();
     assert_serde::<TurnResult>();
     // Enums.
+    assert_serde::<AllowlistLetters>();
     assert_serde::<Task>();
     assert_serde::<TimestampKind>();
     assert_serde::<KvType>();

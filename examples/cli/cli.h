@@ -105,11 +105,14 @@ struct cli_args {
     // supports_spec_decode. Set by --spec-k-drafts N.
     int spec_k_drafts        = -1;
 
-    // LANGID role (language ID models). --allow restricts the decision to
-    // these labels (codes or aliases); --top prints only the best N ranked
-    // candidates (0 = all). The library always ranks every allowed label.
+    // LANGID role (language ID models) and ASR automatic-detection allowlist.
+    // --allow restricts the decision to these labels (codes or aliases); --top
+    // prints only the best N ranked candidates (0 = all).
     std::vector<std::string> langid_allow;
-    int                      langid_top = 0;
+    int                      langid_top        = 0;
+    // --allow-any-letters: an ASR allowlist restricts the language decision
+    // only, not the letters (TRANSCRIBE_ALLOWLIST_LETTERS_ANY).
+    bool                     allow_any_letters = false;
 
     // VAD role. --vad-threshold overrides transcribe_vad_params::threshold
     // (< 0 = the library default).

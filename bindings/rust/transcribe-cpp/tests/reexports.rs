@@ -21,6 +21,7 @@ macro_rules! reexported {
 }
 
 reexported!(
+    AllowlistLetters,
     Backend,
     BackendMask,
     Capabilities,
