@@ -191,13 +191,24 @@ struct EncDecStepIO {
     ggml_tensor * self_mask = nullptr;  // [win, 1, 1, B] f16
     ggml_tensor * argmax    = nullptr;  // [B] i32 — graph output (next token)
     ggml_cgraph * graph     = nullptr;
+
+    // Cross-attention pad mask and its host values. The values never change
+    // during the loop, but the step loop uploads them before every step like
+    // the other inputs: the scheduler's allocator reuses an input's memory once
+    // its last reader has run, so a value set once is clobbered by the first
+    // step's intermediates. The host buffer must outlive the loop. Optional
+    // (null = none).
+    ggml_tensor * cross_mask       = nullptr;
+    const void *  cross_mask_host  = nullptr;
+    size_t        cross_mask_bytes = 0;
 };
 
 // Build (or rebuild) the step graph for self-attention window `win`: allocate a
-// fresh compute graph, build it, reset+alloc the scheduler, upload the static
-// cross-attention mask, and fill `io`. Returns the failure status (OOM for an
-// allocation failure) or TRANSCRIBE_OK. Called once at the initial window and
-// again whenever the window must grow.
+// fresh compute graph, build it, reset+alloc the scheduler, and fill `io`
+// (including the cross-attention mask and its host values, which the step loop
+// uploads every step). Returns the failure status (OOM for an allocation
+// failure) or TRANSCRIBE_OK. Called once at the initial window and again
+// whenever the window must grow.
 using EncDecRebuildFn = std::function<transcribe_status(int win, EncDecStepIO & io)>;
 
 // Run the shared greedy enc-dec step loop. Feeds `prompt_ids[0..prompt_len)` as

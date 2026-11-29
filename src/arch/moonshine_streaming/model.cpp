@@ -2226,8 +2226,7 @@ transcribe_status run_batch(transcribe_session *          session,
                                 "out of memory.");
             return TRANSCRIBE_ERR_OOM;
         }
-        ggml_backend_tensor_set(sb.cross_mask_in, cmask.data(), 0, cmask.size() * sizeof(ggml_fp16_t));
-        return TRANSCRIBE_OK;
+        return TRANSCRIBE_OK;  // cross mask: uploaded every step by run_step
     };
     if (const transcribe_status st = rebuild_step(kv_window); st != TRANSCRIBE_OK) {
         return st;
@@ -2256,6 +2255,7 @@ transcribe_status run_batch(transcribe_session *          session,
         ggml_backend_tensor_set(sb.pos_ids_in, pos_buf.data(), 0, n * sizeof(int32_t));
         ggml_backend_tensor_set(sb.kv_idx_in, kvidx_buf.data(), 0, n * sizeof(int64_t));
         ggml_backend_tensor_set(sb.self_mask_in, smask.data(), 0, smask.size() * sizeof(ggml_fp16_t));
+        ggml_backend_tensor_set(sb.cross_mask_in, cmask.data(), 0, cmask.size() * sizeof(ggml_fp16_t));
         if (ggml_backend_sched_graph_compute(cc->sched, sb.graph) != GGML_STATUS_SUCCESS) {
             return TRANSCRIBE_ERR_BACKEND;
         }
