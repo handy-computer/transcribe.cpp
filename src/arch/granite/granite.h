@@ -118,6 +118,9 @@ struct GraniteSession final : public transcribe_session {
     // Allocated lazily on the first run() call so we can size n_ctx to
     // the actual prompt+gen budget.
     transcribe::causal_lm::KvCache kv;
+    // The decode-step graph's metadata, kept across runs so the step graph
+    // keeps its CUDA graph from run to run (transcribe::GraphArena).
+    transcribe::GraphArena         step_arena;
 
     // Batched KV cache for offline transcribe_run_batch (n_batch slabs).
     transcribe::causal_lm::KvCache kv_batch;
