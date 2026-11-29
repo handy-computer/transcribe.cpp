@@ -228,6 +228,19 @@ function(transcribe_apply_warnings tgt)
     endif()
 endfunction()
 
+# Windows decodes narrow strings - argv, file paths, console output - with the
+# process code page, and the default is a legacy ANSI code page: a path holding
+# non-ASCII characters then names a file that cannot be opened, or converts to
+# a mangled path. This manifest asks the process for UTF-8 instead (Windows 10
+# 1903 and later), matching the UTF-8 path contract across the transcribe API.
+function(transcribe_use_utf8_codepage tgt)
+    if(MSVC)
+        # transcribe_SOURCE_DIR, not CMAKE_SOURCE_DIR: the latter is the parent
+        # project's root when transcribe.cpp is built as a subproject.
+        target_sources(${tgt} PRIVATE "${transcribe_SOURCE_DIR}/cmake/transcribe_utf8.manifest")
+    endif()
+endfunction()
+
 # Sanitizers must be applied to every target in the build (including ggml)
 # so the resulting binary is consistent. add_compile_options /
 # add_link_options is the right scope for this.
