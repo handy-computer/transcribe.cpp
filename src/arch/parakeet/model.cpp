@@ -883,6 +883,10 @@ static transcribe_status decode_and_populate(ParakeetSession *             pc,
                                              int                           d_enc,
                                              int                           utt_index,
                                              const char *                  enc_dump_name_override = nullptr) {
+    // Decoding uses its own CPU backend, including with a GPU encoder.
+    for (ggml_backend_t backend : pm->plan.scheduler_list) {
+        transcribe::pause_cpu_backend_threadpool(backend);
+    }
     // Default dump name is "dec.enc_out"; the prompt-conditioned path
     // overrides to "dec.enc_out_prompted" so the comparator sees the
     // post-prompt tensor under its expected filename.
@@ -2778,7 +2782,11 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
     // Thread count (same recipe as offline run()).
     transcribe::configure_sched_n_threads(pc->sched, pc->n_threads);
 
-    if (const ggml_status gs = ggml_backend_sched_graph_compute(pc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
+    const ggml_status gs = ggml_backend_sched_graph_compute(pc->sched, eb.graph);
+    for (ggml_backend_t backend : pm->plan.scheduler_list) {
+        transcribe::pause_cpu_backend_threadpool(backend);
+    }
+    if (gs != GGML_STATUS_SUCCESS) {
         graph_cache.reset();
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet stream: graph_compute failed (%d)", static_cast<int>(gs));
         return TRANSCRIBE_ERR_BACKEND;
@@ -3262,6 +3270,9 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
     }
 
     // ----- Decode with carried RNN-T state -----
+    for (ggml_backend_t backend : pm->plan.scheduler_list) {
+        transcribe::pause_cpu_backend_threadpool(backend);
+    }
     const int64_t t_dec_start = ggml_time_us();
     if (const transcribe_status st = decode_rnnt_greedy_streaming(
             pm->host_decoder, enc_chunk, T_to_decode, d_enc, pc->stream_dec_state.lstm_state,

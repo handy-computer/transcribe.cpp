@@ -3,7 +3,9 @@
 #include "transcribe-batch-util.h"
 
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "ggml.h"
+#include "transcribe-backend.h"
 #include "transcribe-log.h"
 #include "transcribe-repetition-guard.h"
 #include "transcribe-session.h"
@@ -67,6 +69,20 @@ int default_n_threads(int cap) {
     return n;
 }
 
+struct ggml_threadpool_params make_threadpool_params(int n_threads) {
+    ggml_threadpool_params params;
+    ggml_threadpool_params_init(&params, n_threads > 0 ? n_threads : default_n_threads());
+    // GGML defaults (normal priority, no affinity mask, adaptive polling),
+    // except that the pool starts paused. An unpaused pool's workers start
+    // busy-polling for work at once (poll = 50), and a GPU session's CPU
+    // fallback backend never gets any CPU graph work, wasting CPU spinning on
+    // idle workers. Paused workers sleep until the first graph dispatch
+    // resumes them (ggml_graph_compute_kickoff). ggml_threadpool_params_match
+    // ignores `paused`.
+    params.paused = true;
+    return params;
+}
+
 int configure_sched_n_threads(ggml_backend_sched_t sched, int requested) {
     const int n_threads = requested > 0 ? requested : default_n_threads();
     if (sched == nullptr) {
@@ -83,6 +99,9 @@ int configure_sched_n_threads(ggml_backend_sched_t sched, int requested) {
             ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
         if (fn != nullptr) {
             fn(be, n_threads);
+        }
+        if (is_cpu_backend(be)) {
+            safe_set_cpu_backend_threadpool(be, n_threads);
         }
     }
     return n_threads;

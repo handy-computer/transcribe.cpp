@@ -511,6 +511,7 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
     }
 
     // ----- Compute ------------------------------------------------------
+    transcribe::configure_sched_n_threads(gc->sched, gc->n_threads);
     const int64_t t_enc_start = ggml_time_us();
     if (ggml_backend_sched_graph_compute(gc->sched, eb.graph) != GGML_STATUS_SUCCESS) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "medasr: graph_compute failed");

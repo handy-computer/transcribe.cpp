@@ -6,7 +6,9 @@
 
 #include "transcribe-backend.h"
 
+#include "ggml-cpu.h"
 #include "ggml.h"
+#include "transcribe-batch-util.h"
 #include "transcribe-log.h"
 
 #include <cstdlib>
@@ -130,7 +132,142 @@ template <typename Fn> void contained_free(const char * what, Fn && do_free) noe
     }
 }
 
+struct BackendTpEntry {
+    ggml_threadpool_t      tp = nullptr;
+    ggml_threadpool_params params{};
+};
+
+std::mutex                                         g_backend_tp_mutex;
+std::unordered_map<ggml_backend_t, BackendTpEntry> g_backend_tps;
+
+typedef ggml_threadpool_t (*pfn_threadpool_new)(ggml_threadpool_params *);
+typedef void (*pfn_threadpool_free)(ggml_threadpool_t);
+typedef void (*pfn_threadpool_pause)(ggml_threadpool_t);
+typedef void (*pfn_set_threadpool)(ggml_backend_t, ggml_threadpool_t);
+
+void * cpu_backend_proc(ggml_backend_t backend, const char * name) {
+    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
+    ggml_backend_reg_t reg = dev != nullptr ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    return reg != nullptr ? ggml_backend_reg_get_proc_address(reg, name) : nullptr;
+}
+
 }  // namespace
+
+bool is_cpu_backend(ggml_backend_t backend) {
+    if (backend == nullptr) {
+        return false;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    return dev != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
+}
+
+void safe_set_cpu_backend_threadpool(ggml_backend_t backend, int n_threads) {
+    if (!is_cpu_backend(backend)) {
+        return;
+    }
+    auto tp_set  = reinterpret_cast<pfn_set_threadpool>(cpu_backend_proc(backend, "ggml_backend_cpu_set_threadpool"));
+    auto tp_free = reinterpret_cast<pfn_threadpool_free>(cpu_backend_proc(backend, "ggml_threadpool_free"));
+    auto tp_new  = reinterpret_cast<pfn_threadpool_new>(cpu_backend_proc(backend, "ggml_threadpool_new"));
+    if (tp_set == nullptr || tp_free == nullptr || tp_new == nullptr) {
+        return;
+    }
+    if (n_threads <= 0) {
+        n_threads = default_n_threads();
+    }
+    const ggml_threadpool_params desired = make_threadpool_params(n_threads);
+
+    std::lock_guard<std::mutex> lock(g_backend_tp_mutex);
+    auto                        it = g_backend_tps.find(backend);
+    if (it != g_backend_tps.end()) {
+        if (ggml_threadpool_params_match(&it->second.params, &desired)) {
+            tp_set(backend, it->second.tp);
+            return;
+        }
+        tp_set(backend, nullptr);
+        if (it->second.tp != nullptr) {
+            tp_free(it->second.tp);
+        }
+        g_backend_tps.erase(it);
+    }
+
+    ggml_threadpool_params params_copy = desired;
+    ggml_threadpool_t      tp          = tp_new(&params_copy);
+    if (tp != nullptr) {
+        tp_set(backend, tp);
+        g_backend_tps[backend] = { tp, desired };
+    }
+}
+
+void pause_cpu_backend_threadpool(ggml_backend_t backend) noexcept {
+    if (!is_cpu_backend(backend)) {
+        return;
+    }
+    try {
+        std::lock_guard<std::mutex> lock(g_backend_tp_mutex);
+        auto                        it = g_backend_tps.find(backend);
+        if (it == g_backend_tps.end() || it->second.tp == nullptr) {
+            return;
+        }
+        // Pause the pool in place while leaving it attached to `backend`:
+        // workers sleep immediately without spinning, and the next graph
+        // dispatch resumes them via ggml_graph_compute_kickoff even if the
+        // caller reuses a cached scheduler without re-calling configure.
+        if (auto tp_pause =
+                reinterpret_cast<pfn_threadpool_pause>(cpu_backend_proc(backend, "ggml_threadpool_pause"))) {
+            tp_pause(it->second.tp);
+        } else if (auto tp_set = reinterpret_cast<pfn_set_threadpool>(
+                       cpu_backend_proc(backend, "ggml_backend_cpu_set_threadpool"))) {
+            tp_set(backend, nullptr);
+        }
+    } catch (...) {
+        // Teardown / parking containment
+    }
+}
+
+void pause_sched_cpu_threadpools(ggml_backend_sched_t sched) noexcept {
+    if (sched == nullptr) {
+        return;
+    }
+    try {
+        const int n = ggml_backend_sched_get_n_backends(sched);
+        for (int i = 0; i < n; ++i) {
+            pause_cpu_backend_threadpool(ggml_backend_sched_get_backend(sched, i));
+        }
+    } catch (...) {
+        // Teardown / parking containment
+    }
+}
+
+void cleanup_cpu_backend_threadpool(ggml_backend_t backend) noexcept {
+    if (backend == nullptr) {
+        return;
+    }
+    ggml_threadpool_t to_free = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_backend_tp_mutex);
+        auto                        it = g_backend_tps.find(backend);
+        if (it != g_backend_tps.end()) {
+            to_free = it->second.tp;
+            g_backend_tps.erase(it);
+        }
+    }
+    if (to_free != nullptr) {
+        try {
+            if (is_cpu_backend(backend)) {
+                if (auto tp_set = reinterpret_cast<pfn_set_threadpool>(
+                        cpu_backend_proc(backend, "ggml_backend_cpu_set_threadpool"))) {
+                    tp_set(backend, nullptr);
+                }
+            }
+            if (auto tp_free =
+                    reinterpret_cast<pfn_threadpool_free>(cpu_backend_proc(backend, "ggml_threadpool_free"))) {
+                tp_free(to_free);
+            }
+        } catch (...) {
+            // Teardown containment
+        }
+    }
+}
 
 namespace {
 
@@ -207,6 +344,7 @@ void safe_backend_free(ggml_backend_t backend) noexcept {
     if (backend == nullptr) {
         return;
     }
+    cleanup_cpu_backend_threadpool(backend);
     contained_free("ggml_backend_free", [&] { ggml_backend_free(backend); });
 }
 
@@ -227,6 +365,7 @@ void safe_sched_free(ggml_backend_sched_t sched) noexcept {
 }
 
 void release_compute_scratch(ggml_backend_sched_t & sched, struct ggml_context *& compute_ctx) noexcept {
+    pause_sched_cpu_threadpools(sched);
     safe_sched_free(sched);
     sched = nullptr;
     if (compute_ctx != nullptr) {

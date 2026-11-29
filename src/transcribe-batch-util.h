@@ -20,13 +20,19 @@
 
 struct ggml_tensor;
 struct ggml_cgraph;
+struct ggml_threadpool_params;
 struct transcribe_session;
 typedef struct ggml_backend_sched * ggml_backend_sched_t;
 
 namespace transcribe {
 
+// Create normal-priority GGML threadpool params without changing OS CPU
+// placement. The pool starts paused so workers sleep until the first graph
+// dispatch.
+struct ggml_threadpool_params make_threadpool_params(int n_threads);
+
 // Invoke `work(i)` for every i in [0, n) across up to `n_threads` worker
-// threads (clamped to [1, n]; n_threads <= 0 means hardware_concurrency()).
+// threads (clamped to [1, n]; n_threads <= 0 means default_n_threads(/*cap=*/0)).
 // `work` MUST be reentrant: each index runs on one thread with no shared
 // mutable state (write per-index outputs into index-disjoint storage).
 // Returns true iff every invocation returned true; a false return does not
@@ -97,7 +103,8 @@ template <typename Thread = std::thread, typename Fn> void run_on_threads(int n_
 int default_n_threads(int cap = 8);
 
 // Resolve a CPU thread count and apply it to every CPU/BLAS backend in `sched`
-// via ggml_backend_set_n_threads. `requested <= 0` means default_n_threads().
+// via ggml_backend_set_n_threads and safe_set_cpu_backend_threadpool.
+// `requested <= 0` means default_n_threads().
 // GPU backends don't expose the setter and are skipped; a null sched is a
 // no-op. Returns the resolved count for reuse (e.g. the host parallel-for).
 // The ONE place archs configure scheduler threads — call it instead of hand-

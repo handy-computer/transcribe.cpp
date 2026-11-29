@@ -14,6 +14,7 @@
 // falls back to default_n_threads()) without standing up a real backend graph —
 // the real per-backend application is covered by the e2e/example runs.
 
+#include "ggml-cpu.h"
 #include "transcribe-batch-util.h"
 
 #include <cstdio>
@@ -152,7 +153,19 @@ void test_affinity_honored_windows() {
 
 }  // namespace
 
+void test_default_pool_placement() {
+    const auto params = transcribe::make_threadpool_params(3);
+    CHECK(params.n_threads == 3);
+    CHECK(params.prio == GGML_SCHED_PRIO_NORMAL);
+    CHECK(!params.strict_cpu);
+    CHECK(params.paused);
+    for (bool cpu : params.cpumask) {
+        CHECK(!cpu);
+    }
+}
+
 int main() {
+    test_default_pool_placement();
     test_default_range_and_cap();
     test_configure_resolution_null_sched();
 #if defined(__linux__)

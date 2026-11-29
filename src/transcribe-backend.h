@@ -86,6 +86,24 @@ struct BackendPlan {
     std::vector<ggml_backend_t> scheduler_list;
 };
 
+// Check if a backend device is the CPU backend. DL-safe (uses ggml_backend_dev_type).
+bool is_cpu_backend(ggml_backend_t backend);
+
+// Attach or update a persistent paused threadpool on a CPU backend.
+// Reuses the existing threadpool if parameters match; otherwise frees the
+// previous threadpool and instantiates a new one with normal OS scheduling.
+void safe_set_cpu_backend_threadpool(ggml_backend_t backend, int n_threads);
+
+// Park an idle pool without detaching or freeing its workers. The next graph
+// dispatch resumes it automatically via ggml_graph_compute_kickoff.
+void pause_cpu_backend_threadpool(ggml_backend_t backend) noexcept;
+
+// Park any persistent CPU threadpool attached to backends in `sched`.
+void pause_sched_cpu_threadpools(ggml_backend_sched_t sched) noexcept;
+
+// Detach and cleanly free any threadpool associated with the backend.
+void cleanup_cpu_backend_threadpool(ggml_backend_t backend) noexcept;
+
 // No-throw wrappers for ggml backend teardown. Family destructors are
 // implicitly noexcept, so raw backend frees must not appear in library code;
 // tests/lint_teardown.cmake enforces this. NULL is a no-op.
@@ -96,7 +114,8 @@ void safe_backend_free(ggml_backend_t backend) noexcept;
 void safe_buffer_free(ggml_backend_buffer_t buffer) noexcept;
 void safe_sched_free(ggml_backend_sched_t sched) noexcept;
 
-// Release a session's per-run compute scratch: the scheduler (whose
+// Release a session's per-run compute scratch: park any persistent CPU
+// threadpools attached to `sched`'s backends, then free the scheduler (whose
 // allocator only ever grows) first, then the no_alloc graph context. Both
 // are nulled; families re-create them lazily on the next run. Used by
 // transcribe_session::release_scratch and the base destructor, keeping the

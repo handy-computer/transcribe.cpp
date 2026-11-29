@@ -18,6 +18,7 @@
 #include "transcribe-abi.h"
 #include "transcribe-api-guard.h"
 #include "transcribe-arch.h"
+#include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
 #include "transcribe-log.h"
 #include "transcribe-model.h"
@@ -913,7 +914,25 @@ extern "C" bool transcribe_was_truncated(const struct transcribe_session * sessi
 // A family stream hook that throws must still end the stream: mark it FAILED
 // with the status the api_guard will report for the exception (OOM for
 // bad_alloc, BACKEND otherwise), then let the exception reach the guard.
+namespace {
+
+struct StreamPoolParkGuard {
+    transcribe_session * session = nullptr;
+
+    ~StreamPoolParkGuard() {
+        if (session != nullptr) {
+            transcribe::pause_sched_cpu_threadpools(session->sched);
+        }
+    }
+};
+
+}  // namespace
+
 template <typename Fn> static transcribe_status call_stream_hook(transcribe_session * session, Fn && hook) {
+    // Park any persistent CPU threadpool attached to `session->sched` once
+    // the streaming hook returns (or unwinds), so worker threads sleep between
+    // audio chunks instead of busy-polling.
+    StreamPoolParkGuard pool_park{ session };
     try {
         return hook();
     } catch (const std::bad_alloc &) {
