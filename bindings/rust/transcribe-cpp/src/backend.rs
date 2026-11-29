@@ -46,6 +46,9 @@ pub struct Device {
     /// Stable hardware id when the backend reports one (PCI bus id for PCI
     /// devices), or `None` (e.g. Metal).
     pub device_id: Option<String>,
+    /// Device UUID (lower-case 8-4-4-4-12 hex), or `None` (Vulkan and CUDA
+    /// report one). Not guaranteed unique.
+    pub device_uuid: Option<String>,
     /// Reported device memory capacity in bytes, or 0 if unreported.
     pub memory_total: u64,
     /// Available device memory in bytes — a snapshot at the time this was
@@ -88,6 +91,7 @@ impl Device {
             kind: owned_str(raw.kind),
             device_type: DeviceType::from_raw(raw.device_type),
             device_id: owned_opt_str(raw.device_id),
+            device_uuid: owned_opt_str(raw.device_uuid),
             memory_total: raw.memory_total,
             memory_free: raw.memory_free,
             index,
