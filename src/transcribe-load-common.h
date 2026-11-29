@@ -174,6 +174,23 @@ transcribe_status allocate_copied_weights(ggml_context *      ctx_meta,
                                           const char *        error_tag,
                                           WeightStorage &     out);
 
+// Ternary weights are stored as GGML_TYPE_TQ1_G128 (1.75 bpw on disk) and
+// can run in one of three lossless in-memory layouts (same codes, same fp16
+// scales):
+//   GGML_TYPE_Q4_0      4.5 bpw — CPU, Vulkan, Metal
+//   GGML_TYPE_Q2_0      2.25 bpw — CUDA MMQ/MMVQ, Vulkan, Metal, CPU
+//   GGML_TYPE_TQ1_G128  1.75 bpw — native ternary kernels (smallest memory)
+// default_target is the caller's per-backend choice; the environment
+// variable TRANSCRIBE_TERNARY_RUNTIME=q4_0|q2_0|native overrides it. Call on
+// ctx_meta after the backend plan is known and BEFORE allocating: only the
+// planned type changes, stream_tensor_data() converts while streaming.
+// Returns the number of tensors retyped.
+size_t retype_ternary_for_runtime(ggml_context * ctx_meta, ggml_type default_target);
+
+// Per-backend default for retype_ternary_for_runtime (measured; see
+// docs/tools/quantization.md "Native ternary weights").
+ggml_type ternary_runtime_default(const BackendPlan & plan);
+
 // Stream tensor data from the GGUF data section on disk into
 // already-allocated backend buffer slots: read straight into host buffers,
 // uploaded through ggml_backend_tensor_set in bounded (16 MiB) chunks

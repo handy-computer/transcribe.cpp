@@ -29,7 +29,63 @@
 #include <stdexcept>
 #include <vector>
 
+extern "C" void ggml_tq1_g128_to_q2_0(const void * x, void * y, int64_t k);
+extern "C" void ggml_tq1_g128_to_q4_0(const void * x, void * y, int64_t k);
+
 namespace transcribe::load_common {
+
+size_t retype_ternary_for_runtime(ggml_context * ctx_meta, ggml_type default_target) {
+    if (ctx_meta == nullptr) {
+        return 0;
+    }
+    ggml_type target = default_target;
+    if (const char * v = std::getenv("TRANSCRIBE_TERNARY_RUNTIME"); v != nullptr && *v != '\0') {
+        if (std::strcmp(v, "native") == 0) {
+            target = GGML_TYPE_TQ1_G128;
+        } else if (std::strcmp(v, "q2_0") == 0) {
+            target = GGML_TYPE_Q2_0;
+        } else if (std::strcmp(v, "q4_0") == 0) {
+            target = GGML_TYPE_Q4_0;
+        } else {
+            log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+                    "ternary: ignoring TRANSCRIBE_TERNARY_RUNTIME=%s (want q4_0|q2_0|native)", v);
+        }
+    }
+    if (target == GGML_TYPE_TQ1_G128) {
+        return 0;
+    }
+    size_t n = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
+        if (t->type != GGML_TYPE_TQ1_G128 || t->data != nullptr || t->buffer != nullptr) {
+            continue;
+        }
+        t->type  = target;
+        t->nb[0] = ggml_type_size(t->type);
+        t->nb[1] = ggml_row_size(t->type, t->ne[0]);
+        for (int d = 2; d < GGML_MAX_DIMS; ++d) {
+            t->nb[d] = t->nb[d - 1] * t->ne[d - 1];
+        }
+        ++n;
+    }
+    if (n > 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
+                "ternary: running %zu TQ1_G128 tensor(s) as %s (lossless re-layout; "
+                "TRANSCRIBE_TERNARY_RUNTIME=q4_0|q2_0|native overrides)",
+                n, ggml_type_name(target));
+    }
+    return n;
+}
+
+ggml_type ternary_runtime_default(const BackendPlan & plan) {
+    // Q2_0 on CUDA (smallest VRAM and fastest MMQ/MMVQ), Q4_0 elsewhere
+    // (Vulkan, Metal, CPU). TRANSCRIBE_TERNARY_RUNTIME overrides.
+    switch (plan.primary_kind) {
+        case BackendKind::Cuda:
+            return GGML_TYPE_Q2_0;
+        default:
+            return GGML_TYPE_Q4_0;
+    }
+}
 
 // GPUs below MTLGPUFamilyApple7 (Intel iGPUs, AMD dGPUs on Intel Macs) have
 // no simdgroup matrix multiply; ggml's fallback matmul kernels silently
@@ -733,6 +789,8 @@ transcribe_status stream_tensor_data(const std::string &   path,
 
     const size_t         data_offset = gguf_get_data_offset(gguf_data);
     std::vector<uint8_t> staging;
+    std::vector<uint8_t> converted;
+    size_t               n_converted = 0;
 
     for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
         if (skip != nullptr && skip->is_mapped(t)) {
@@ -743,8 +801,11 @@ transcribe_status stream_tensor_data(const std::string &   path,
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: tensor \"%s\" not in gguf data", error_tag, t->name);
             return TRANSCRIBE_ERR_GGUF;
         }
-        const size_t toffset = gguf_get_tensor_offset(gguf_data, idx);
-        const size_t nbytes  = ggml_nbytes(t);
+        const size_t         toffset   = gguf_get_tensor_offset(gguf_data, idx);
+        const size_t         nbytes    = ggml_nbytes(t);
+        const enum ggml_type src_type  = gguf_get_tensor_type(gguf_data, idx);
+        const size_t         src_bytes = static_cast<size_t>(gguf_get_tensor_size(gguf_data, idx));
+        const bool           convert   = (src_type != t->type) || (src_bytes != nbytes);
 
         const std::streamoff abs_offset =
             static_cast<std::streamoff>(data_offset) + static_cast<std::streamoff>(toffset);
@@ -752,6 +813,40 @@ transcribe_status stream_tensor_data(const std::string &   path,
         if (!fin) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: seek failed for tensor \"%s\"", error_tag, t->name);
             return TRANSCRIBE_ERR_GGUF;
+        }
+
+        if (convert) {
+            if (src_type != GGML_TYPE_TQ1_G128 || (t->type != GGML_TYPE_Q2_0 && t->type != GGML_TYPE_Q4_0)) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                        "%s: tensor \"%s\" is stored as %s (%zu B) but planned as %s (%zu B); unsupported conversion",
+                        error_tag, t->name, ggml_type_name(src_type), src_bytes, ggml_type_name(t->type), nbytes);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            const int64_t n_elem = ggml_nelements(t);
+            if (src_bytes != ggml_row_size(GGML_TYPE_TQ1_G128, t->ne[0]) * static_cast<size_t>(ggml_nrows(t))) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: tensor \"%s\": TQ1_G128 size mismatch", error_tag, t->name);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            if (staging.size() < src_bytes) {
+                staging.resize(src_bytes);
+            }
+            fin.read(reinterpret_cast<char *>(staging.data()), static_cast<std::streamsize>(src_bytes));
+            if (!fin) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
+                        src_bytes);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            if (converted.size() < nbytes) {
+                converted.resize(nbytes);
+            }
+            if (t->type == GGML_TYPE_Q4_0) {
+                ggml_tq1_g128_to_q4_0(staging.data(), converted.data(), n_elem);
+            } else {
+                ggml_tq1_g128_to_q2_0(staging.data(), converted.data(), n_elem);
+            }
+            ggml_backend_tensor_set(t, converted.data(), 0, nbytes);
+            ++n_converted;
+            continue;
         }
 
         // Host buffers (the CPU) take the file bytes directly: no staging
@@ -784,6 +879,12 @@ transcribe_status stream_tensor_data(const std::string &   path,
             ggml_backend_tensor_set(t, staging.data(), done, n);
             done += n;
         }
+    }
+
+    if (n_converted > 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
+                "%s: converted %zu tensor(s) from the file's stored dtype to the planned dtype while streaming",
+                error_tag, n_converted);
     }
 
     return TRANSCRIBE_OK;

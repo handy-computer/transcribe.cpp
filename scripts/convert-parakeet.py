@@ -462,6 +462,40 @@ VARIANT_PROFILES: dict[str, dict] = {
         "license_name": "Creative Commons Attribution 4.0",
         "license_link": "https://creativecommons.org/licenses/by/4.0/",
     },
+    # Ternary (thrush-ternary-v2) sibling of parakeet-ultra: the 264
+    # encoder linears / pointwise convs ship as packed base-3 codes plus
+    # per-128 F16 scales. They are repacked losslessly into the native
+    # GGML_TYPE_TQ1_G128 (1.75 bpw, patches/ggml/0005-tq1_g128-ternary.patch)
+    # and run on ternary kernels; every other tensor keeps its upstream
+    # dtype (F16 matrices, F32 norms/biases), so the GGUF is the size of
+    # the source checkpoint.
+    "parakeet-redux-0.6b": {
+        "variant": "tdt-0.6b-redux",
+        "display_name": "Parakeet Redux 0.6B",
+        "version": "redux",
+        "size_label": "0.6B",
+        "head_kind": "tdt",
+        "expected_vocab_size": 8192,
+        # Same 25 languages as v3, in the moondream model card's order.
+        "languages": ["en", "de", "fr", "es", "it", "pt", "ru", "uk", "hr", "sl", "lv", "lt", "et", "fi", "sv", "da", "nl", "pl", "cs", "sk", "hu", "ro", "bg", "el", "mt"],
+        "lang_detect": True,
+        "source_format": "hf_safetensors",
+        "hf_revision": "2bf128600aac4b16946f7ed8372e56117fe5e23b",
+        "keep_source_dtypes": True,
+        "output_label": "TQ1_F16",
+        "file_type": LlamaFileType.MOSTLY_F16,
+        "author": "Moondream",
+        "organization": "moondream",
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
+}
+
+
+# HF repo basenames that do not carry the size suffix the variant slug uses.
+REPO_SLUG_ALIASES: dict[str, str] = {
+    "parakeet-redux": "parakeet-redux-0.6b",
 }
 
 
@@ -729,16 +763,28 @@ class _HfBpeAsSpm:
         return -1
 
 
+class _TernaryWeight:
+    """A ternary linear / pointwise-conv weight kept in its native form:
+    GGML_TYPE_TQ1_G128 row bytes (scripts/lib/ternary.py pack_tq1_g128) plus
+    the logical [out, in] shape. Written to the GGUF as-is; never dequantized."""
+
+    def __init__(self, packed: np.ndarray, out_features: int, in_features: int):
+        self.packed = packed
+        self.shape = (out_features, in_features)
+
+
 class _HfSafetensorsModel:
     """Same surface as _DirectNemoArchive, plus `.gguf_tokenizer` (the
     extract_tokenizer() payload, since there is no SPM proto)."""
 
-    def __init__(self, cfg: dict, state_dict, gguf_tokenizer: dict):
+    def __init__(self, cfg: dict, state_dict, gguf_tokenizer: dict,
+                 src_dtype: dict[str, str] | None = None):
         from omegaconf import OmegaConf
 
         self.cfg = OmegaConf.create(cfg)
         self._sd = state_dict
         self.gguf_tokenizer = gguf_tokenizer
+        self.src_dtype = src_dtype or {}
         self.joint = None  # resolve_runtime_hparams reads cfg + state_dict
 
     def state_dict(self):
@@ -808,12 +854,20 @@ def _nemo_cfg_from_hf_config(hf: dict) -> dict:
     }
 
 
-def load_hf_safetensors_model(model_spec: str, revision: str | None) -> _HfSafetensorsModel:
+def load_hf_safetensors_model(model_spec: str, revision: str | None, *, keep_vad: bool = True) -> _HfSafetensorsModel:
     """Load an HF ParakeetForTDT checkpoint (repo id or local snapshot dir)
-    into NeMo naming. F16 tensors are upcast to F32, which is exact."""
+    into NeMo naming. F16 tensors are upcast to F32 (losslessly), and
+    thrush-ternary-v2 modules (declared in ternary.json) are repacked
+    losslessly into GGML_TYPE_TQ1_G128 bytes."""
     import json
     import torch
     from safetensors.torch import load_file
+    from lib.ternary import (
+        DEFAULT_GROUP_SIZE,
+        TQ1_G128_BLOCK,
+        pack_tq1_g128,
+        unpack_thrush_codes,
+    )
 
     local = Path(model_spec).expanduser()
     if local.is_dir():
@@ -823,35 +877,99 @@ def load_hf_safetensors_model(model_spec: str, revision: str | None) -> _HfSafet
 
         root = Path(snapshot_download(
             model_spec, revision=revision,
-            allow_patterns=["config.json", "model.safetensors", "tokenizer.json"],
+            allow_patterns=["config.json", "model.safetensors", "tokenizer.json", "ternary.json"],
         ))
     print(f"Loading Parakeet from HF safetensors: {root}")
-    hf_cfg = json.loads((root / "config.json").read_text())
+    hf_cfg = json.loads((root / "config.json").read_text(encoding="utf-8"))
     cfg = _nemo_cfg_from_hf_config(hf_cfg)
 
+    ternary_path = root / "ternary.json"
+    ternary_spec: dict[str, dict] = {}
+    group_size = DEFAULT_GROUP_SIZE
+    if ternary_path.exists():
+        tj = json.loads(ternary_path.read_text(encoding="utf-8"))
+        if tj.get("format") != "thrush-ternary-v2":
+            raise ValueError(f"unsupported ternary format {tj.get('format')!r}")
+        group_size = int(tj["quant"]["group_size"])
+        ternary_spec = {m["name"]: m for m in tj["quantized_modules"]}
+
     raw = load_file(str(root / "model.safetensors"), device="cpu")
-    sd = {}
+    sd: dict[str, "torch.Tensor | _TernaryWeight"] = {}
+    src_dtype: dict[str, str] = {}
     n_upcast = 0
-    for key, tensor in raw.items():
+    n_ternary = 0
+    n_dropped = 0
+    for key in sorted(raw):
+        tensor = raw[key]
+        if not keep_vad and key.startswith("vad_head."):
+            n_dropped += 1
+            continue
+        if key.endswith(".scales"):
+            continue  # consumed with its .qweight sibling
+        if key.endswith(".qweight"):
+            base = key[: -len(".qweight")]
+            spec = ternary_spec.get(base)
+            if spec is None:
+                raise KeyError(f"{key!r} is packed but not declared in ternary.json")
+            if int(spec.get("group_size", group_size)) != group_size:
+                raise ValueError(f"{base}: per-module group_size differs from quant.group_size")
+            if spec.get("has_bias"):
+                raise ValueError(f"{base}: ternary modules with bias are not handled")
+            in_f, out_f = int(spec["in_features"]), int(spec["out_features"])
+            if group_size != 128 or in_f % TQ1_G128_BLOCK:
+                raise ValueError(
+                    f"{base}: TQ1_G128 needs group 128 and in_features % 256 == 0 "
+                    f"(got group {group_size}, in {in_f})"
+                )
+            codes = unpack_thrush_codes(tensor.numpy(), in_features=in_f)
+            if codes.shape[0] != out_f:
+                raise ValueError(f"{base}: {codes.shape[0]} rows, ternary.json says {out_f}")
+            zf = float(np.count_nonzero(codes == 1) / codes.size)
+            if abs(zf - float(spec["zero_fraction"])) > 1e-6:
+                raise ValueError(
+                    f"{base}: zero-code fraction {zf:.7f} != ternary.json "
+                    f"{spec['zero_fraction']:.7f} (pack format misread?)"
+                )
+            scales = raw[base + ".scales"].numpy()
+            if scales.dtype != np.float16:
+                raise ValueError(f"{base}: scales are {scales.dtype}, expected float16")
+            name = _hf_to_nemo_key(base + ".weight")
+            sd[name] = _TernaryWeight(pack_tq1_g128(codes, scales), out_f, in_f)
+            src_dtype[name] = "TQ1_G128"
+            n_ternary += 1
+            continue
+
         name = _hf_to_nemo_key(key)
         if tensor.is_floating_point():
             if tensor.dtype == torch.float16:
+                src_dtype[name] = "F16"
                 n_upcast += 1
-            elif tensor.dtype != torch.float32:
+            elif tensor.dtype == torch.bfloat16:
+                src_dtype[name] = "BF16"
+            elif tensor.dtype == torch.float32:
+                src_dtype[name] = "F32"
+            else:
                 raise ValueError(f"{key}: unsupported source dtype {tensor.dtype}")
             tensor = tensor.to(torch.float32)
+        if name in sd:
+            raise KeyError(f"two HF tensors map to {name!r}")
         sd[name] = tensor
-    print(f"  {len(sd)} tensors, {n_upcast} upcast F16 -> F32 (lossless)")
+    if n_ternary != len(ternary_spec):
+        missing = sorted(set(ternary_spec) - {k[: -len(".qweight")] for k in raw if k.endswith(".qweight")})
+        raise ValueError(f"ternary.json declares {len(ternary_spec)} modules, found {n_ternary} packed: {missing[:5]}")
+    print(f"  {len(sd)} tensors, {n_upcast} upcast F16 -> F32 (lossless)"
+          f"{f', {n_ternary} kept ternary (TQ1_G128)' if n_ternary else ''}"
+          f"{f', {n_dropped} vad_head dropped' if n_dropped else ''}")
 
     blank_id = int(hf_cfg["blank_token_id"])
-    tok_json = json.loads((root / "tokenizer.json").read_text())
+    tok_json = json.loads((root / "tokenizer.json").read_text(encoding="utf-8"))
     blank_piece = next((a["content"] for a in tok_json.get("added_tokens", []) if a["id"] == blank_id), None)
     if blank_piece != "<blank>":
         raise ValueError(f"tokenizer.json id {blank_id} is {blank_piece!r}, expected '<blank>'")
     sp = _HfBpeAsSpm(tok_json, blank_id)
     if sp.vocab_size() != blank_id:
         raise ValueError(f"blank_token_id {blank_id} != BPE vocab size {sp.vocab_size()}")
-    return _HfSafetensorsModel(cfg, sd, extract_tokenizer(sp))
+    return _HfSafetensorsModel(cfg, sd, extract_tokenizer(sp), src_dtype=src_dtype)
 
 
 def load_fermion_model(model_spec: str, revision: str | None) -> _HfSafetensorsModel:
@@ -1624,14 +1742,12 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
             revision: str | None = None) -> None:
     from omegaconf import OmegaConf
 
-    print(f"Output dtype: {REFERENCE_DTYPE_LABEL} (source/reference dtype)")
-
     # The output slug is the canonical variant key. main() always sets
     # out_path = models/<slug>/<slug>-<REFDTYPE>.gguf, so the slug is
     # the parent directory name. Vocab_size alone is not unique across
     # the parakeet TDT family (0.6b-v2 and 1.1b both ship 1024 SPM
     # tokens), hence the slug-based dispatch.
-    slug = out_path.parent.name
+    slug = REPO_SLUG_ALIASES.get(out_path.parent.name, out_path.parent.name)
     if slug.lower() == "phonon-2":
         slug = "phonon-2"
     if slug not in VARIANT_PROFILES:
@@ -1640,6 +1756,7 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
             f"known variants: {sorted(VARIANT_PROFILES)}"
         )
     profile = VARIANT_PROFILES[slug]
+    print(f"Output dtype: {profile.get('output_label', REFERENCE_DTYPE_LABEL)} (source/reference dtype)")
     head_kind = profile["head_kind"]
     prefer_direct = bool(profile.get("prefer_direct_load", False))
     drop_aux_ctc = "tdt_ctc" in slug  # hybrid checkpoints carry an aux CTC head we drop
@@ -1655,7 +1772,9 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     if profile.get("source_format") == "fermion":
         model = load_fermion_model(model_spec, revision)
     elif profile.get("source_format") == "hf_safetensors":
-        model = load_hf_safetensors_model(model_spec, revision or profile.get("hf_revision"))
+        model = load_hf_safetensors_model(
+            model_spec, revision or profile.get("hf_revision"), keep_vad=has_vad_head
+        )
     else:
         model = load_nemo_model(model_spec, prefer_direct=prefer_direct)
 
@@ -1787,7 +1906,7 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
         basename=profile.get("basename", "parakeet-tdt"),
         size_label=profile["size_label"],
         version=profile["version"],
-        file_type=REFERENCE_FILE_TYPE,
+        file_type=profile.get("file_type", REFERENCE_FILE_TYPE),
         languages=profile["languages"],
         author=profile.get("author", "NVIDIA"),
         organization=profile.get("organization", "nvidia"),
@@ -2060,14 +2179,34 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     n_added = 0
     bytes_out = 0
 
+    # Native-ternary sources (parakeet-redux) keep every tensor in the
+    # dtype the checkpoint stores it in, so the GGUF is no larger than the
+    # source: ternary modules as TQ1_G128, F16 matrices as F16. The loader
+    # requires fp32 for 1-D tensors and the attention position biases.
+    keep_src_dtypes = bool(profile.get("keep_source_dtypes"))
+    src_dtype = getattr(model, "src_dtype", {}) or {}
+    tq1_g128_dtype = None
+
     def add(nemo_name: str, gguf_name: str) -> None:
-        nonlocal n_added, bytes_out
+        nonlocal n_added, bytes_out, tq1_g128_dtype
         if nemo_name not in sd_keys:
             raise KeyError(f"state_dict missing tensor: {nemo_name!r}")
-        arr = tensor_to_fp32_numpy(sd[nemo_name])
-        writer.add_tensor(gguf_name, arr)
+        value = sd[nemo_name]
+        if isinstance(value, _TernaryWeight):
+            if tq1_g128_dtype is None:
+                from lib.ternary import gguf_tq1_g128_dtype
+                tq1_g128_dtype = gguf_tq1_g128_dtype()
+            writer.add_tensor(gguf_name, value.packed, raw_dtype=tq1_g128_dtype)
+            nbytes = int(value.packed.nbytes)
+        else:
+            arr = tensor_to_fp32_numpy(value)
+            if (keep_src_dtypes and src_dtype.get(nemo_name) == "F16" and arr.ndim >= 2
+                    and not nemo_name.endswith((".pos_bias_u", ".pos_bias_v"))):
+                arr = arr.astype(np.float16)  # exact: the values came from F16
+            writer.add_tensor(gguf_name, arr)
+            nbytes = int(arr.nbytes)
         consumed.add(nemo_name)
-        bytes_out += int(arr.nbytes)
+        bytes_out += nbytes
         n_added += 1
 
     def add_combined(nemo_a: str, nemo_b: str, gguf_name: str) -> None:
@@ -2273,7 +2412,9 @@ def main(argv: list[str]) -> int:
             )
             return 2
         slug = slug_from_repo_id(repo_id)
-        out_path = REPO_ROOT / "models" / slug / gguf_name(slug, REFERENCE_DTYPE_LABEL)
+        slug = REPO_SLUG_ALIASES.get(slug, slug)
+        label = VARIANT_PROFILES.get(slug, {}).get("output_label", REFERENCE_DTYPE_LABEL)
+        out_path = REPO_ROOT / "models" / slug / gguf_name(slug, label)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
     repo_id = args.repo_id

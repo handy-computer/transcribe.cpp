@@ -538,6 +538,11 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     m->backend         = ggml_backend_name(m->plan.primary);
     m->primary_backend = m->plan.primary;
 
+    // Ternary checkpoints (TQ1_G128) pick an in-memory layout per backend;
+    // must happen before allocation (see transcribe-load-common.h).
+    transcribe::load_common::retype_ternary_for_runtime(m->ctx_meta,
+                                                        transcribe::load_common::ternary_runtime_default(m->plan));
+
     if (const transcribe_status st = transcribe::load_common::load_weights(
             loader.path(), gguf_data, m->ctx_meta, m->plan, params, "parakeet", m->weight_storage);
         st != TRANSCRIBE_OK) {

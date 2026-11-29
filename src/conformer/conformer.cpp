@@ -367,15 +367,20 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
     // conv_pad_mask no longer broadcasts and ggml aborts. Force the
     // batch-aware direct path at B > 1 regardless of backend policy or
     // TRANSCRIBE_CONV_NO_DIRECT_PW (correctness beats the perf override).
+    // Quantized kernels (e.g. ternary TQ1_G128) have no im2col path either;
+    // they always take the direct mul_mat, whatever the backend default.
     const bool direct_pw = policy.direct_pw || B > 1;
 
-    if (direct_pw) {
+    if (direct_pw || ggml_is_quantized(b.conv_pw1_w->type)) {
         // Pointwise conv 1 as direct mul_mat in [d_model, T, B] layout.
         // Kernel ne=[1, d_model, 2*d_model] → reshape to [d_model, 2*d_model].
+        // 2-D (quantized) kernels are used directly without a view.
         // Force F32 accumulation for F16 weights (see mul_mat_f32acc in
         // causal_lm.cpp for the CUDA COMPUTE_16F saturation rationale).
         {
-            ggml_tensor * pw1 = ggml_reshape_2d(ctx, b.conv_pw1_w, d_model, 2 * d_model);
+            ggml_tensor * pw1 = ggml_n_dims(b.conv_pw1_w) == 2 ?
+                                    b.conv_pw1_w :
+                                    ggml_reshape_2d(ctx, b.conv_pw1_w, d_model, 2 * d_model);
             x                 = ggml_mul_mat(ctx, pw1, x);  // [2*d_model, T, B]
             if (b.conv_pw1_w->type == GGML_TYPE_F16) {
                 ggml_prec_set_acc(x, GGML_PREC_F32);
@@ -521,14 +526,15 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
 
     x = ggml_silu(ctx, x);
 
-    if (direct_pw) {
+    if (direct_pw || ggml_is_quantized(b.conv_pw2_w->type)) {
         // Transpose back: [T, d_model] -> [d_model, T].
         x = ggml_cont(ctx, ggml_permute(ctx, x, 1, 0, 2, 3));
 
         // Pointwise conv 2 as direct mul_mat in [d_model, T] layout. See
         // the pw1 comment above for the F16 / CUDA COMPUTE_16F rationale.
-        ggml_tensor * pw2 = ggml_reshape_2d(ctx, b.conv_pw2_w, d_model, d_model);
-        x                 = ggml_mul_mat(ctx, pw2, x);
+        ggml_tensor * pw2 =
+            ggml_n_dims(b.conv_pw2_w) == 2 ? b.conv_pw2_w : ggml_reshape_2d(ctx, b.conv_pw2_w, d_model, d_model);
+        x = ggml_mul_mat(ctx, pw2, x);
         if (b.conv_pw2_w->type == GGML_TYPE_F16) {
             ggml_prec_set_acc(x, GGML_PREC_F32);
         }
