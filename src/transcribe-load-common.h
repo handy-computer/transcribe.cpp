@@ -37,6 +37,8 @@ struct gguf_context;
 
 namespace transcribe::load_common {
 
+using transcribe::alloc_ctx_tensors_with_reclaim;
+
 // True when `dev` is a Metal device with no simdgroup matrix multiply (below
 // MTLGPUFamilyApple7), which silently produces garbage transcripts (Handy
 // issue #1608). `be` must be the initialized backend for `dev`. Honors the

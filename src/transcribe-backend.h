@@ -22,6 +22,8 @@ struct ggml_backend;
 typedef struct ggml_backend * ggml_backend_t;
 struct ggml_backend_device;
 typedef struct ggml_backend_device * ggml_backend_dev_t;
+struct ggml_cgraph;
+struct ggml_context;
 
 namespace transcribe {
 
@@ -102,6 +104,34 @@ void safe_sched_free(ggml_backend_sched_t sched) noexcept;
 // transcribe_session::release_scratch and the base destructor, keeping the
 // sched / compute_ctx free order in one place. NULLs are no-ops.
 void release_compute_scratch(ggml_backend_sched_t & sched, struct ggml_context *& compute_ctx) noexcept;
+
+// --- reclaiming device memory on an allocation-failure path ----------------
+//
+// Optional CUDA hooks are supplied by patches/ggml/0007. Reclamation is
+// restricted to the caller-owned backend; sibling models may be computing or
+// unloading concurrently and must never be trimmed via an unowned pointer.
+//
+// Return a CUDA/HIP backend's cached, idle pool memory to the driver. No-op on
+// other backends. Safe on an idle backend; do not call with work in flight.
+void trim_backend_pools(ggml_backend_t backend);
+
+// Drop a backend's cached compiled-graph state for `graph`, so a later
+// same-shape graph does not inherit the device memory the cached instance
+// holds. Null-safe; no-op where CUDA/HIP graphs are not compiled in.
+void evict_backend_graph_cache(ggml_backend_t backend, struct ggml_cgraph * graph);
+
+// Allocate, then reclaim this idle backend's pools/graph on failure and retry
+// exactly once. The caller must serialize access to its backend. No global
+// backend enumeration or synchronization occurs on the successful fast path.
+ggml_backend_buffer_t alloc_ctx_tensors_with_reclaim(ggml_backend_t        backend,
+                                                     struct ggml_context * ctx,
+                                                     struct ggml_cgraph *  graph = nullptr);
+
+inline ggml_backend_buffer_t alloc_ctx_tensors_with_reclaim(struct ggml_context * ctx,
+                                                            ggml_backend_t        backend,
+                                                            struct ggml_cgraph *  graph = nullptr) {
+    return alloc_ctx_tensors_with_reclaim(backend, ctx, graph);
+}
 
 // ggml_backend_sched_alloc_graph() plus a DEBUG-level scratch log. Returns the
 // same bool as the ggml call.

@@ -7,6 +7,7 @@
 #include "transcribe-backend.h"
 
 #include "ggml.h"
+#include "transcribe-env.h"
 #include "transcribe-log.h"
 
 #include <cstdlib>
@@ -233,6 +234,69 @@ void release_compute_scratch(ggml_backend_sched_t & sched, struct ggml_context *
         ggml_free(compute_ctx);
         compute_ctx = nullptr;
     }
+}
+
+namespace {
+
+// Resolve a registry proc on whatever backend this is. The optional CUDA/HIP
+// hooks from patches/ggml/0007 are reached through
+// ggml_backend_reg_get_proc_address; a ggml build without them resolves
+// nullptr, which every caller below treats as "nothing to reclaim".
+void * backend_proc(ggml_backend_t backend, const char * name) {
+    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
+    ggml_backend_reg_t reg = dev != nullptr ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    return reg != nullptr ? ggml_backend_reg_get_proc_address(reg, name) : nullptr;
+}
+
+}  // namespace
+
+void trim_backend_pools(ggml_backend_t backend) {
+    if (backend == nullptr) {
+        return;
+    }
+    auto fn = (void (*)(ggml_backend_t)) backend_proc(backend, "ggml_backend_cuda_trim_pools");
+    if (fn != nullptr) {
+        fn(backend);
+    }
+}
+
+void evict_backend_graph_cache(ggml_backend_t backend, struct ggml_cgraph * graph) {
+    if (backend == nullptr || graph == nullptr) {
+        return;
+    }
+    auto fn =
+        (void (*)(ggml_backend_t, const struct ggml_cgraph *)) backend_proc(backend, "ggml_backend_cuda_clear_graph");
+    if (fn != nullptr) {
+        fn(backend, graph);
+    }
+}
+
+ggml_backend_buffer_t alloc_ctx_tensors_with_reclaim(ggml_backend_t        backend,
+                                                     struct ggml_context * ctx,
+                                                     struct ggml_cgraph *  graph) {
+    if (backend == nullptr || ctx == nullptr) {
+        return nullptr;
+    }
+    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    if (buffer != nullptr) {
+        return buffer;
+    }
+
+    if (env::flag("TRANSCRIBE_DISABLE_POOL_RECLAIM")) {
+        return nullptr;
+    }
+
+    // The caller owns this backend. A registry snapshot of sibling backends
+    // neither keeps them alive nor proves they are idle: trimming one can race
+    // inference or teardown. Reclaim only our own idle storage, once.
+    const int64_t started = ggml_time_us();
+    trim_backend_pools(backend);
+    evict_backend_graph_cache(backend, graph);
+    buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+            "backend allocation retry: backend=%s own_pool_reclaim_attempted=1 recovered=%d elapsed_ms=%.3f",
+            ggml_backend_name(backend), buffer != nullptr, (ggml_time_us() - started) / 1000.0);
+    return buffer;
 }
 
 bool alloc_sched_graph(ggml_backend_sched_t sched,

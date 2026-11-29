@@ -623,10 +623,12 @@ transcribe_status allocate_copied_weights(ggml_context *      ctx_meta,
         return TRANSCRIBE_ERR_BACKEND;
     }
 
-    // Allocates only the tensors that have no storage yet.
-    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx_meta, plan.primary);
+    // Allocates only the tensors that have no storage yet. On failure the
+    // primary's own idle CUDA/HIP pools and cached graphs are reclaimed and
+    // the allocation retried once (transcribe-backend.h).
+    ggml_backend_buffer_t buffer = alloc_ctx_tensors_with_reclaim(plan.primary, ctx_meta);
     if (buffer == nullptr) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: ggml_backend_alloc_ctx_tensors failed", error_tag);
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: alloc_ctx_tensors_with_reclaim failed", error_tag);
         return TRANSCRIBE_ERR_OOM;
     }
     ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -832,7 +834,7 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &         
         replacements.push_back(r);
     }
 
-    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, plan.primary);
+    ggml_backend_buffer_t buffer = alloc_ctx_tensors_with_reclaim(plan.primary, ctx);
     if (buffer == nullptr) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: conv_pw f32 promotion buffer alloc failed", error_tag);
         ggml_free(ctx);
