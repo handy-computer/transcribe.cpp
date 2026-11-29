@@ -107,12 +107,15 @@ struct StepBuild {
 //   kv_idx_in   [1]      — where to write K/V (via ggml_set_rows)
 //   mask_in     [max_n_kv, 1] — attention mask; positions > n_past hold -inf
 // Reuse avoids per-step rebuild + sched_alloc overhead (~0.4 ms/step).
-StepBuild build_step_graph(ggml_context *                   ctx,
-                           const QwenAsrWeights &           weights,
-                           const QwenAsrHParams &           hp,
-                           transcribe::causal_lm::KvCache & kv_cache,
-                           int                              max_n_kv,
-                           bool                             use_flash);
+// With `pipe` the four inputs are the pipeline's device tensors and the
+// argmax is fed back into pipe->token (causal_lm::StepPipeline).
+StepBuild build_step_graph(ggml_context *                              ctx,
+                           const QwenAsrWeights &                      weights,
+                           const QwenAsrHParams &                      hp,
+                           transcribe::causal_lm::KvCache &            kv_cache,
+                           int                                         max_n_kv,
+                           bool                                        use_flash,
+                           const transcribe::causal_lm::StepPipeline * pipe = nullptr);
 
 // ---------- Batched prefill graph (B utterances, T tokens each) ----------
 

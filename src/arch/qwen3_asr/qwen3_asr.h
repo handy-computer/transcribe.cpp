@@ -96,10 +96,13 @@ struct QwenAsrModel final : public transcribe_model {
 };
 
 struct QwenAsrSession final : public transcribe_session {
-    transcribe::causal_lm::KvCache kv_cache;
+    transcribe::causal_lm::KvCache      kv_cache;
     // The step phase's graph metadata, kept across runs so the step graph
     // keeps its CUDA graph from run to run (transcribe::GraphArena).
-    transcribe::GraphArena         step_arena;
+    transcribe::GraphArena              step_arena;
+    // Pipelined greedy steps (causal_lm::StepPipeline), kept across runs so a
+    // run allocates nothing for it once the shape repeats.
+    transcribe::causal_lm::StepPipeline step_pipe;
 
     // Batched KV cache for offline transcribe_run_batch (n_batch slabs).
     // Allocated/resized lazily by run_batch; freed in the destructor.

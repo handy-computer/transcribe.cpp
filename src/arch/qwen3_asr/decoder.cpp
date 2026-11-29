@@ -242,12 +242,13 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
 
 // Step graph (single-token decode)
 
-StepBuild build_step_graph(ggml_context *                   ctx,
-                           const QwenAsrWeights &           weights,
-                           const QwenAsrHParams &           hp,
-                           transcribe::causal_lm::KvCache & kv_cache,
-                           int                              max_n_kv,
-                           bool                             use_flash) {
+StepBuild build_step_graph(ggml_context *                              ctx,
+                           const QwenAsrWeights &                      weights,
+                           const QwenAsrHParams &                      hp,
+                           transcribe::causal_lm::KvCache &            kv_cache,
+                           int                                         max_n_kv,
+                           bool                                        use_flash,
+                           const transcribe::causal_lm::StepPipeline * pipe) {
     StepBuild sb{};
     sb.max_n_kv = max_n_kv;
 
@@ -271,25 +272,37 @@ StepBuild build_step_graph(ggml_context *                   ctx,
 
     const auto block_params = to_block_params(hp);
 
-    // Graph inputs (persist across steps).
-    sb.input_id_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
-    ggml_set_name(sb.input_id_in, "step.input_id");
-    ggml_set_input(sb.input_id_in);
+    if (pipe != nullptr) {
+        // Pipelined loop: the inputs live on the device (StepPipeline).
+        if (pipe->mask == nullptr || pipe->mask->ne[0] != max_n_kv) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: pipeline tensors do not match the graph");
+            return sb;
+        }
+        sb.input_id_in = pipe->token;
+        sb.position_in = pipe->position;
+        sb.kv_idx_in   = pipe->kv_idx;
+        sb.mask_in     = pipe->mask;
+    } else {
+        // Graph inputs (persist across steps).
+        sb.input_id_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+        ggml_set_name(sb.input_id_in, "step.input_id");
+        ggml_set_input(sb.input_id_in);
 
-    sb.position_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
-    ggml_set_name(sb.position_in, "step.position");
-    ggml_set_input(sb.position_in);
+        sb.position_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+        ggml_set_name(sb.position_in, "step.position");
+        ggml_set_input(sb.position_in);
 
-    // i64 KV write index (ggml_set_rows wants i64; RoPE wants i32).
-    // Values equal at runtime (both = cur_past).
-    sb.kv_idx_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, 1);
-    ggml_set_name(sb.kv_idx_in, "step.kv_idx");
-    ggml_set_input(sb.kv_idx_in);
+        // i64 KV write index (ggml_set_rows wants i64; RoPE wants i32).
+        // Values equal at runtime (both = cur_past).
+        sb.kv_idx_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, 1);
+        ggml_set_name(sb.kv_idx_in, "step.kv_idx");
+        ggml_set_input(sb.kv_idx_in);
 
-    // Mask covers max_n_kv; host fills zeros up to n_past, -inf beyond.
-    sb.mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, max_n_kv, 1);
-    ggml_set_name(sb.mask_in, "step.mask");
-    ggml_set_input(sb.mask_in);
+        // Mask covers max_n_kv; host fills zeros up to n_past, -inf beyond.
+        sb.mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, max_n_kv, 1);
+        ggml_set_name(sb.mask_in, "step.mask");
+        ggml_set_input(sb.mask_in);
+    }
 
     ggml_cgraph * gf = ggml_new_graph_custom(ctx, /*size=*/8192, /*grads=*/false);
     if (gf == nullptr) {
@@ -326,6 +339,10 @@ StepBuild build_step_graph(ggml_context *                   ctx,
     // Keep raw logits alive in case the caller wants to sample (not
     // used today, but harmless — scheduler pins the allocation).
     ggml_build_forward_expand(gf, logits);
+    if (pipe != nullptr) {
+        // The next step's token: written last, after every read of it.
+        ggml_build_forward_expand(gf, ggml_cpy(ctx, amax, pipe->token));
+    }
 
     return sb;
 }

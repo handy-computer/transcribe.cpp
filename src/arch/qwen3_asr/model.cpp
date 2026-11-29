@@ -1019,8 +1019,12 @@ transcribe_status run(transcribe_session *          session,
             return TRANSCRIBE_ERR_OOM;
         }
     }
+    // Plain steps on a GPU run pipelined (causal_lm::StepPipeline: the next
+    // step is launched while one runs; same tokens). Null = the plain loop.
+    transcribe::causal_lm::StepPipeline & pipe  = cc->step_pipe;
+    const bool                            piped = pipe.ensure(cm->plan.primary, max_n_kv, /*vocab_bias=*/0);
     StepBuild sb = build_step_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, max_n_kv,
-                                    /*use_flash=*/cc->decoder_use_flash);
+                                    /*use_flash=*/cc->decoder_use_flash, piped ? &pipe : nullptr);
     if (sb.graph == nullptr || sb.out == nullptr) {
         return TRANSCRIBE_ERR_GGUF;
     }
@@ -1045,47 +1049,93 @@ transcribe_status run(transcribe_session *          session,
     int64_t       t_step_get_us     = 0;
     const int64_t t_step_loop_start = ggml_time_us();
     bool          repeating         = false;
-    while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new && cur_past + 1 <= max_n_kv) {
-        const int64_t t_set0 = ggml_time_us();
-
-        ggml_backend_tensor_set(sb.input_id_in, &next_tok, 0, sizeof(int32_t));
-        const int32_t pos_val = cur_past;
-        ggml_backend_tensor_set(sb.position_in, &pos_val, 0, sizeof(int32_t));
-        const int64_t kv_idx_val = cur_past;
-        ggml_backend_tensor_set(sb.kv_idx_in, &kv_idx_val, 0, sizeof(int64_t));
-
-        // Mask: mark the newly-added position as attendable. Positions
-        // [0, cur_past) were zeroed in prior iterations; just set the
-        // new one. (On iter 0, zero everything in [0, cur_past].)
-        if (cur_past == T_prompt) {
-            std::fill(step_mask.begin(), step_mask.begin() + cur_past + 1, mask_zero);
-        } else {
-            step_mask[cur_past] = mask_zero;
-        }
-        ggml_backend_tensor_set(sb.mask_in, step_mask.data(), 0, static_cast<size_t>(max_n_kv) * sizeof(ggml_fp16_t));
-
-        const int64_t t_set1 = ggml_time_us();
-        t_step_set_us += t_set1 - t_set0;
-
-        if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, sb.graph); gs != GGML_STATUS_SUCCESS) {
-            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: graph compute failed (%d)", static_cast<int>(gs));
+    if (piped) {
+        // The plain loop below, with step i+1 launched before step i's token
+        // is read. A step may run only where the plain loop's budget allows
+        // it (generated count, KV window); EOS and the repetition guard are
+        // checked on each token as it arrives, exactly as there. A prompt that
+        // fills the window leaves no step to run (budget_ok(0) is false): the
+        // fill is clamped to the mask.
+        std::fill(step_mask.begin(), step_mask.begin() + std::min(cur_past + 1, max_n_kv), mask_zero);
+        if (!pipe.begin(step_mask.data(), nullptr, next_tok)) {
             return TRANSCRIBE_ERR_BACKEND;
         }
-        const int64_t t_comp1 = ggml_time_us();
-        t_step_comp_us += t_comp1 - t_set1;
+        const int  g0        = static_cast<int>(generated_ids.size());
+        const int  p0        = cur_past;
+        const auto budget_ok = [&](int j) {
+            return g0 + j < max_new && p0 + j + 1 <= max_n_kv;
+        };
+        int launched = 0;
+        for (int i = 0; next_tok != eos_id && budget_ok(i); ++i) {
+            const int64_t t_set0 = ggml_time_us();
+            while (launched <= i + transcribe::causal_lm::StepPipeline::kAhead && budget_ok(launched)) {
+                if (pipe.launch(cc->sched, sb.graph, sb.out, launched, p0 + launched) != TRANSCRIBE_OK) {
+                    log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: graph compute failed");
+                    pipe.drain();
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                ++launched;
+            }
+            const int64_t t_comp1 = ggml_time_us();
+            t_step_comp_us += t_comp1 - t_set0;
+            next_tok = pipe.wait(i);
+            generated_ids.push_back(next_tok);
+            cur_past += 1;
+            cc->kv_cache.n    = cur_past + 1;
+            cc->kv_cache.head = cur_past + 1;
+            t_step_get_us += ggml_time_us() - t_comp1;
+            if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
+                cc->mark_repetition_stop();
+                repeating = true;
+                break;
+            }
+        }
+        pipe.drain();  // waits for a step launched past the stop
+    } else {
+        while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new && cur_past + 1 <= max_n_kv) {
+            const int64_t t_set0 = ggml_time_us();
 
-        int32_t argmax_tok = 0;
-        ggml_backend_tensor_get(sb.out, &argmax_tok, 0, sizeof(int32_t));
-        next_tok = argmax_tok;
-        generated_ids.push_back(next_tok);
-        cur_past += 1;
-        cc->kv_cache.n    = cur_past + 1;
-        cc->kv_cache.head = cur_past + 1;
-        t_step_get_us += ggml_time_us() - t_comp1;
-        if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
-            cc->mark_repetition_stop();
-            repeating = true;
-            break;
+            ggml_backend_tensor_set(sb.input_id_in, &next_tok, 0, sizeof(int32_t));
+            const int32_t pos_val = cur_past;
+            ggml_backend_tensor_set(sb.position_in, &pos_val, 0, sizeof(int32_t));
+            const int64_t kv_idx_val = cur_past;
+            ggml_backend_tensor_set(sb.kv_idx_in, &kv_idx_val, 0, sizeof(int64_t));
+
+            // Mask: mark the newly-added position as attendable. Positions
+            // [0, cur_past) were zeroed in prior iterations; just set the
+            // new one. (On iter 0, zero everything in [0, cur_past].)
+            if (cur_past == T_prompt) {
+                std::fill(step_mask.begin(), step_mask.begin() + cur_past + 1, mask_zero);
+            } else {
+                step_mask[cur_past] = mask_zero;
+            }
+            ggml_backend_tensor_set(sb.mask_in, step_mask.data(), 0,
+                                    static_cast<size_t>(max_n_kv) * sizeof(ggml_fp16_t));
+
+            const int64_t t_set1 = ggml_time_us();
+            t_step_set_us += t_set1 - t_set0;
+
+            if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, sb.graph);
+                gs != GGML_STATUS_SUCCESS) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: graph compute failed (%d)", static_cast<int>(gs));
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            const int64_t t_comp1 = ggml_time_us();
+            t_step_comp_us += t_comp1 - t_set1;
+
+            int32_t argmax_tok = 0;
+            ggml_backend_tensor_get(sb.out, &argmax_tok, 0, sizeof(int32_t));
+            next_tok = argmax_tok;
+            generated_ids.push_back(next_tok);
+            cur_past += 1;
+            cc->kv_cache.n    = cur_past + 1;
+            cc->kv_cache.head = cur_past + 1;
+            t_step_get_us += ggml_time_us() - t_comp1;
+            if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
+                cc->mark_repetition_stop();
+                repeating = true;
+                break;
+            }
         }
     }
     t_step_loop_us = ggml_time_us() - t_step_loop_start;

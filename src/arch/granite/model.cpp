@@ -56,6 +56,7 @@ GraniteModel::~GraniteModel() {
         safe_buffer_free(bn_fused_buffer);
         bn_fused_buffer = nullptr;
     }
+    query_f32.reset();
     packed_gate_up.free();
     if (ctx_meta != nullptr) {
         ggml_free(ctx_meta);
@@ -431,6 +432,9 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (const transcribe_status st = fuse_batch_norm(*m); st != TRANSCRIBE_OK) {
         return st;
     }
+    // proj.query as F32 once, on the primary backend (load_common::F32Copy).
+    transcribe::load_common::make_f32_copy(m->weights.proj_top.query, m->plan.scheduler_list.front(), m->query_f32);
+    m->weights.proj_top.query_f32 = m->query_f32.tensor;
 
     // Gate+Up fusion: shared causal_lm packer. Drops one FFN mul_mat per
     // block and lets the graph use ggml_swiglu(gate_up) instead of
@@ -1255,7 +1259,7 @@ transcribe_status run(transcribe_session *          ctx_base,
         ggml_free(dec_ctx);
         return TRANSCRIBE_ERR_BACKEND;
     }
-    cc->t_decode_us = ggml_time_us() - t_dec_start;
+    const int64_t t_prefill_us = ggml_time_us() - t_dec_start;
 
     cc->kv.n    = T_prompt;
     cc->kv.head = T_prompt;
@@ -1310,7 +1314,12 @@ transcribe_status run(transcribe_session *          ctx_base,
     if (step_ctx == nullptr) {
         return TRANSCRIBE_ERR_OOM;
     }
-    StepBuild step = build_step_graph(step_ctx, cm->weights, cm->hparams, cc->kv, max_n_kv, cc->decoder_use_flash);
+    // Pipelined steps on a GPU (causal_lm::StepPipeline: the next step is
+    // launched while one runs; same tokens). Null pipe = the plain loop.
+    transcribe::causal_lm::StepPipeline & pipe  = cc->step_pipe;
+    const bool                            piped = pipe.ensure(cm->plan.primary, max_n_kv, /*vocab_bias=*/0);
+    StepBuild step = build_step_graph(step_ctx, cm->weights, cm->hparams, cc->kv, max_n_kv, cc->decoder_use_flash,
+                                      piped ? &pipe : nullptr);
     if (step.graph == nullptr) {
         ggml_free(step_ctx);
         return TRANSCRIBE_ERR_GGUF;
@@ -1332,8 +1341,45 @@ transcribe_status run(transcribe_session *          ctx_base,
     // valid positions get zeroed per step.
     std::vector<uint16_t> step_mask(max_n_kv, 0xFC00);
 
-    bool repeating = false;
-    for (int step_i = 0; step_i < max_steps; ++step_i) {
+    const int64_t t_steps_start = ggml_time_us();
+    bool          repeating     = false;
+    if (piped) {
+        // Same loop and stops as the plain one below; only the step itself
+        // runs ahead. Step 0 sees [0, T_prompt]; each later step uncovers
+        // its own position. step_mask starts all -inf.
+        std::fill(step_mask.begin(), step_mask.begin() + std::min(T_prompt + 1, max_n_kv),
+                  static_cast<uint16_t>(0x0000));
+        if (!pipe.begin(reinterpret_cast<const ggml_fp16_t *>(step_mask.data()), nullptr, next_id)) {
+            ggml_free(step_ctx);
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        int launched = 0;
+        for (int step_i = 0; step_i < max_steps; ++step_i) {
+            if (next_id == eos_id) {
+                break;
+            }
+            gen_ids.push_back(next_id);
+            if (transcribe::stop_on_repetition(gen_ids, "granite run")) {
+                cc->mark_repetition_stop();
+                repeating = true;
+                break;
+            }
+            while (launched < max_steps && launched <= step_i + transcribe::causal_lm::StepPipeline::kAhead) {
+                if (pipe.launch(cc->sched, step.graph, step.out, launched, T_prompt + launched) != TRANSCRIBE_OK) {
+                    log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "granite run: step compute failed");
+                    pipe.drain();
+                    ggml_free(step_ctx);
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                ++launched;
+            }
+            next_id     = pipe.wait(step_i);
+            cc->kv.n    = T_prompt + step_i + 1;
+            cc->kv.head = T_prompt + step_i + 1;
+        }
+        pipe.drain();  // waits for a step launched past the stop
+    }
+    for (int step_i = 0; !piped && step_i < max_steps; ++step_i) {
         if (next_id == eos_id) {
             break;
         }
@@ -1374,6 +1420,21 @@ transcribe_status run(transcribe_session *          ctx_base,
     }
 
     ggml_free(step_ctx);
+
+    // Decode = prefill + the token loop, as in the other LLM families (this
+    // used to stop at the prefill, so timings and realtime figures left out
+    // most of the decode).
+    const int64_t t_end = ggml_time_us();
+    cc->t_decode_us     = t_end - t_dec_start;
+    if (transcribe::env::flag("TRANSCRIBE_PERF_DEBUG")) {
+        const int n_steps = static_cast<int>(gen_ids.size());
+        log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG,
+                "granite run: T_prompt=%d max_n_kv=%d steps=%d  prefill=%.1fms  step_setup=%.1fms  "
+                "step_loop=%.1fms (%.2fms/step)",
+                T_prompt, max_n_kv, n_steps, t_prefill_us / 1000.0,
+                (t_steps_start - t_dec_start - t_prefill_us) / 1000.0, (t_end - t_steps_start) / 1000.0,
+                n_steps > 0 ? (t_end - t_steps_start) / 1000.0 / n_steps : 0.0);
+    }
 
     // The decode stopped either at EOS (complete) or at the generation
     // budget / context ceiling (truncated). Surface the latter via
