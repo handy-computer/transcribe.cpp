@@ -634,6 +634,73 @@ transcribe_status allocate_copied_weights(ggml_context *      ctx_meta,
     return TRANSCRIBE_OK;
 }
 
+ggml_backend_buffer_t alloc_cpu_repack_weights(const BackendPlan & plan,
+                                               ggml_context *      ctx_meta,
+                                               bool (*eligible)(const ggml_tensor *),
+                                               const char * error_tag) {
+    if (ctx_meta == nullptr || plan.primary == nullptr || plan.primary_kind != BackendKind::Cpu ||
+        eligible == nullptr || !transcribe::env::flag("TRANSCRIBE_CPU_REPACK")) {
+        return nullptr;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(plan.primary);
+    ggml_backend_reg_t reg = dev != nullptr ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    auto get_extra         = reg != nullptr ? (ggml_backend_dev_get_extra_bufts_t) ggml_backend_reg_get_proc_address(
+                                                  reg, "ggml_backend_dev_get_extra_bufts") :
+                                              nullptr;
+    if (get_extra == nullptr) {
+        return nullptr;
+    }
+    ggml_backend_buffer_type_t repack = nullptr;
+    for (ggml_backend_buffer_type_t * b = get_extra(dev); b != nullptr && *b != nullptr; ++b) {
+        if (std::strcmp(ggml_backend_buft_name(*b), "CPU_REPACK") == 0) {
+            repack = *b;
+            break;
+        }
+    }
+    if (repack == nullptr) {
+        return nullptr;
+    }
+
+    std::vector<ggml_tensor *> cand;
+    const size_t               align = ggml_backend_buft_get_alignment(repack);
+    size_t                     total = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
+        if (t->data == nullptr && t->view_src == nullptr && ggml_n_dims(t) == 2 && eligible(t)) {
+            cand.push_back(t);
+            total += GGML_PAD(ggml_backend_buft_get_alloc_size(repack, t), align);
+        }
+    }
+    if (cand.empty()) {
+        return nullptr;
+    }
+    ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(repack, total);
+    if (buf == nullptr) {
+        return nullptr;  // fall back to the regular buffer
+    }
+    ggml_tallocr ta     = ggml_tallocr_new(buf);
+    size_t       n_kept = 0;
+    size_t       bytes  = 0;
+    for (ggml_tensor * t : cand) {
+        if (ggml_tallocr_alloc(&ta, t) != GGML_STATUS_SUCCESS || t->extra == nullptr) {
+            // ggml has no repacked kernel for this tensor here: hand it back.
+            t->data   = nullptr;
+            t->buffer = nullptr;
+            t->extra  = nullptr;
+            continue;
+        }
+        ++n_kept;
+        bytes += ggml_nbytes(t);
+    }
+    if (n_kept == 0) {
+        safe_buffer_free(buf);
+        return nullptr;
+    }
+    ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    log_msg(TRANSCRIBE_LOG_LEVEL_INFO, "%s: %zu weight tensor(s) (%.1f MiB) use CPU_REPACK GEMM kernels",
+            error_tag != nullptr ? error_tag : "load", n_kept, bytes / k_mib);
+    return buf;
+}
+
 transcribe_status allocate_weights(const std::string &                  path,
                                    const gguf_context *                 gguf_data,
                                    ggml_context *                       ctx_meta,
@@ -757,15 +824,36 @@ transcribe_status stream_tensor_data(const std::string &   path,
         // Host buffers (the CPU) take the file bytes directly: no staging
         // copy. Everything else (Metal, Vulkan, CUDA, ...) is uploaded in
         // chunks through ggml_backend_tensor_set, which needs a buffer type
-        // that accepts partial writes: every default one does (ggml's CPU
-        // repack buffers would not, and assert).
-        if (t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer)) {
+        // that accepts partial writes: every default one does. A CPU "extra"
+        // buffer type such as CPU_REPACK (alloc_cpu_repack_weights) does not:
+        // its set_tensor re-lays the tensor out and asserts offset == 0 &&
+        // size == nbytes, so upload it in one whole write.
+        const bool host_dst      = t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer);
+        bool       cpu_extra_dst = false;
+        if (t->buffer != nullptr && !host_dst) {
+            ggml_backend_dev_t buf_dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
+            cpu_extra_dst = buf_dev != nullptr && ggml_backend_dev_type(buf_dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
+        }
+        if (host_dst) {
             fin.read(static_cast<char *>(t->data), static_cast<std::streamsize>(nbytes));
             if (!fin) {
                 log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
                         nbytes);
                 return TRANSCRIBE_ERR_GGUF;
             }
+            continue;
+        }
+        if (cpu_extra_dst) {
+            if (staging.size() < nbytes) {
+                staging.resize(nbytes);
+            }
+            fin.read(reinterpret_cast<char *>(staging.data()), static_cast<std::streamsize>(nbytes));
+            if (!fin) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
+                        nbytes);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            ggml_backend_tensor_set(t, staging.data(), 0, nbytes);
             continue;
         }
 

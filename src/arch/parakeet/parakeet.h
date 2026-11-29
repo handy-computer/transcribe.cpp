@@ -107,6 +107,10 @@ struct ParakeetModel final : public transcribe_model {
     // reverse order.
     transcribe::BackendPlan                plan;
     transcribe::load_common::WeightStorage weight_storage;
+    // Encoder linear weights repacked for ggml's CPU GEMM kernels (CPU
+    // primary with TRANSCRIBE_CPU_REPACK=1 only; see
+    // load_common::alloc_cpu_repack_weights). Freed before weight_storage.
+    ggml_backend_buffer_t                  cpu_repack_buffer = nullptr;
 
     // Fused BN parameters live in a separate ggml context + buffer,
     // computed at load time from the raw BN tensors. Freed in dtor.

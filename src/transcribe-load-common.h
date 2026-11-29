@@ -174,11 +174,29 @@ transcribe_status allocate_copied_weights(ggml_context *      ctx_meta,
                                           const char *        error_tag,
                                           WeightStorage &     out);
 
+// On a CPU primary backend, when TRANSCRIBE_CPU_REPACK=1 is set, place
+// eligible weights in ggml's CPU_REPACK buffer type: at upload they are
+// re-laid-out into interleaved tiles and MUL_MAT runs ggml's repacked GEMM
+// (e.g. Q4_0, Q4_K, IQ4_NL, MXFP4 on x86 AVX2; also Q5_K, Q6_K, Q8_0 on ARM
+// dotprod/i8mm), which decodes each weight once per tile of activations
+// instead of once per activation row. ggml decides per tensor (type, ISA,
+// shape); tensors it does not repack are handed back unallocated for the
+// regular buffer. Call before load_weights() / allocate_weights().
+// `eligible` must only accept 2-D weights consumed directly as MUL_MAT src0
+// (no views, no host reads). Returns nullptr by default (when
+// TRANSCRIBE_CPU_REPACK is unset/off), when the primary is not CPU, or when
+// nothing was repacked.
+ggml_backend_buffer_t alloc_cpu_repack_weights(const BackendPlan & plan,
+                                               ggml_context *      ctx_meta,
+                                               bool (*eligible)(const ggml_tensor *),
+                                               const char * error_tag);
+
 // Stream tensor data from the GGUF data section on disk into
 // already-allocated backend buffer slots: read straight into host buffers,
-// uploaded through ggml_backend_tensor_set in bounded (16 MiB) chunks
-// otherwise. Tensors that `skip` maps are left alone (they already hold the
-// file bytes); with skip == nullptr every tensor in ctx_meta is streamed.
+// uploaded whole into CPU extra buffers (such as CPU_REPACK), or uploaded
+// through ggml_backend_tensor_set in bounded (16 MiB) chunks otherwise.
+// Tensors that `skip` maps are left alone (they already hold the file
+// bytes); with skip == nullptr every tensor in ctx_meta is streamed.
 //
 //   path:      filesystem path to the GGUF file, reopened fresh via
 //              std::ifstream. Stable for the life of the call.

@@ -132,6 +132,10 @@ ParakeetModel::~ParakeetModel() {
         ggml_free(ctx_meta);
         ctx_meta = nullptr;
     }
+    if (cpu_repack_buffer != nullptr) {
+        safe_buffer_free(cpu_repack_buffer);
+        cpu_repack_buffer = nullptr;
+    }
     weight_storage.reset();
     for (auto it = plan.scheduler_list.rbegin(); it != plan.scheduler_list.rend(); ++it) {
         safe_backend_free(*it);
@@ -537,6 +541,26 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
 
     m->backend         = ggml_backend_name(m->plan.primary);
     m->primary_backend = m->plan.primary;
+
+    // CPU primary + TRANSCRIBE_CPU_REPACK=1: place eligible encoder linear
+    // weights in ggml's CPU_REPACK buffer (repacked GEMM) when ggml has a
+    // kernel for their type here. Only 2-D tensors consumed directly as
+    // MUL_MAT src0 on the device graph are eligible; predictor / joint weights
+    // are also read on the host.
+    m->cpu_repack_buffer = transcribe::load_common::alloc_cpu_repack_weights(
+        m->plan, m->ctx_meta,
+        [](const ggml_tensor * t) {
+            const char * n = ggml_get_name(t);
+            if (std::strcmp(n, "enc.pre_encode.out.weight") == 0) {
+                return true;
+            }
+            if (std::strncmp(n, "enc.blocks.", 11) != 0) {
+                return false;
+            }
+            return std::strstr(n, ".ff1.linear") != nullptr || std::strstr(n, ".ff2.linear") != nullptr ||
+                   std::strstr(n, ".attn.linear_") != nullptr;
+        },
+        "parakeet");
 
     if (const transcribe_status st = transcribe::load_common::load_weights(
             loader.path(), gguf_data, m->ctx_meta, m->plan, params, "parakeet", m->weight_storage);
