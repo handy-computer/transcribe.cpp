@@ -204,6 +204,32 @@ struct TdtToken {
     int   duration_frames = 0;
 };
 
+// Device-resident transducer decode (TDT / RNN-T) for a GPU primary backend.
+//
+// The predictor LSTM and joint run on the GPU with their state kept there,
+// instead of as CPU graphs: on CUDA the CPU decoder was most of a run.
+// Opaque and owned by a session (it holds a backend, F32 copies of the decoder
+// weights and the per-step graphs); one per session, never shared. Passed to
+// the decode functions below, which use it when given and fall back to the CPU
+// decode if it fails. The decision rules (argmax, confidence, stepping) are
+// the CPU loops' own, run on the same logits; only the GPU's float summation
+// order differs.
+struct ParakeetDeviceDecoder;
+
+// Build a device decoder for `dev` from the model's resident decoder weights.
+// nullptr when the head has no predictor (CTC), the weights are not resident,
+// or the device cannot host the graphs (logged).
+struct ParakeetWeights;
+// `model_weights` (optional) are the model's own decoder tensors, used in place
+// of F32 copies under TRANSCRIBE_PARAKEET_DEVICE_DECODER_WEIGHTS=native.
+ParakeetDeviceDecoder * parakeet_device_decoder_new(const HostDecoderWeights & w,
+                                                    ggml_backend_dev_t         dev,
+                                                    const ParakeetWeights *    model_weights = nullptr);
+void                    parakeet_device_decoder_free(ParakeetDeviceDecoder * d) noexcept;
+// End of a run: release the frame buffers when a long input grew them past a
+// few minutes of audio (they are rebuilt on demand); weights and graphs stay.
+void                    parakeet_device_decoder_trim(ParakeetDeviceDecoder * d) noexcept;
+
 // Run TDT greedy decode end-to-end against an encoder output buffer.
 //
 // Inputs:
@@ -222,14 +248,16 @@ struct TdtToken {
 //
 // `boost`, when non-null and non-empty, biases the token argmax toward the
 // caller's vocabulary terms (transcribe_run_params::vocabulary); see
-// transcribe-phrase-boost.h. Token confidences stay the model's own.
+// transcribe-phrase-boost.h. Token confidences stay the model's own. The
+// device decoder honours it as well (re-ranking on the host inside a match).
 transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     const float *                   enc_out,
                                     int                             T_enc,
                                     int                             d_enc,
                                     int                             n_threads,
                                     std::vector<TdtToken> &         out_tokens,
-                                    const transcribe::PhraseBoost * boost = nullptr);
+                                    const transcribe::PhraseBoost * boost  = nullptr,
+                                    ParakeetDeviceDecoder *         device = nullptr);
 
 // Run RNNT greedy decode end-to-end. Same predictor + joint code as TDT,
 // but the joint emits `vocab+1` logits (no duration extras) and the step
@@ -242,7 +270,15 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                                      int                             d_enc,
                                      int                             n_threads,
                                      std::vector<TdtToken> &         out_tokens,
-                                     const transcribe::PhraseBoost * boost = nullptr);
+                                     const transcribe::PhraseBoost * boost  = nullptr,
+                                     ParakeetDeviceDecoder *         device = nullptr);
+
+// Opaque persistent decoder graph for streaming sessions (caches PredGraph and
+// JointGraph across feeds, avoiding per-chunk threadpool allocations and teardowns).
+struct ParakeetStreamingDecoderGraph;
+
+ParakeetStreamingDecoderGraph * parakeet_streaming_decoder_graph_new();
+void                            parakeet_streaming_decoder_graph_free(ParakeetStreamingDecoderGraph * g);
 
 // Streaming variant of RNN-T greedy decode. Consumes T_enc_new encoder
 // frames (the chunk just produced) and APPENDS emitted tokens to
@@ -251,15 +287,19 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
 // index of this chunk's first frame (so step_at_emit lands in
 // stream-wide coordinates). state_io must have been reset to a fresh
 // start-of-sequence state at stream_begin (last_token_io = -1).
-transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
-                                               const float *              enc_out,
-                                               int                        T_enc_new,
-                                               int                        d_enc,
-                                               LstmState &                state_io,
-                                               int &                      last_token_io,
-                                               int                        frame_offset,
-                                               int                        n_threads,
-                                               std::vector<TdtToken> &    out_tokens);
+// If dec_graph is non-null and valid, its cached PredGraph and JointGraph are
+// reused across calls without reallocating threadpools.
+transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights &      w,
+                                               const float *                   enc_out,
+                                               int                             T_enc_new,
+                                               int                             d_enc,
+                                               LstmState &                     state_io,
+                                               int &                           last_token_io,
+                                               int                             frame_offset,
+                                               int                             n_threads,
+                                               std::vector<TdtToken> &         out_tokens,
+                                               ParakeetStreamingDecoderGraph * dec_graph = nullptr,
+                                               ParakeetDeviceDecoder *         device    = nullptr);
 
 // Run CTC greedy decode end-to-end. Per-frame: logits = W @ enc[t] + b,
 // argmax; collapse rule "drop adjacent duplicates, then drop blanks"

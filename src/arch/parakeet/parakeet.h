@@ -237,6 +237,19 @@ struct ParakeetStreamingCaches {
     bool initialized = false;
 };
 
+struct ParakeetStreamingDecoderGraphDeleter {
+    void operator()(ParakeetStreamingDecoderGraph * g) const noexcept { parakeet_streaming_decoder_graph_free(g); }
+};
+
+using ParakeetStreamingDecoderGraphPtr =
+    std::unique_ptr<ParakeetStreamingDecoderGraph, ParakeetStreamingDecoderGraphDeleter>;
+
+struct ParakeetDeviceDecoderDeleter {
+    void operator()(ParakeetDeviceDecoder * d) const noexcept { parakeet_device_decoder_free(d); }
+};
+
+using ParakeetDeviceDecoderPtr = std::unique_ptr<ParakeetDeviceDecoder, ParakeetDeviceDecoderDeleter>;
+
 // Per-context streaming RNN-T decoder state, owned on the context so it
 // carries across stream_feed calls. Reset at each stream_begin to a fresh
 // start-of-sequence state.
@@ -250,6 +263,9 @@ struct ParakeetStreamingDecoderState {
     // Absolute encoder-frame offset for converting per-chunk step_at_emit
     // into stream-wide frame indices.
     int64_t frame_offset = 0;
+
+    // Persistent decode graph (PredGraph + JointGraph) cached across feeds.
+    ParakeetStreamingDecoderGraphPtr dec_graph;
 
     bool initialized = false;
 };
@@ -380,6 +396,14 @@ struct ParakeetSession final : public transcribe_session {
     // per-chunk dump file naming.
     int32_t buf_chunk_step      = 0;
     bool    buf_active          = false;
+
+    // Transducer decode on the model's GPU (decoder.h ParakeetDeviceDecoder),
+    // created on the first decode that can use it; null = the CPU decoder.
+    // Persists across runs and streams (its weights are copies; its graphs
+    // are reused). device_decoder_tried stops a failed creation from being
+    // retried on every run.
+    ParakeetDeviceDecoderPtr device_decoder;
+    bool                     device_decoder_tried = false;
 
     ParakeetSession() = default;
     ~ParakeetSession() override;
