@@ -71,6 +71,7 @@ add_library(transcribe
     # already reads, so nothing here reaches the runtime until a loader path
     # calls it.
     arch/qwen3_asr/r2t2-package.cpp
+    arch/qwen3_asr/r2t2-stream.cpp
     arch/qwen3_asr/r2t2-text.cpp
     # cJSON parses the JSON sidecars the sibling's GGUF embeds (config.json,
     # tokenizer.json). Same vendoring posture as whisper's miniz below: one C

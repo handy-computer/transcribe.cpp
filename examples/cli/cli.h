@@ -78,6 +78,14 @@ struct cli_args {
     // the loaded model to advertise supports_streaming; the DIARIZE,
     // LANGID and VAD drivers refuse it. Set by --stream-chunk-ms N.
     int stream_chunk_ms      = 0;
+    // Streaming demo: how much audio one transcribe_stream_feed call carries.
+    // 0 = one chunk per feed (the default), which is the back-to-back case: the
+    // library never holds a backlog, so every feed decodes exactly one chunk.
+    // > chunk_ms models a real-time client whose producer ran ahead — where a
+    // feed hands over the accumulated backlog at once and the library folds it
+    // into a single tick. Set by --stream-feed-ms N. Ignored when
+    // stream_chunk_ms == 0.
+    int stream_feed_ms       = 0;
     // Parakeet streaming: pick a right-context (lookahead) setting
     // from the model's training menu. -1 = model default (max
     // accuracy / max latency); 0/1/6/13 select the published

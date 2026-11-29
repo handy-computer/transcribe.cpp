@@ -97,6 +97,9 @@ void print_usage(const char * argv0) {
                  "  --stream-chunk-ms N   (ASR) single-file: drive the streaming API by\n"
                  "                        feeding N-ms PCM slices; requires model to\n"
                  "                        advertise supports_streaming\n"
+                 "  --stream-feed-ms N    (ASR) single-file streaming: hand N ms of audio to\n"
+                 "                        each feed call instead of one chunk; default =\n"
+                 "                        one chunk per feed\n"
                  "  --stream-att-right R  (parakeet streaming) pick the right-context\n"
                  "                        setting from the model's training menu;\n"
                  "                        nemotron-speech-streaming-en-0.6b accepts\n"
@@ -498,6 +501,16 @@ bool parse_args(int argc, char ** argv, cli_args & out) {
                 std::fprintf(stderr, "error: --stream-chunk-ms must be > 0\n");
                 return false;
             }
+        } else if (a == "--stream-feed-ms") {
+            const char * v = take_value(a.c_str());
+            if (!v) {
+                return false;
+            }
+            out.stream_feed_ms = std::atoi(v);
+            if (out.stream_feed_ms <= 0) {
+                std::fprintf(stderr, "error: --stream-feed-ms must be > 0\n");
+                return false;
+            }
         } else if (a == "--stream-att-right") {
             const char * v = take_value(a.c_str());
             if (!v) {
@@ -572,6 +585,10 @@ bool parse_args(int argc, char ** argv, cli_args & out) {
     }
     if (out.stream_chunk_ms > 0 && out.repeat > 1) {
         std::fprintf(stderr, "error: --stream-chunk-ms cannot be combined with --repeat\n");
+        return false;
+    }
+    if (out.stream_feed_ms > 0 && out.stream_chunk_ms <= 0) {
+        std::fprintf(stderr, "error: --stream-feed-ms requires --stream-chunk-ms\n");
         return false;
     }
     return true;

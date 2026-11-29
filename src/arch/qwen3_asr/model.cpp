@@ -8,6 +8,7 @@
 #include "gguf.h"
 #include "qwen3_asr.h"
 #include "r2t2-package.h"
+#include "r2t2-stream.h"
 #include "transcribe-arch.h"
 #include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
@@ -149,6 +150,14 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
 
     if (const transcribe_status st = read_capability_kv(loader.gguf(), m->caps); st != TRANSCRIBE_OK) {
         return st;
+    }
+    // Streaming capability is derived from the package, not read from a KV: the
+    // GGUF carries no streaming capability tag, and the R2T2 hooks in
+    // r2t2-stream.cpp gate themselves on the same package marker. Setting it
+    // only here (rather than unconditionally for the family) is what keeps a
+    // native Qwen3-ASR file from advertising a stream API it has no hooks for.
+    if (m->variant == k_r2t2_variant) {
+        m->caps.supports_streaming = true;
     }
     if (const transcribe_status st = read_languages_kv(loader.gguf(), *m); st != TRANSCRIBE_OK) {
         return st;
@@ -553,6 +562,15 @@ constexpr LangNameEntry k_qwen3_asr_language_names[] = {
     { "mk",  "Macedonian" },
 };
 
+const char * bcp47_for_publisher_name(const std::string & name) {
+    for (const auto & e : k_qwen3_asr_language_names) {
+        if (name == e.pub_name) {
+            return e.bcp47;
+        }
+    }
+    return nullptr;
+}
+
 // Resolve a caller-supplied BCP-47 code to the token-id sequence the chat
 // template expects: BPE("language {Name}") + the `<asr_text>` special id.
 // encode() doesn't split special tokens out, so we look up the <asr_text> id
@@ -681,11 +699,32 @@ transcribe_status run_subsample(QwenAsrSession *     cc,
     return TRANSCRIBE_OK;
 }
 
-transcribe_status run(transcribe_session *          session,
-                      const float *                 pcm,
-                      int                           n_samples,
-                      const transcribe_run_params * params) {
-    if (session == nullptr || pcm == nullptr || n_samples <= 0) {
+}  // namespace
+
+// One complete decode pass: mel -> audio encoder -> prefill -> greedy step loop
+// -> detokenized text. Shared verbatim by the offline run() below and by the
+// Confucius4-R2T2 streaming path (r2t2-stream.cpp), which calls it once per
+// committed audio chunk. Keeping one implementation is what makes the two
+// paths numerically identical by construction rather than by review.
+//
+// `suffix_ids`, when non-null, is appended to the prompt after the assistant
+// header. Offline that is the "language {Name}<asr_text>" seed; for R2T2
+// streaming it is that seed plus the already-decoded continuation text.
+//
+// `max_new_tokens` (>0) sets a fixed greedy generation budget (used by R2T2
+// streaming). <=0 selects the family's offline dynamic decode budget.
+//
+// This function writes ONLY session scratch (mel_buf, enc_host, t_* timers) and
+// the abort flag. It does not touch full_text / segments / has_result / the
+// detected language, and it does not free the scheduler or KV cache.
+transcribe_status run_decode_pass(transcribe_session *          session,
+                                  const float *                 pcm,
+                                  int                           n_samples,
+                                  const transcribe_run_params * params,
+                                  const std::vector<int32_t> *  suffix_ids,
+                                  int                           max_new_tokens,
+                                  DecodePassResult *            out) {
+    if (session == nullptr || pcm == nullptr || n_samples <= 0 || out == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
@@ -696,24 +735,12 @@ transcribe_status run(transcribe_session *          session,
     }
 
     // Pre-run abort check (Qwen3-ASR is single-shot, so this is the only
-    // observation point).
+    // observation point). The streaming caller polls between chunks.
     if (cc->poll_abort()) {
         return TRANSCRIBE_ERR_ABORTED;
     }
 
-    // Language hint. Null/empty == auto-detect (the LM emits its own
-    // "language X<asr_text>" prefix, stripped by the output parser below). A
-    // non-null code is resolved to "language {Name}<asr_text>" tokens that seed
-    // the assistant turn; a resolve failure surfaces as UNSUPPORTED_LANGUAGE.
-    std::vector<int32_t>         lang_prefix_ids;
-    const std::vector<int32_t> * lang_prefix_ptr = nullptr;
-    if (params != nullptr && params->language != nullptr && params->language[0] != '\0') {
-        if (const transcribe_status st = encode_language_prefix(cm->tok, params->language, lang_prefix_ids);
-            st != TRANSCRIBE_OK) {
-            return st;
-        }
-        lang_prefix_ptr = &lang_prefix_ids;
-    }
+    const int gen_reserve = (max_new_tokens > 0) ? max_new_tokens : k_gen_reserve;
 
     transcribe::debug::init();
 
@@ -759,14 +786,13 @@ transcribe_status run(transcribe_session *          session,
     // the same bound as the prompt gate below, checked before an over-length
     // clip pays for the encoder.
     const int ceiling = qwen3_context_ceiling(cc->n_ctx, cm->hparams);
-    if (const int T_min = prompt_tokens_without_system(timing.T_enc, lang_prefix_ptr);
-        T_min + k_gen_reserve > ceiling) {
+    if (const int T_min = prompt_tokens_without_system(timing.T_enc, suffix_ids); T_min + gen_reserve > ceiling) {
         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                             "qwen3_asr run: input too long — %d audio + %d prompt tokens "
                             "leave no room for output within the %d-token context (need %d). "
                             "Shorten the audio (see transcribe_capabilities.max_audio_ms) or "
                             "split it into segments.",
-                            timing.T_enc, T_min - timing.T_enc, ceiling, T_min + k_gen_reserve);
+                            timing.T_enc, T_min - timing.T_enc, ceiling, T_min + gen_reserve);
         return TRANSCRIBE_ERR_INPUT_TOO_LONG;
     }
 
@@ -893,12 +919,11 @@ transcribe_status run(transcribe_session *          session,
     std::vector<int64_t> audio_positions;
     std::vector<int32_t> system_ids;
     if (const transcribe_status st = encode_system_context(
-            cm->tok, params, ceiling - k_gen_reserve - prompt_tokens_without_system(T_enc, lang_prefix_ptr),
-            system_ids);
+            cm->tok, params, ceiling - gen_reserve - prompt_tokens_without_system(T_enc, suffix_ids), system_ids);
         st != TRANSCRIBE_OK) {
         return st;
     }
-    build_prompt_tokens(cm->hparams, cm->chat_tokens, T_enc, system_ids, lang_prefix_ptr, prompt_ids, audio_positions);
+    build_prompt_tokens(cm->hparams, cm->chat_tokens, T_enc, system_ids, suffix_ids, prompt_ids, audio_positions);
     const int T_prompt   = static_cast<int>(prompt_ids.size());
     const int prefix_len = audio_positions.empty() ? 0 : static_cast<int>(audio_positions.front());
     const int suffix_len = T_prompt - prefix_len - T_enc;
@@ -906,18 +931,21 @@ transcribe_status run(transcribe_session *          session,
 
     // Input-length gate: audio + prompt + generation must fit the decoder
     // context window. Reject an over-length clip here, before prefill/decode.
-    if (T_prompt + k_gen_reserve > ceiling) {
+    if (T_prompt + gen_reserve > ceiling) {
         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                             "qwen3_asr run: input too long — %d audio + %d prompt tokens "
                             "leave no room for output within the %d-token context (need %d). "
                             "Shorten the audio (see transcribe_capabilities.max_audio_ms) or "
                             "split it into segments.",
-                            T_enc, prefix_len + suffix_len, ceiling, T_prompt + k_gen_reserve);
+                            T_enc, prefix_len + suffix_len, ceiling, T_prompt + gen_reserve);
         return TRANSCRIBE_ERR_INPUT_TOO_LONG;
     }
 
-    const int max_new = transcribe::pick_decode_budget(
-        transcribe::predict_transcript_tokens(T_enc, cm->limits.ms_per_audio_token), k_gen_reserve, T_prompt, ceiling);
+    const int max_new =
+        (max_new_tokens > 0) ?
+            max_new_tokens :
+            transcribe::pick_decode_budget(transcribe::predict_transcript_tokens(T_enc, cm->limits.ms_per_audio_token),
+                                           k_gen_reserve, T_prompt, ceiling);
 
     // KV cache init (grow-to-fit, clamped to the context ceiling). Size to
     // hold prompt + decode budget, rounded up to a power of two (the step
@@ -1149,7 +1177,6 @@ transcribe_status run(transcribe_session *          session,
         cc->kv_cache.head = cur_past + 1;
         t_step_get_us += ggml_time_us() - t_comp1;
         if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
-            cc->mark_repetition_stop();
             repeating = true;
             break;
         }
@@ -1158,17 +1185,13 @@ transcribe_status run(transcribe_session *          session,
     n_steps        = static_cast<int>(generated_ids.size()) - 1;
 
     // Decode stopped at EOS (complete) or the generation budget / context width
-    // (truncated). Surface the latter via transcribe_was_truncated() + WARN; a
-    // repetition stop has already done both.
+    // (truncated). The caller decides what a truncated decode means: offline it
+    // is a WARN plus TRANSCRIBE_ERR_OUTPUT_TRUNCATED, streaming it is the
+    // expected end of a chunk that still has audio behind it.
     if (!repeating && next_tok != eos_id) {
-        cc->was_truncated = true;
-        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
-                            "qwen3_asr run: output truncated at %d tokens — decode reached the "
-                            "generation budget before end-of-stream; the transcript may be "
-                            "incomplete.",
-                            static_cast<int>(generated_ids.size()));
         transcribe::trim_repetition_at_budget_stop(generated_ids, "qwen3_asr run");
     }
+    const bool truncated = !repeating && next_tok != eos_id;
 
     // Map granular counters to the debug-print shape. With graph reuse all
     // per-step overhead collapses to tensor_set; build/alloc/ctx_reset are
@@ -1185,39 +1208,7 @@ transcribe_status run(transcribe_session *          session,
     // Decode generated ids to text (Tokenizer::decode handles the "gpt2"
     // byte-level inversion natively).
     std::string raw_text = cm->tok.decode(generated_ids.data(), static_cast<int>(generated_ids.size()));
-    cc->raw_text         = raw_text;  // pre-envelope text, via transcribe_raw_text
-
-    // Parse Qwen3-ASR output: auto-detect emits "language X<asr_text>text"
-    // (strip prefix); forced emits "text" (we already seeded the prefix). The
-    // split is unconditional — absent prefix leaves transcript_text = raw_text.
-    std::string transcript_text = raw_text;
-    if (auto sep = raw_text.find("<asr_text>"); sep != std::string::npos) {
-        // Auto-detect path: surface the model-picked language name as
-        // detected_language (reverse-mapped to BCP-47), but only when the
-        // caller did NOT supply a hint (the field reports what the model told
-        // us, not what we told it).
-        if (lang_prefix_ptr == nullptr) {
-            constexpr const char k_prefix[] = "language ";
-            const size_t         name_start = raw_text.find(k_prefix);
-            if (name_start != std::string::npos && name_start < sep) {
-                const size_t ns   = name_start + (sizeof(k_prefix) - 1);
-                std::string  name = raw_text.substr(ns, sep - ns);
-                while (!name.empty() && (name.back() == ' ' || name.back() == '\t' || name.back() == '\n')) {
-                    name.pop_back();
-                }
-                for (const auto & e : k_qwen3_asr_language_names) {
-                    if (name == e.pub_name) {
-                        cc->detected_language = e.bcp47;
-                        break;
-                    }
-                }
-            }
-        }
-        transcript_text = raw_text.substr(sep + std::strlen("<asr_text>"));
-    }
-
-    // Write full_text + a single segment (no timestamps; TIMESTAMPS_NONE).
-    cc->t_decode_us = ggml_time_us() - t_dec_start;
+    cc->t_decode_us      = ggml_time_us() - t_dec_start;
 
     // Optional perf breakdown (finer split than the public mel/encode/decode
     // timings), gated on env var.
@@ -1256,6 +1247,105 @@ transcribe_status run(transcribe_session *          session,
                 (n_steps > 0) ? (t_step_get_us * ms / n_steps) : 0.0, sum_ms);
     }
 
+    out->raw_text    = std::move(raw_text);
+    out->truncated   = truncated;
+    out->repeating   = repeating;
+    out->n_generated = static_cast<int>(generated_ids.size());
+    return TRANSCRIBE_OK;
+}
+
+namespace {  // reopen: everything below is file-local, as above the core.
+
+// Offline single-shot transcription: resolve the language hint, run one decode
+// pass over the whole clip, then envelope the text into the session result.
+transcribe_status run(transcribe_session *          session,
+                      const float *                 pcm,
+                      int                           n_samples,
+                      const transcribe_run_params * params) {
+    if (session == nullptr || pcm == nullptr || n_samples <= 0) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    auto * cc = static_cast<QwenAsrSession *>(session);
+    auto * cm = static_cast<QwenAsrModel *>(cc->model);
+    if (cm == nullptr) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
+    // Language hint. Null/empty == auto-detect (the LM emits its own
+    // "language X<asr_text>" prefix, stripped by the parser below). A non-null
+    // code is resolved to "language {Name}<asr_text>" tokens that seed the
+    // assistant turn; a resolve failure surfaces as UNSUPPORTED_LANGUAGE.
+    std::vector<int32_t>         lang_prefix_ids;
+    const std::vector<int32_t> * lang_prefix_ptr = nullptr;
+    if (params != nullptr && params->language != nullptr && params->language[0] != '\0') {
+        if (const transcribe_status st = encode_language_prefix(cm->tok, params->language, lang_prefix_ids);
+            st != TRANSCRIBE_OK) {
+            return st;
+        }
+        lang_prefix_ptr = &lang_prefix_ids;
+    }
+
+    // Free GPU buffers (scheduler galloc + KV cache) after the run to prevent
+    // memory accumulation across repeated calls. run_decode_pass deliberately
+    // does not do this: the streaming path keeps them alive across chunks.
+    struct GpuGuard {
+        QwenAsrSession * cc;
+
+        ~GpuGuard() {
+            cc->kv_cache.free();
+            if (cc->sched != nullptr) {
+                transcribe::safe_sched_free(cc->sched);
+                cc->sched = nullptr;
+            }
+        }
+    } gpu_guard{ cc };
+
+    DecodePassResult        pass;
+    const transcribe_status st =
+        run_decode_pass(session, pcm, n_samples, params, lang_prefix_ptr, /*max_new_tokens=*/0, &pass);
+    if (st != TRANSCRIBE_OK) {
+        return st;
+    }
+
+    cc->raw_text = pass.raw_text;  // pre-envelope text, via transcribe_raw_text
+    if (pass.repeating) {
+        cc->mark_repetition_stop();
+    } else if (pass.truncated) {
+        cc->was_truncated = true;
+        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+                            "qwen3_asr run: output truncated at %d tokens — decode reached the "
+                            "generation budget before end-of-stream; the transcript may be "
+                            "incomplete.",
+                            pass.n_generated);
+    }
+
+    // Parse Qwen3-ASR output: auto-detect emits "language X<asr_text>text"
+    // (strip prefix); forced emits "text" (we already seeded the prefix). The
+    // split is unconditional — absent prefix leaves transcript_text = raw_text.
+    std::string transcript_text = pass.raw_text;
+    if (auto sep = pass.raw_text.find("<asr_text>"); sep != std::string::npos) {
+        // Auto-detect path: surface the model-picked language name as
+        // detected_language (reverse-mapped to BCP-47), but only when the
+        // caller did NOT supply a hint (the field reports what the model told
+        // us, not what we told it).
+        if (lang_prefix_ptr == nullptr) {
+            constexpr const char k_prefix[] = "language ";
+            const size_t         name_start = pass.raw_text.find(k_prefix);
+            if (name_start != std::string::npos && name_start < sep) {
+                const size_t ns   = name_start + (sizeof(k_prefix) - 1);
+                std::string  name = pass.raw_text.substr(ns, sep - ns);
+                while (!name.empty() && (name.back() == ' ' || name.back() == '\t' || name.back() == '\n')) {
+                    name.pop_back();
+                }
+                if (const char * bcp47 = bcp47_for_publisher_name(name); bcp47 != nullptr) {
+                    cc->detected_language = bcp47;
+                }
+            }
+        }
+        transcript_text = pass.raw_text.substr(sep + std::strlen("<asr_text>"));
+    }
+
+    // Write full_text + a single segment (no timestamps; TIMESTAMPS_NONE).
     cc->full_text   = transcript_text;
     cc->result_kind = TRANSCRIBE_TIMESTAMPS_NONE;
     cc->has_result  = true;
@@ -1935,12 +2025,17 @@ extern const Arch arch = {
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,
-    /* .stream_validate  = */ nullptr,
-    /* .stream_begin     = */ nullptr,
-    /* .stream_feed      = */ nullptr,
-    /* .stream_finalize  = */ nullptr,
-    /* .stream_reset     = */ nullptr,
-    /* .accepts_ext_kind = */ nullptr,
+    // Streaming is the Confucius4-R2T2 variant's surface (r2t2-stream.cpp).
+    // The hooks are installed unconditionally and gate themselves on the
+    // package marker, so a non-R2T2 qwen3_asr model reports
+    // supports_streaming = false and rejects the stream extension rather than
+    // exposing a surface it cannot serve.
+    /* .stream_validate  = */ r2t2_stream_validate,
+    /* .stream_begin     = */ r2t2_stream_begin,
+    /* .stream_feed      = */ r2t2_stream_feed,
+    /* .stream_finalize  = */ r2t2_stream_finalize,
+    /* .stream_reset     = */ r2t2_stream_reset,
+    /* .accepts_ext_kind = */ r2t2_accepts_ext_kind,
 };
 
 }  // namespace transcribe::qwen3_asr

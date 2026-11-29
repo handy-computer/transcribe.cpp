@@ -40,4 +40,18 @@ std::vector<std::pair<ggml_tensor *, std::string>> rename_r2t2_tensors(ggml_cont
 /// The source context is left untouched; the caller owns the result and is
 /// responsible for freeing whichever context it replaces.
 transcribe_status plan_r2t2_dtypes(ggml_context * src_ctx, ggml_context ** out_ctx);
+
+/// Streaming cadence bounds and default, in milliseconds, as fixed by the
+/// R2T2 contract. Exposed so the streaming hooks and the extension validator
+/// cannot drift apart; see r2t2-stream.cpp.
+inline constexpr uint32_t k_r2t2_chunk_ms_min     = 80;
+inline constexpr uint32_t k_r2t2_chunk_ms_max     = 2000;
+inline constexpr uint32_t k_r2t2_chunk_ms_default = 320;
+
+/// Resolve a caller's stream extension into the cadence to run at, defaulting
+/// to k_r2t2_chunk_ms_default when no extension is supplied. Pure, so it is
+/// safe both from stream_validate (which must not disturb the snapshot) and
+/// from stream_begin. Rejects an out-of-range value rather than clamping it.
+transcribe_status resolve_r2t2_stream_ext(const struct transcribe_stream_params * stream_params,
+                                          uint32_t *                              out_chunk_ms);
 }  // namespace transcribe::qwen3_asr
