@@ -305,6 +305,35 @@ extern "C" {
 #    define GGML_BACKEND_DL_SCORE_IMPL(score_fn)
 #endif
 
+    // transcribe.cpp patch: 16 UUID bytes as "8-4-4-4-12" hex for ggml_backend_dev_props::device_uuid.
+    // Returns false if all zero (no UUID).
+    static inline bool ggml_backend_format_device_uuid(const unsigned char bytes[16], char out[37]) {
+        static const char hex[] = "0123456789abcdef";
+
+        bool all_zero = true;
+        for (int i = 0; i < 16; i++) {
+            if (bytes[i] != 0) {
+                all_zero = false;
+                break;
+            }
+        }
+        if (all_zero) {
+            out[0] = '\0';
+            return false;
+        }
+
+        int n = 0;
+        for (int i = 0; i < 16; i++) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) {
+                out[n++] = '-';
+            }
+            out[n++] = hex[bytes[i] >> 4];
+            out[n++] = hex[bytes[i] & 0x0f];
+        }
+        out[n] = '\0';
+        return true;
+    }
+
 #ifdef  __cplusplus
 }
 #endif

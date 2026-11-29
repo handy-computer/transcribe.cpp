@@ -16631,8 +16631,7 @@ static std::string ggml_backend_vk_get_device_pci_id(int device_idx) {
     return std::string(pci_bus_id);
 }
 
-// transcribe.cpp patch: deviceUUID formatted for ggml_backend_dev_props::device_uuid.
-// Empty if the driver reports none (all zeros).
+// transcribe.cpp patch: deviceUUID for ggml_backend_dev_props::device_uuid; empty if none.
 static std::string ggml_backend_vk_get_device_uuid(int device_idx) {
     GGML_ASSERT(device_idx >= 0 && device_idx < (int) vk_instance.device_indices.size());
 
@@ -16645,29 +16644,11 @@ static std::string ggml_backend_vk_get_device_uuid(int device_idx) {
 
     device.getProperties2(&props);
 
-    bool all_zero = true;
-    for (size_t i = 0; i < VK_UUID_SIZE; i++) {
-        if (id_props.deviceUUID[i] != 0) {
-            all_zero = false;
-            break;
-        }
-    }
-
-    if (all_zero) {
+    static_assert(VK_UUID_SIZE == 16, "deviceUUID is 16 bytes");
+    char uuid[37];
+    if (!ggml_backend_format_device_uuid(id_props.deviceUUID.data(), uuid)) {
         return "";
     }
-
-    static const char hex[] = "0123456789abcdef";
-
-    std::string uuid;
-    for (size_t i = 0; i < VK_UUID_SIZE; i++) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) {
-            uuid += '-';
-        }
-        uuid += hex[id_props.deviceUUID[i] >> 4];
-        uuid += hex[id_props.deviceUUID[i] & 0x0f];
-    }
-
     return uuid;
 }
 

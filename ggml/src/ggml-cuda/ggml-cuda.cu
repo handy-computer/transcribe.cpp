@@ -6209,6 +6209,7 @@ struct ggml_backend_cuda_device_context {
     std::string name;
     std::string description;
     std::string pci_bus_id;
+    std::string uuid;  // transcribe.cpp patch: see ggml_backend_dev_props::device_uuid; empty if unknown
     int op_offload_min_batch_size;
 };
 
@@ -6356,6 +6357,7 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
     props->description = ggml_backend_cuda_device_get_description(dev);
     props->type        = ggml_backend_cuda_device_get_type(dev);
     props->device_id   = ctx->pci_bus_id.empty() ? nullptr : ctx->pci_bus_id.c_str();
+    props->device_uuid = ctx->uuid.empty() ? nullptr : ctx->uuid.c_str();
     ggml_backend_cuda_device_get_memory(dev, &props->memory_free, &props->memory_total);
 
     const bool host_buffer = !ggml_cuda_pinned_memory_disabled();
@@ -7130,6 +7132,17 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
                 for (char & c : dev_ctx->pci_bus_id) {
                     c = std::tolower(c);
                 }
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+                // transcribe.cpp patch: same bytes as Vulkan's deviceUUID; HIP/MUSA UUIDs differ, so skip them
+                {
+                    cudaDeviceProp prop;
+                    CUDA_CHECK(cudaGetDeviceProperties(&prop, physical_id));
+                    char uuid[37];
+                    if (ggml_backend_format_device_uuid(reinterpret_cast<const unsigned char *>(prop.uuid.bytes), uuid)) {
+                        dev_ctx->uuid = uuid;
+                    }
+                }
+#endif
                 dev_ctx->op_offload_min_batch_size = min_batch_size;
 
                 ggml_backend_dev_t dev = new ggml_backend_device {

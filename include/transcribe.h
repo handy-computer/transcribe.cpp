@@ -956,15 +956,11 @@ typedef enum {
  * (for PCI devices the lower-case bus id "domain:bus:device.function", e.g.
  * "0000:c1:00.0"), or NULL when unknown (e.g. Metal).
  *
- * device_uuid is the device's UUID as lower-case 8-4-4-4-12 hex (the
- * backend's 16 bytes in order, as `vulkaninfo` and `nvidia-smi` print it,
- * e.g. "8680499a-0100-0000-0002-000000000000"), or NULL when unknown. Only
- * Vulkan devices report one today. It is not guaranteed unique among the
- * listed devices (MoltenVK can report one UUID for distinct GPUs). It is
- * stable across processes and reboots, but may change with a driver update
- * or when the card moves to another slot. To find a saved device again,
- * prefer device_uuid, then device_id (which names the slot, not the card),
- * and compare kind as well.
+ * device_uuid is the device's UUID as lower-case 8-4-4-4-12 hex, as
+ * `vulkaninfo` prints it, or NULL when unknown (Vulkan and CUDA report one).
+ * It is not guaranteed unique, and some drivers (Mesa, Intel) derive it from
+ * the PCI location. To find a saved device again, match device_uuid, then
+ * device_id, and compare kind.
  *
  * memory_total is the device's reported capacity in bytes. memory_free is a
  * SNAPSHOT of available bytes at the moment this struct was filled; it goes
