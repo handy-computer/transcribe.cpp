@@ -980,8 +980,9 @@ static int biased_argmax(const float *                   token_logits,
                          int                             blank_id,
                          const transcribe::PhraseBoost * boost,
                          int                             boost_state,
+                         const std::vector<uint8_t> *    blocked_tokens,
                          std::vector<float> &            scratch) {
-    const int unbiased = argmax_range(token_logits, n_token_cls);
+    const int unbiased = argmax_range_masked(token_logits, n_token_cls, blocked_tokens);
     if (boost == nullptr || boost->empty() || unbiased == blank_id) {
         return unbiased;
     }
@@ -990,7 +991,7 @@ static int biased_argmax(const float *                   token_logits,
     if (blank_id >= 0 && blank_id < n_token_cls) {
         scratch[static_cast<size_t>(blank_id)] = -std::numeric_limits<float>::infinity();
     }
-    return argmax_range(scratch.data(), n_token_cls);
+    return argmax_range_masked(scratch.data(), n_token_cls, blocked_tokens);
 }
 
 // Entropy-based confidence over a token-logit slice. Mirrors the
@@ -1038,6 +1039,27 @@ float token_confidence(const float * token_logits, int n_token_classes, std::vec
 
 }  // namespace
 
+int argmax_range_masked(const float * data, int n, const std::vector<uint8_t> * blocked) {
+    if (blocked == nullptr || blocked->empty()) {
+        return argmax_range(data, n);
+    }
+    const int n_mask = static_cast<int>(blocked->size());
+    int       best_i = -1;
+    float     best_v = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        if (i < n_mask && (*blocked)[static_cast<size_t>(i)] != 0) {
+            continue;
+        }
+        if (best_i < 0 || data[i] > best_v) {
+            best_v = data[i];
+            best_i = i;
+        }
+    }
+    // Every id blocked cannot happen (blank is never blocked); keep the plain
+    // argmax as the defined answer rather than an out-of-range id.
+    return best_i < 0 ? argmax_range(data, n) : best_i;
+}
+
 // ---------------------------------------------------------------------------
 // Greedy decode driver
 // ---------------------------------------------------------------------------
@@ -1048,7 +1070,8 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     int                             d_enc,
                                     int                             n_threads,
                                     std::vector<TdtToken> &         out_tokens,
-                                    const transcribe::PhraseBoost * boost) {
+                                    const transcribe::PhraseBoost * boost,
+                                    const std::vector<uint8_t> *    blocked_tokens) {
     if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1163,9 +1186,10 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         const float * token_logits    = logits.data();
         const float * duration_logits = logits.data() + n_token_cls;
 
-        const int pred_token = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
-        const int decision   = argmax_range(duration_logits, n_dur);
-        const int duration   = w.tdt_durations[static_cast<size_t>(decision)];
+        const int pred_token =
+            biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, blocked_tokens, boosted);
+        const int decision = argmax_range(duration_logits, n_dur);
+        const int duration = w.tdt_durations[static_cast<size_t>(decision)];
 
         // Optional dump of the first decode step (start state, encoder
         // frame 0): embed input, per-layer LSTM h, joint logits. Mirrors
@@ -1290,7 +1314,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                                      int                             d_enc,
                                      int                             n_threads,
                                      std::vector<TdtToken> &         out_tokens,
-                                     const transcribe::PhraseBoost * boost) {
+                                     const transcribe::PhraseBoost * boost,
+                                     const std::vector<uint8_t> *    blocked_tokens) {
     if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1381,7 +1406,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
 
         // RNNT joint output is just `n_token_cls` floats (no duration extras).
         const float * token_logits = logits.data();
-        const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
+        const int     pred_token =
+            biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, blocked_tokens, boosted);
 
         if (iter == 1 && transcribe::debug::enabled()) {
             const long long s_h = H;
@@ -1453,15 +1479,16 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
 // LSTM state (state_io) and previous token (last_token_io). The
 // chunk's encoder frames are decoded in stream-wide coordinates
 // (step_at_emit = frame_offset + local_step). No timing log.
-transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
-                                               const float *              enc_out,
-                                               int                        T_enc_new,
-                                               int                        d_enc,
-                                               LstmState &                state_io,
-                                               int &                      last_token_io,
-                                               int                        frame_offset,
-                                               int                        n_threads,
-                                               std::vector<TdtToken> &    out_tokens) {
+transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights &   w,
+                                               const float *                enc_out,
+                                               int                          T_enc_new,
+                                               int                          d_enc,
+                                               LstmState &                  state_io,
+                                               int &                        last_token_io,
+                                               int                          frame_offset,
+                                               int                          n_threads,
+                                               std::vector<TdtToken> &      out_tokens,
+                                               const std::vector<uint8_t> * blocked_tokens) {
     if (enc_out == nullptr || T_enc_new <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1562,7 +1589,7 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
         }
 
         const float * token_logits = logits.data();
-        const int     pred_token   = argmax_range(token_logits, n_token_cls);
+        const int     pred_token   = argmax_range_masked(token_logits, n_token_cls, blocked_tokens);
 
         const bool is_blank = (pred_token == blank_id);
         if (is_blank) {
@@ -1606,12 +1633,13 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
 // Per-frame: logits[t] = W @ enc[t] + b -> log_softmax -> argmax.
 // Collapse: drop adjacent duplicates ("aaab" -> "ab"), then drop blanks
 // (standard CTC greedy, cf. NeMo GreedyCTCInfer).
-transcribe_status decode_ctc_greedy(const HostDecoderWeights & w,
-                                    const float *              enc_out,
-                                    int                        T_enc,
-                                    int                        d_enc,
-                                    int                        n_threads,
-                                    std::vector<TdtToken> &    out_tokens) {
+transcribe_status decode_ctc_greedy(const HostDecoderWeights &   w,
+                                    const float *                enc_out,
+                                    int                          T_enc,
+                                    int                          d_enc,
+                                    int                          n_threads,
+                                    std::vector<TdtToken> &      out_tokens,
+                                    const std::vector<uint8_t> * blocked_tokens) {
     if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1702,7 +1730,7 @@ transcribe_status decode_ctc_greedy(const HostDecoderWeights & w,
     int prev_label = -1;
     for (int t = 0; t < T_enc; ++t) {
         const float * row   = logits_all.data() + static_cast<size_t>(t) * static_cast<size_t>(n_classes);
-        const int     label = argmax_range(row, n_classes);
+        const int     label = argmax_range_masked(row, n_classes, blocked_tokens);
         if (label == prev_label) {
             continue;  // run-length collapse
         }

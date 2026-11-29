@@ -223,13 +223,18 @@ struct TdtToken {
 // `boost`, when non-null and non-empty, biases the token argmax toward the
 // caller's vocabulary terms (transcribe_run_params::vocabulary); see
 // transcribe-phrase-boost.h. Token confidences stay the model's own.
+// `blocked_tokens`, when non-null and non-empty, is indexed by token id: a
+// non-zero entry prevents that id from winning the argmax (used by the
+// language allowlist to mask disallowed locale tags and out-of-alphabet
+// pieces; trailing ids past blocked_tokens->size() are unblocked).
 transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     const float *                   enc_out,
                                     int                             T_enc,
                                     int                             d_enc,
                                     int                             n_threads,
                                     std::vector<TdtToken> &         out_tokens,
-                                    const transcribe::PhraseBoost * boost = nullptr);
+                                    const transcribe::PhraseBoost * boost          = nullptr,
+                                    const std::vector<uint8_t> *    blocked_tokens = nullptr);
 
 // Run RNNT greedy decode end-to-end. Same predictor + joint code as TDT,
 // but the joint emits `vocab+1` logits (no duration extras) and the step
@@ -242,7 +247,12 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                                      int                             d_enc,
                                      int                             n_threads,
                                      std::vector<TdtToken> &         out_tokens,
-                                     const transcribe::PhraseBoost * boost = nullptr);
+                                     const transcribe::PhraseBoost * boost          = nullptr,
+                                     const std::vector<uint8_t> *    blocked_tokens = nullptr);
+
+// Argmax over [0, n) skipping any index with (*blocked)[i] != 0. Falls back
+// to plain argmax when blocked is null/empty (exact byte-identical no-op).
+int argmax_range_masked(const float * data, int n, const std::vector<uint8_t> * blocked);
 
 // Streaming variant of RNN-T greedy decode. Consumes T_enc_new encoder
 // frames (the chunk just produced) and APPENDS emitted tokens to
@@ -251,26 +261,28 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
 // index of this chunk's first frame (so step_at_emit lands in
 // stream-wide coordinates). state_io must have been reset to a fresh
 // start-of-sequence state at stream_begin (last_token_io = -1).
-transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
-                                               const float *              enc_out,
-                                               int                        T_enc_new,
-                                               int                        d_enc,
-                                               LstmState &                state_io,
-                                               int &                      last_token_io,
-                                               int                        frame_offset,
-                                               int                        n_threads,
-                                               std::vector<TdtToken> &    out_tokens);
+transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights &   w,
+                                               const float *                enc_out,
+                                               int                          T_enc_new,
+                                               int                          d_enc,
+                                               LstmState &                  state_io,
+                                               int &                        last_token_io,
+                                               int                          frame_offset,
+                                               int                          n_threads,
+                                               std::vector<TdtToken> &      out_tokens,
+                                               const std::vector<uint8_t> * blocked_tokens = nullptr);
 
 // Run CTC greedy decode end-to-end. Per-frame: logits = W @ enc[t] + b,
 // argmax; collapse rule "drop adjacent duplicates, then drop blanks"
 // (standard CTC greedy, cf. NeMo GreedyCTCInfer). step_at_emit is the
 // post-collapse encoder-frame index; duration_frames = 1. Same TdtToken
 // result type as the transducer paths.
-transcribe_status decode_ctc_greedy(const HostDecoderWeights & w,
-                                    const float *              enc_out,
-                                    int                        T_enc,
-                                    int                        d_enc,
-                                    int                        n_threads,
-                                    std::vector<TdtToken> &    out_tokens);
+transcribe_status decode_ctc_greedy(const HostDecoderWeights &   w,
+                                    const float *                enc_out,
+                                    int                          T_enc,
+                                    int                          d_enc,
+                                    int                          n_threads,
+                                    std::vector<TdtToken> &      out_tokens,
+                                    const std::vector<uint8_t> * blocked_tokens = nullptr);
 
 }  // namespace transcribe::parakeet

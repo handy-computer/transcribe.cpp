@@ -31,6 +31,8 @@ void apply_family_invariants(transcribe_model & model) {
     // routes here. No PNC runtime toggle.
     transcribe::set_feature(&model, TRANSCRIBE_FEATURE_CANCELLATION, true);
     transcribe::set_feature(&model, TRANSCRIBE_FEATURE_ITN, true);
+    // Language allowlist: LID tag and alphabet mask on the CTC argmax.
+    transcribe::set_feature(&model, TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST, true);
 }
 
 }  // namespace transcribe::sensevoice

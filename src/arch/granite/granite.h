@@ -124,6 +124,11 @@ struct GraniteSession final : public transcribe_session {
     int                            kv_batch_cap   = 0;
     int                            kv_batch_n_ctx = 0;
 
+    // Language allowlist alphabet logit bias ([dec_vocab_size], 0 or -inf);
+    // empty = unrestricted. Cached on the session for lang_bias_key.
+    std::vector<float> lang_bias;
+    std::string        lang_bias_key;
+
     GraniteSession() = default;
     ~GraniteSession() override;
 };

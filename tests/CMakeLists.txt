@@ -280,6 +280,20 @@ transcribe_apply_warnings(transcribe_language_match_unit)
 add_test(NAME transcribe_language_match_unit
     COMMAND transcribe_language_match_unit)
 
+# Parakeet allowlist mask; links the decoder from libtranscribe.
+add_executable(transcribe_parakeet_language_mask_unit
+    parakeet_language_mask_unit.cpp)
+
+target_link_libraries(transcribe_parakeet_language_mask_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_parakeet_language_mask_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_parakeet_language_mask_unit)
+
+add_test(NAME transcribe_parakeet_language_mask_unit
+    COMMAND transcribe_parakeet_language_mask_unit)
+
 # -----------------------------------------------------------------------------
 # granite_nar BPE CTC pool: in-graph pooled head vs the frame-level reference
 # (pure host, no model)

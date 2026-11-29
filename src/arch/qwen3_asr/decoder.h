@@ -89,30 +89,33 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
 // ---------- Step graph (one token) ----------
 
 struct StepBuild {
-    ggml_tensor * input_id_in = nullptr;  // [1] i32
-    ggml_tensor * position_in = nullptr;  // [1] i32, value = n_past
-    ggml_tensor * kv_idx_in   = nullptr;  // [1] i64, KV write position
-    ggml_tensor * mask_in     = nullptr;  // [max_n_kv, 1] f16
-    ggml_tensor * out         = nullptr;  // [1] i32 — argmax token id
-    ggml_cgraph * graph       = nullptr;
+    ggml_tensor * input_id_in   = nullptr;  // [1] i32
+    ggml_tensor * position_in   = nullptr;  // [1] i32, value = n_past
+    ggml_tensor * kv_idx_in     = nullptr;  // [1] i64, KV write position
+    ggml_tensor * mask_in       = nullptr;  // [max_n_kv, 1] f16
+    ggml_tensor * logit_bias_in = nullptr;  // [vocab] f32 (optional allowlist bias)
+    ggml_tensor * out           = nullptr;  // [1] i32 — argmax token id
+    ggml_cgraph * graph         = nullptr;
 
     int max_n_kv = 0;  // static shape sized for whole run
 };
 
 // Build a static-shape single-token step graph reused across every step.
 // Topology depends only on max_n_kv (the max KV window), not n_past. Four
-// per-step input tensors:
-//   input_id_in [1]      — the token to embed
-//   position_in [1]      — RoPE position
-//   kv_idx_in   [1]      — where to write K/V (via ggml_set_rows)
-//   mask_in     [max_n_kv, 1] — attention mask; positions > n_past hold -inf
+// per-step input tensors (five when `with_logit_bias` is true):
+//   input_id_in   [1]         — the token to embed
+//   position_in   [1]         — RoPE position
+//   kv_idx_in     [1]         — where to write K/V (via ggml_set_rows)
+//   mask_in       [max_n_kv, 1] — attention mask; positions > n_past hold -inf
+//   logit_bias_in [vocab]     — optional additive logit bias (allowlist)
 // Reuse avoids per-step rebuild + sched_alloc overhead (~0.4 ms/step).
 StepBuild build_step_graph(ggml_context *                   ctx,
                            const QwenAsrWeights &           weights,
                            const QwenAsrHParams &           hp,
                            transcribe::causal_lm::KvCache & kv_cache,
                            int                              max_n_kv,
-                           bool                             use_flash);
+                           bool                             use_flash,
+                           bool                             with_logit_bias = false);
 
 // ---------- Batched prefill graph (B utterances, T tokens each) ----------
 

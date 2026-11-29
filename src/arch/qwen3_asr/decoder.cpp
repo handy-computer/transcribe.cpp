@@ -247,7 +247,8 @@ StepBuild build_step_graph(ggml_context *                   ctx,
                            const QwenAsrHParams &           hp,
                            transcribe::causal_lm::KvCache & kv_cache,
                            int                              max_n_kv,
-                           bool                             use_flash) {
+                           bool                             use_flash,
+                           bool                             with_logit_bias) {
     StepBuild sb{};
     sb.max_n_kv = max_n_kv;
 
@@ -313,6 +314,12 @@ StepBuild build_step_graph(ggml_context *                   ctx,
     ggml_tensor * logits = ggml_mul_mat(ctx, weights.dec_embed.token_w, x);
     logits               = ggml_reshape_1d(ctx, logits, vocab);
     ggml_set_name(logits, "step.logits");
+    if (with_logit_bias) {
+        sb.logit_bias_in = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, vocab);
+        ggml_set_name(sb.logit_bias_in, "step.logit_bias");
+        ggml_set_input(sb.logit_bias_in);
+        logits = ggml_add(ctx, logits, sb.logit_bias_in);
+    }
 
     // argmax on-device → 4-byte readback instead of vocab-sized vector.
     // Monotone-invariant: no softmax/log needed.
