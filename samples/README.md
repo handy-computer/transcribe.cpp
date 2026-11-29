@@ -30,6 +30,7 @@ and is recorded here so each clip can be traced back.
 | `ko-long.wav` | 25.80 s | `ko_kr` | 15152963524414515048 |
 | `ru-short.wav` | 10.98 s | `ru_ru` | 2668014690611039917 |
 | `ru-long.wav` | 33.84 s | `ru_ru` | 10388523902227354213 |
+| `ru-long-padded.wav` | 33.91 s | `ru_ru` | derived from `ru-long.wav` (10388523902227354213) + 1120 silent samples |
 | `uk-short.wav` | 10.98 s | `uk_ua` | 7177130321767122387 |
 | `uk-long.wav` | 28.92 s | `uk_ua` | 12340201221281017924 |
 | `vi-short.wav` | 10.98 s | `vi_vn` | 9897090359729012443 |

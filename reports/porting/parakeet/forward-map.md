@@ -145,3 +145,16 @@ Subsampler pointwise bias is masked on padded frames via
 Global TDT budget uses the existing implementation. Gate tensors cover mel,
 subsampler, positional encoding, blocks 0/12/23, block-0 residual stages,
 encoder final, blank embedding, LSTM states and first joint logits.
+
+- **`nemotron-labs-unified-asr-0.6b`**: 24 layers, d_model=1024, n_mels=128, `use_bias=true`, plain
+  RNN-T head (no TDT duration head), vocab 4095, `prompt_kernel` with 128
+  slots (118 dictionary entries; auto=127). It reuses the prompt-conditioned
+  RNN-T path first exercised by `nemotron-3.5-asr-streaming-0.6b`. This port
+  is offline-only: the converter profile forces `att_context_style=regular`,
+  so the oracle uses `--offline-only --att-context 256,256` and C++ applies
+  its standard `[256, 256]` long-form window. Long-form numerical coverage
+  comes from `samples/ru-long-padded.wav`, whose mel frame count is divisible
+  by 8 so both sides emit 424 frames. CPU `run_batch` parity passes at 2/4/8.
+  On CUDA, batch requests for this variant execute through the serial
+  fallback after a `strcmp` fix in `transcribe_run_batch`; the parallel CUDA
+  graph is not claimed as supported.

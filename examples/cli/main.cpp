@@ -190,7 +190,9 @@ bool parse_args(int argc, char ** argv, cli_args & out) {
             if (!v) {
                 return false;
             }
-            out.language = v;
+            // "auto" is the prompt-aware model's language-agnostic mode,
+            // expressed through the public API as a null language hint.
+            out.language = (std::strcmp(v, "auto") == 0) ? "" : v;
         } else if (a == "--target-language") {
             const char * v = take_value(a.c_str());
             if (!v) {

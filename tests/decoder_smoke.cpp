@@ -159,7 +159,7 @@ int main() {
         if (variant == "tdt-0.6b-phonon-2") {
             reference_text    = k_phonon_jfk_reference_text;
             max_edit_distance = 0;
-        } else if (variant != "tdt-0.6b-v2") {
+        } else if (variant != "tdt-0.6b-v2" && variant != "nemotron-labs-unified-asr-0.6b") {
             std::fprintf(stderr,
                          "decoder_smoke: no transcript golden for variant "
                          "\"%s\"\n",

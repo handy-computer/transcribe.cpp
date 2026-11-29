@@ -248,12 +248,18 @@ def load_model(args: argparse.Namespace):
     att_context = getattr(args, "att_context", None)
     if att_context:
         left, right = (int(x) for x in att_context.split(","))
-        style = str(getattr(model.cfg.encoder, "att_context_style", "regular"))
+        style = att_context_style(model)
         if style != "regular":
             raise SystemExit(f"--att-context applies to regular-style encoders; this one is {style!r}")
         print(switch_attention(model, left, right))
     return model
 
+
+
+def att_context_style(model) -> str:
+    """Effective style after the offline patch, not the stale checkpoint cfg."""
+    return str(getattr(model.encoder, "att_context_style",
+                       getattr(model.cfg.encoder, "att_context_style", "regular")))
 
 
 def switch_attention(model, left: int, right: int) -> str:

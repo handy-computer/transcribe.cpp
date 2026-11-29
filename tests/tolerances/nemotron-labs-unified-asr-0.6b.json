@@ -1,0 +1,80 @@
+{
+  "_comment": [
+    "Finalized for nemotron-labs-unified-asr-0.6b against the NeMo 2.8.0rc0 oracle at git pin 6967f48fda2a, F32 CPU, four cases.",
+    "Checkpoint producer is NeMo 3.1.0+7be3e2bf6; the in-tree pinned reference runtime is 2.8.0rc0.",
+    "Oracle uses --offline-only --att-context 256,256 to match the C++ regular-attention long-form window.",
+    "The long case uses samples/ru-long-padded.wav (3392 mel frames) so both sides produce 424 encoder frames and every long-form activation is value-compared.",
+    "Conv-heavy FastConformer intermediates carry larger CPU drift (pre_encode, block 0/12); output-adjacent tensors stay tight.",
+    "Positional table: C++ dumps 2T-1 rows on the short clips, NeMo dumps 513; both dump 513 on the padded long clip. shape_optional skips value comparison only when the shapes differ; overlapping rows agree.",
+    "AArch64 (GB10) CPU drift on the French case reaches 1.004e-3 in prompted encoder output; budget widened to 2e-3 with mean held at 4e-5."
+  ],
+  "enc.mel.in": {
+    "max_abs": 0.001,
+    "mean_abs": 1e-05
+  },
+  "enc.pos_emb": {
+    "shape_optional": true,
+    "max_abs": 0.0005,
+    "mean_abs": 1e-05,
+    "_comment": [
+      "C++ dumps 2T-1 rows on short clips; NeMo dumps 513 under the [256,256] override.",
+      "Both dump 513 on the padded long clip. Values are compared whenever shapes agree."
+    ]
+  },
+  "enc.pre_encode.out": {
+    "max_abs": 0.2,
+    "mean_abs": 0.01
+  },
+  "enc.block.0.out": {
+    "max_abs": 0.05,
+    "mean_abs": 0.003
+  },
+  "enc.block.12.out": {
+    "max_abs": 1.0,
+    "mean_abs": 0.006
+  },
+  "enc.block.23.out": {
+    "max_abs": 0.0003,
+    "mean_abs": 6e-06
+  },
+  "enc.final": {
+    "max_abs": 0.0003,
+    "mean_abs": 6e-06
+  },
+  "enc.prompted": {
+    "max_abs": 0.002,
+    "mean_abs": 4e-05
+  },
+  "dec.enc_out": {
+    "max_abs": 0.0003,
+    "mean_abs": 6e-06
+  },
+  "dec.enc_out_prompted": {
+    "max_abs": 0.002,
+    "mean_abs": 4e-05
+  },
+  "dec.embed.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-06
+  },
+  "dec.lstm.0.h.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.lstm.0.c.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.lstm.1.h.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.lstm.1.c.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.joint.0": {
+    "max_abs": 0.001,
+    "mean_abs": 0.0005
+  }
+}

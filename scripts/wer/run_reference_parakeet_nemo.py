@@ -136,6 +136,7 @@ def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from dump_reference_parakeet_nemo import (
         _patch_conformer_for_offline,
+        att_context_style,
         apply_att_context_right_override,
         is_prompt_aware,
         resolve_prompt_id,
@@ -191,7 +192,7 @@ def main() -> int:
     model.eval()
     apply_att_context_right_override(model, args.att_context_right)
     if att_context is not None:
-        style = str(getattr(model.cfg.encoder, "att_context_style", "regular"))
+        style = att_context_style(model)
         if style != "regular":
             print(f"error: --att-context applies to regular-style encoders; "
                   f"this checkpoint is {style!r}", file=sys.stderr)
