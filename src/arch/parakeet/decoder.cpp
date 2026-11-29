@@ -16,6 +16,7 @@
 #include "parakeet.h"
 #include "transcribe-batch-util.h"
 #include "transcribe-debug.h"
+#include "transcribe-env.h"
 #include "transcribe-log.h"
 #include "weights.h"
 
@@ -388,6 +389,135 @@ bool build_joint_graph(JointGraph & g, const HostJoint & j, ggml_backend_t backe
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Batched joint graph (frame-windowed greedy decode)
+// ---------------------------------------------------------------------------
+//
+// The greedy loops evaluate joint(enc_proj[frame], pred_state) once per
+// frame, and the predictor state only changes when a non-blank token is
+// emitted. Between emissions the pred side is a constant, so the joint for a
+// window of W consecutive frames collapses into ONE graph dispatch:
+//
+//   pred_proj = pred_w @ pred_in + pred_b            [joint_h]      (once)
+//   summed    = enc_in + pred_proj                   [joint_h, W]   (broadcast)
+//   act       = relu/sigmoid/tanh(summed)
+//   logits    = out_w @ act + out_b                  [joint_n, W]
+//
+// vs W separate dispatches of the same math. This amortizes the per-call
+// graph dispatch + threadpool wake + readback overhead (~0.5 ms per frame
+// measured on an i9-13900H, x425 frames = the bulk of nemotron-3.5's
+// 200-290 ms joint time; W=16 lands at 60-90 ms). Columns after the first
+// non-blank are discarded and recomputed with the new state, which
+// reproduces the serial decode DECISIONS exactly. Numerics: the W-column
+// mul_mat may take a different kernel than the n=1 GEMV (GGML_LLAMAFILE
+// tinyBLAS), shifting logits by accumulation order — observed <= 1.5e-5 on
+// nemotron (argmax stable; well under the family's ~1e-4 accuracy envelope
+// vs the NeMo reference, see the file header) and bit-identical on
+// parakeet-v3's joint shape. TRANSCRIBE_RNNT_BATCH_CHECK=1 re-runs the
+// serial joint per consumed column and compares the two (see
+// joint_batch_check: an argmax flip is an error, drift alone is DEBUG).
+// Enabled by default only for the RNN-T loop; the TDT loop defaults to
+// serial (its duration head skips frames, so windows are mostly wasted —
+// measured slower). TRANSCRIBE_RNNT_BATCH_W overrides.
+struct JointGraphBatch {
+    ggml_context *        ctx     = nullptr;
+    ggml_backend_t        backend = nullptr;  // BORROWED (PredGraph's); NOT freed here
+    ggml_backend_buffer_t buf     = nullptr;
+    ggml_cgraph *         graph   = nullptr;
+    ggml_tensor *         pred_in = nullptr;  // [pred_hidden] fp32 input (decoder out)
+    ggml_tensor *         enc_in  = nullptr;  // [joint_h, W] fp32 input (enc_proj window)
+    ggml_tensor *         logits  = nullptr;  // [joint_n, W] fp32 output
+    int                   W       = 0;
+    bool                  ready   = false;
+
+    JointGraphBatch() = default;
+
+    ~JointGraphBatch() {
+        if (buf != nullptr) {
+            safe_buffer_free(buf);
+        }
+        if (ctx != nullptr) {
+            ggml_free(ctx);
+        }
+        // backend is borrowed from PredGraph — do NOT free here.
+    }
+
+    JointGraphBatch(const JointGraphBatch &)             = delete;
+    JointGraphBatch & operator=(const JointGraphBatch &) = delete;
+};
+
+// Build the W-frame joint window graph on the shared `backend`. Mirrors
+// build_joint_graph exactly except for the window axis.
+bool build_joint_graph_batch(JointGraphBatch & g, const HostJoint & j, ggml_backend_t backend, int W) {
+    if (backend == nullptr || W < 2) {
+        return false;
+    }
+    if (!j.w_ready || j.gw_w == nullptr || j.gw_b == nullptr || j.g_pred_w == nullptr || j.g_pred_b == nullptr) {
+        return false;
+    }
+
+    g.backend = backend;  // borrowed
+    g.W       = W;
+
+    auto fail = [&]() -> bool {
+        if (g.buf != nullptr) {
+            safe_buffer_free(g.buf);
+            g.buf = nullptr;
+        }
+        if (g.ctx != nullptr) {
+            ggml_free(g.ctx);
+            g.ctx = nullptr;
+        }
+        g.pred_in = nullptr;
+        g.enc_in  = nullptr;
+        g.logits  = nullptr;
+        g.graph   = nullptr;
+        g.ready   = false;
+        return false;
+    };
+
+    ggml_init_params ip{};
+    ip.mem_size   = ggml_tensor_overhead() * 16 + ggml_graph_overhead();
+    ip.mem_buffer = nullptr;
+    ip.no_alloc   = true;
+    g.ctx         = ggml_init(ip);
+    if (g.ctx == nullptr) {
+        return fail();
+    }
+
+    g.pred_in = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, j.pred_hidden);
+    ggml_set_input(g.pred_in);
+    g.enc_in = ggml_new_tensor_2d(g.ctx, GGML_TYPE_F32, j.joint_h, W);
+    ggml_set_input(g.enc_in);
+
+    // pred_proj = pred_w @ pred_in + pred_b   [joint_h]   (once per window)
+    ggml_tensor * pred_proj = ggml_add(g.ctx, ggml_mul_mat(g.ctx, j.g_pred_w, g.pred_in), j.g_pred_b);
+    // summed = enc window + pred_proj broadcast across columns  [joint_h, W]
+    ggml_tensor * summed    = ggml_add(g.ctx, g.enc_in, pred_proj);
+    ggml_tensor * activated;
+    if (j.activation == "relu") {
+        activated = ggml_relu(g.ctx, summed);
+    } else if (j.activation == "sigmoid") {
+        activated = ggml_sigmoid(g.ctx, summed);
+    } else {  // "tanh"
+        activated = ggml_tanh(g.ctx, summed);
+    }
+    // logits = out_w @ activated + out_b      [joint_n, W]
+    ggml_tensor * mm = ggml_mul_mat(g.ctx, j.gw_w, activated);
+    g.logits         = ggml_add(g.ctx, mm, j.gw_b);
+    ggml_set_output(g.logits);
+
+    g.buf = ggml_backend_alloc_ctx_tensors(g.ctx, g.backend);
+    if (g.buf == nullptr) {
+        return fail();
+    }
+
+    g.graph = ggml_new_graph(g.ctx);
+    ggml_build_forward_expand(g.graph, g.logits);
+    g.ready = true;
+    return true;
+}
+
 // CPU-backend threadpool entry points, reached through the registry so
 // the library stays DL-safe (under GGML_BACKEND_DL these symbols are not
 // directly linkable). Resolved via ggml_backend_reg_get_proc_address.
@@ -607,6 +737,30 @@ HostPredictor::~HostPredictor() {
     if (lstm_w_backend != nullptr) {
         safe_backend_free(lstm_w_backend);
     }
+}
+
+// Joint-window width for the frame-batched greedy decode. `default_w` is the
+// per-head default: 16 for the RNN-T loop (one joint eval per frame; window
+// amortizes ~3x — see JointGraphBatch), 1 (serial) for the TDT loop, whose
+// duration head already skips frames so a window mostly computes columns an
+// emission then invalidates (measured 3-4x SLOWER at W=32 than serial).
+// TRANSCRIBE_RNNT_BATCH_W overrides both loops (<= 1 forces the serial
+// one-frame-per-dispatch path — the kill switch; clamped to 256). Debug
+// tensor dumping forces serial so the dec.joint.0 dump and its log_softmax
+// normalization stay byte-stable.
+static int resolve_joint_batch_w(int default_w) {
+    int w = default_w;
+    if (const char * v = transcribe::env::str("TRANSCRIBE_RNNT_BATCH_W")) {
+        w = std::atoi(v);
+    }
+    if (transcribe::debug::enabled()) {
+        w = 1;
+    }
+    return std::min(std::max(w, 1), 256);
+}
+
+static bool joint_batch_check_enabled() {
+    return transcribe::env::flag("TRANSCRIBE_RNNT_BATCH_CHECK");
 }
 
 // Resolve a decode thread count: n_threads <= 0 means "auto" →
@@ -968,6 +1122,50 @@ int argmax_range(const float * data, int n) {
     return best_i;
 }
 
+// Batched-vs-serial joint verification (TRANSCRIBE_RNNT_BATCH_CHECK=1).
+//
+// The W-column mul_mat can dispatch a different kernel than the n=1 GEMV
+// (GGML_LLAMAFILE tinyBLAS), so last-bit drift between the two is EXPECTED —
+// ~1e-5 on nemotron's joint shape, roughly an order of magnitude under the
+// family's ~1e-4 accuracy envelope vs the NeMo reference (see the file
+// header) — and it shows up on nearly every column. Only a differing ARGMAX
+// changes a decode decision, so that alone is an error; the drift itself is
+// a DEBUG-level observation. Reporting drift as an error would bury the one
+// signal worth grepping for under hundreds of expected-noise lines.
+//
+// `n_dur > 0` additionally checks the TDT duration head, whose argmax is the
+// loop's second decision.
+static void joint_batch_check(const char *  tag,
+                              const float * serial,
+                              const float * batch,
+                              int           n_logits,
+                              int           n_token_cls,
+                              int           n_dur,
+                              int           step,
+                              int           iter) {
+    if (std::memcmp(serial, batch, static_cast<size_t>(n_logits) * sizeof(float)) == 0) {
+        return;
+    }
+    float max_d  = 0.0f;
+    int   n_diff = 0;
+    for (int i = 0; i < n_logits; ++i) {
+        const float d = std::fabs(serial[i] - batch[i]);
+        if (d > 0.0f) {
+            ++n_diff;
+        }
+        max_d = std::max(max_d, d);
+    }
+    const int  tok_s   = argmax_range(serial, n_token_cls);
+    const int  tok_b   = argmax_range(batch, n_token_cls);
+    const int  dur_s   = n_dur > 0 ? argmax_range(serial + n_token_cls, n_dur) : 0;
+    const int  dur_b   = n_dur > 0 ? argmax_range(batch + n_token_cls, n_dur) : 0;
+    const bool flipped = (tok_s != tok_b) || (dur_s != dur_b);
+    log_msg(flipped ? TRANSCRIBE_LOG_LEVEL_ERROR : TRANSCRIBE_LOG_LEVEL_DEBUG,
+            "%s: batched joint %s at step=%d iter=%d n_diff=%d max=%g token=%d/%d dur=%d/%d", tag,
+            flipped ? "ARGMAX FLIP (decode diverges)" : "drift (argmax stable)", step, iter, n_diff, max_d, tok_s,
+            tok_b, dur_s, dur_b);
+}
+
 // Token argmax, biased toward the vocabulary when there is one.
 //
 // The model alone decides between blank and a token: only when its own
@@ -1082,6 +1280,15 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: ggml decode graph build failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    // Frame-batched joint window (see JointGraphBatch). A batch-graph build
+    // failure silently falls back to the serial path — never a decode error.
+    const int       batch_W = resolve_joint_batch_w(/*default_w=*/1);
+    JointGraphBatch jgb;
+    if (batch_W > 1) {
+        build_joint_graph_batch(jgb, w.joint, pg.backend, batch_W);
+    }
+    const bool use_batch   = jgb.ready;
+    const bool batch_check = use_batch && joint_batch_check_enabled();
 
     // Two LSTM states, both pre-sized: `state` is the committed
     // state we read from each iteration; `next_state` is where the
@@ -1102,12 +1309,27 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: enc_proj graph failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    if (use_batch) {
+        // Zero-pad W-1 trailing frames so a window based near the last frame
+        // stays in bounds; the padded columns are never consumed.
+        enc_proj_all.resize(static_cast<size_t>(T_enc + batch_W - 1) * static_cast<size_t>(joint_h), 0.0f);
+    }
     const int64_t t_enc_proj_us = ggml_time_us() - t_enc_proj_start;
 
     // Per-call scratch reused across every decode step.
     std::vector<float> scratch_x;
     std::vector<float> scratch_probs;
     std::vector<float> logits;
+
+    // Batched-window state: logits_w holds the current window's [joint_n, W]
+    // readback; win_base is its first frame; win_valid drops on every state
+    // change (non-blank emission) so stale columns are never consumed.
+    std::vector<float> logits_w;
+    if (use_batch) {
+        logits_w.resize(static_cast<size_t>(w.joint.joint_n) * static_cast<size_t>(batch_W));
+    }
+    int  win_base  = 0;
+    bool win_valid = false;
 
     int last_token  = -1;  // sentinel: no previous token (start state)
     int step        = 0;
@@ -1151,17 +1373,45 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         const int64_t t1 = ggml_time_us();
 
         // ----- Joint (using precomputed encoder projection) -----
-        const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
-        if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
-            return TRANSCRIBE_ERR_BACKEND;
+        const float * frame_logits;
+        if (use_batch) {
+            if (!win_valid || step < win_base || step >= win_base + batch_W) {
+                ggml_backend_tensor_set(jgb.pred_in, decoder_out, 0,
+                                        static_cast<size_t>(w.joint.pred_hidden) * sizeof(float));
+                ggml_backend_tensor_set(jgb.enc_in,
+                                        enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h),
+                                        0, static_cast<size_t>(joint_h) * static_cast<size_t>(batch_W) * sizeof(float));
+                if (ggml_backend_graph_compute(jgb.backend, jgb.graph) != GGML_STATUS_SUCCESS) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                ggml_backend_tensor_get(jgb.logits, logits_w.data(), 0, logits_w.size() * sizeof(float));
+                win_base  = step;
+                win_valid = true;
+            }
+            frame_logits =
+                logits_w.data() + static_cast<size_t>(step - win_base) * static_cast<size_t>(w.joint.joint_n);
+            if (batch_check) {
+                const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+                if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                joint_batch_check("parakeet decoder (tdt)", logits.data(), frame_logits, w.joint.joint_n, n_token_cls,
+                                  n_dur, step, iter);
+            }
+        } else {
+            const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+            if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            frame_logits = logits.data();
         }
         const int64_t t2 = ggml_time_us();
         t_pred_us += t1 - t0;
         t_joint_us += t2 - t1;
 
         // ----- Argmax (token + duration) -----
-        const float * token_logits    = logits.data();
-        const float * duration_logits = logits.data() + n_token_cls;
+        const float * token_logits    = frame_logits;
+        const float * duration_logits = frame_logits + n_token_cls;
 
         const int pred_token = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
         const int decision   = argmax_range(duration_logits, n_dur);
@@ -1185,7 +1435,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
             }
 
             const long long s_n = w.joint.joint_n;
-            transcribe::debug::dump_host_f32("dec.joint.0", logits.data(), s_n, &s_n, 1, "decoder.joint");
+            transcribe::debug::dump_host_f32("dec.joint.0", frame_logits, s_n, &s_n, 1, "decoder.joint");
         }
 
         // ----- TDT emit + state advance -----
@@ -1204,6 +1454,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
             last_token = pred_token;
             std::swap(state, next_state);  // commit
             predictor_dirty = true;
+            win_valid       = false;       // pred side changed; window logits are stale
             if (boost != nullptr) {
                 boost_state = boost->next(boost_state, pred_token);
             }
@@ -1319,6 +1570,15 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: ggml decode graph build failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    // Frame-batched joint window (see JointGraphBatch); build failure falls
+    // back to serial.
+    const int       batch_W = resolve_joint_batch_w(/*default_w=*/16);
+    JointGraphBatch jgb;
+    if (batch_W > 1) {
+        build_joint_graph_batch(jgb, w.joint, pg.backend, batch_W);
+    }
+    const bool use_batch   = jgb.ready;
+    const bool batch_check = use_batch && joint_batch_check_enabled();
 
     LstmState state;
     LstmState next_state;
@@ -1333,11 +1593,21 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: enc_proj graph failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    if (use_batch) {
+        enc_proj_all.resize(static_cast<size_t>(T_enc + batch_W - 1) * static_cast<size_t>(joint_h), 0.0f);
+    }
     const int64_t t_enc_proj_us = ggml_time_us() - t_enc_proj_start;
 
     std::vector<float> scratch_x;
     std::vector<float> scratch_probs;
     std::vector<float> logits;
+
+    std::vector<float> logits_w;
+    if (use_batch) {
+        logits_w.resize(static_cast<size_t>(w.joint.joint_n) * static_cast<size_t>(batch_W));
+    }
+    int  win_base  = 0;
+    bool win_valid = false;
 
     int last_token  = -1;
     int step        = 0;
@@ -1371,16 +1641,45 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         }
         const int64_t t1 = ggml_time_us();
 
-        const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
-        if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
-            return TRANSCRIBE_ERR_BACKEND;
+        const float * frame_logits;
+        if (use_batch) {
+            if (!win_valid || step < win_base || step >= win_base + batch_W) {
+                ggml_backend_tensor_set(jgb.pred_in, decoder_out, 0,
+                                        static_cast<size_t>(w.joint.pred_hidden) * sizeof(float));
+                ggml_backend_tensor_set(jgb.enc_in,
+                                        enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h),
+                                        0, static_cast<size_t>(joint_h) * static_cast<size_t>(batch_W) * sizeof(float));
+                if (ggml_backend_graph_compute(jgb.backend, jgb.graph) != GGML_STATUS_SUCCESS) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                ggml_backend_tensor_get(jgb.logits, logits_w.data(), 0, logits_w.size() * sizeof(float));
+                win_base  = step;
+                win_valid = true;
+            }
+            frame_logits =
+                logits_w.data() + static_cast<size_t>(step - win_base) * static_cast<size_t>(w.joint.joint_n);
+            if (batch_check) {
+                const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+                if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                joint_batch_check("parakeet decoder (rnnt)", logits.data(), frame_logits, w.joint.joint_n, n_token_cls,
+                                  /*n_dur=*/0, step, iter);
+            }
+        } else {
+            const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+            if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            frame_logits = logits.data();
         }
         const int64_t t2 = ggml_time_us();
         t_pred_us += t1 - t0;
         t_joint_us += t2 - t1;
 
         // RNNT joint output is just `n_token_cls` floats (no duration extras).
-        const float * token_logits = logits.data();
+        // The same line serves the serial joint and the frame-batched window.
+        const float * token_logits = frame_logits;
         const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
 
         if (iter == 1 && transcribe::debug::enabled()) {
@@ -1395,7 +1694,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                 transcribe::debug::dump_host_f32(name_c, next_state.c[layer].data(), s_h, &s_h, 1, "decoder.lstm");
             }
             const long long s_n = w.joint.joint_n;
-            transcribe::debug::dump_host_f32("dec.joint.0", logits.data(), s_n, &s_n, 1, "decoder.joint");
+            transcribe::debug::dump_host_f32("dec.joint.0", frame_logits, s_n, &s_n, 1, "decoder.joint");
         }
 
         const bool is_blank = (pred_token == blank_id);
@@ -1416,6 +1715,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
             last_token = pred_token;
             std::swap(state, next_state);
             predictor_dirty = true;
+            win_valid       = false;  // pred side changed; window logits are stale
             if (boost != nullptr) {
                 boost_state = boost->next(boost_state, pred_token);
             }
