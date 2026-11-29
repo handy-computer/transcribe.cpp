@@ -95,6 +95,7 @@ ParakeetSession::~ParakeetSession() {
 void ParakeetSession::on_scratch_released() noexcept {
     encoder_out = nullptr;
     stream_graph.reset();
+    parakeet_device_decoder_trim(device_decoder.get());
 }
 
 ParakeetModel::~ParakeetModel() {
@@ -388,7 +389,10 @@ void reset_streaming_decoder_state(ParakeetSession * pc, const ParakeetModel * p
     pc->stream_dec_state.lstm_state.reset(n_layers, pred_hidden);
     pc->stream_dec_state.prev_token_id = -1;
     pc->stream_dec_state.frame_offset  = 0;
-    pc->stream_dec_state.initialized   = true;
+    if (!pc->stream_dec_state.dec_graph) {
+        pc->stream_dec_state.dec_graph.reset(parakeet_streaming_decoder_graph_new());
+    }
+    pc->stream_dec_state.initialized = true;
 }
 
 namespace {
@@ -870,6 +874,44 @@ static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *       
     return pc->boost.empty() ? nullptr : &pc->boost;
 }
 
+// The session's GPU transducer decoder (decoder.h), created on first use when
+// the model's primary backend is a discrete CUDA, ROCm or Vulkan device —
+// where the CPU decoder was most of a run — and the head has a predictor
+// (TDT / RNN-T). An integrated GPU (ggml reports GGML_BACKEND_DEVICE_TYPE_IGPU)
+// keeps the CPU decoder: its small per-step launches lose to the host loop.
+// TRANSCRIBE_PARAKEET_DEVICE_DECODER=0 keeps every decode on the CPU; =1 also
+// allows integrated GPUs and the other GPU backends (Metal, SYCL, ...).
+// Null = the CPU decoder.
+static ParakeetDeviceDecoder * session_device_decoder(ParakeetSession * pc, const ParakeetModel * pm) {
+    if (pc->device_decoder != nullptr || pc->device_decoder_tried) {
+        return pc->device_decoder.get();
+    }
+    pc->device_decoder_tried = true;
+    if (pm->plan.primary == nullptr || pm->host_decoder.head_kind == HostHeadKind::CTC) {
+        return nullptr;
+    }
+    const char *       env        = transcribe::env::str("TRANSCRIBE_PARAKEET_DEVICE_DECODER");
+    const bool         forced_off = env != nullptr && env[0] == '0';
+    const bool         forced_on  = env != nullptr && env[0] == '1';
+    ggml_backend_dev_t dev        = ggml_backend_get_device(pm->plan.primary);
+    const bool         integrated = dev != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+    const auto         kind       = pm->plan.primary_kind;
+    const bool         default_gpu =
+        !integrated && (kind == transcribe::BackendKind::Cuda || kind == transcribe::BackendKind::Rocm ||
+                        kind == transcribe::BackendKind::Vulkan);
+    const bool other_gpu = integrated || kind == transcribe::BackendKind::Metal ||
+                           kind == transcribe::BackendKind::Sycl || kind == transcribe::BackendKind::OtherGpu;
+    if (forced_off || !(default_gpu || (forced_on && other_gpu))) {
+        if (integrated && !forced_off) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG,
+                    "parakeet: integrated GPU, CPU decoder (TRANSCRIBE_PARAKEET_DEVICE_DECODER=1 moves it to the GPU)");
+        }
+        return nullptr;
+    }
+    pc->device_decoder.reset(parakeet_device_decoder_new(pm->host_decoder, dev, &pm->weights));
+    return pc->device_decoder.get();
+}
+
 // Host-side TDT/RNNT/CTC decode + public result-hierarchy build for one
 // utterance's encoder output. `enc` is the row-major [T_enc, d_enc]
 // activation for ONE utterance; utt_index >= 0 tags the per-utterance
@@ -909,11 +951,11 @@ static transcribe_status decode_and_populate(ParakeetSession *             pc,
         switch (pm->host_decoder.head_kind) {
             case HostHeadKind::TDT:
                 st = decode_tdt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
-                                       vocabulary_boost(pc, pm, params));
+                                       vocabulary_boost(pc, pm, params), session_device_decoder(pc, pm));
                 break;
             case HostHeadKind::RNNT:
                 st = decode_rnnt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
-                                        vocabulary_boost(pc, pm, params));
+                                        vocabulary_boost(pc, pm, params), session_device_decoder(pc, pm));
                 break;
             case HostHeadKind::CTC:
                 st = decode_ctc_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens);
@@ -2817,7 +2859,15 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
     // last_k/last_v (channel_out is null); the recompute path rotates
     // last_channel. The time (conv) cache rotates in both. An unallocated
     // cache_out here is a builder bug.
-    const bool kv_mode = !cache_io.k_out.empty();
+    const bool           kv_mode = !cache_io.k_out.empty();
+    // Queued on the primary backend's stream, in order after the graph that
+    // wrote them, with one synchronize at the end: ggml_backend_tensor_copy
+    // synchronizes after every copy on CUDA, and this loop makes 2-3 per layer
+    // (72 for a 24-layer Nemotron) at every encoder step.
+    const ggml_backend_t rot_be  = pm->plan.primary;
+    auto                 rotate  = [rot_be](ggml_tensor * src, ggml_tensor * dst) {
+        ggml_backend_tensor_copy_async(rot_be, rot_be, src, dst);
+    };
     for (int i = 0; i < n_layers; ++i) {
         ggml_tensor * ch      = cache_io.channel_out[i];
         ggml_tensor * tm      = cache_io.time_out[i];
@@ -2834,13 +2884,14 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
             return TRANSCRIBE_ERR_BACKEND;
         }
         if (kv_mode) {
-            ggml_backend_tensor_copy(ko, pc->stream_caches.last_k[i]);
-            ggml_backend_tensor_copy(vo, pc->stream_caches.last_v[i]);
+            rotate(ko, pc->stream_caches.last_k[i]);
+            rotate(vo, pc->stream_caches.last_v[i]);
         } else {
-            ggml_backend_tensor_copy(ch, pc->stream_caches.last_channel[i]);
+            rotate(ch, pc->stream_caches.last_channel[i]);
         }
-        ggml_backend_tensor_copy(tm, pc->stream_caches.last_time[i]);
+        rotate(tm, pc->stream_caches.last_time[i]);
     }
+    ggml_backend_synchronize(rot_be);
     pc->stream_caches.channel_len = std::min(T_cache, pc->stream_caches.channel_len + T_q_new);
 
     // Refill the rel-pos projection memo on geometry change. Must come
@@ -2872,7 +2923,7 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
     if (const transcribe_status st = decode_rnnt_greedy_streaming(
             pm->host_decoder, pc->enc_host.data(), T_q_new, d_enc, pc->stream_dec_state.lstm_state,
             pc->stream_dec_state.prev_token_id, static_cast<int>(pc->stream_dec_state.frame_offset), pc->n_threads,
-            pc->raw_tokens);
+            pc->raw_tokens, pc->stream_dec_state.dec_graph.get(), session_device_decoder(pc, pm));
         st != TRANSCRIBE_OK) {
         return st;
     }
@@ -3266,7 +3317,7 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
     if (const transcribe_status st = decode_rnnt_greedy_streaming(
             pm->host_decoder, enc_chunk, T_to_decode, d_enc, pc->stream_dec_state.lstm_state,
             pc->stream_dec_state.prev_token_id, static_cast<int>(pc->stream_dec_state.frame_offset), pc->n_threads,
-            pc->raw_tokens);
+            pc->raw_tokens, pc->stream_dec_state.dec_graph.get(), session_device_decoder(pc, pm));
         st != TRANSCRIBE_OK) {
         return st;
     }
@@ -3698,8 +3749,39 @@ transcribe_status stream_feed(transcribe_session *       session,
     const int64_t t_mel_start  = ggml_time_us();
     int           mel_n_mels   = 0;
     int           mel_n_frames = 0;
-    if (const transcribe_status mst = pm->mel->compute(pc->stream_pcm_buffer.data(), pc->stream_pcm_buffer.size(),
-                                                       pc->mel_buf, mel_n_mels, mel_n_frames, pc->n_threads);
+
+    // Skip the mel outright on feeds that cannot emit a chunk.
+    //
+    // mel_buf is consumed only by the emit loop below (stream_finalize
+    // recomputes its own), and that loop's entry test is
+    //     avail - consumed >= chunk_advance + right_edge_margin
+    // where avail = pcm_start_frame + (frames compute() returned). The frame
+    // count is a pure function of the buffer length, and n_frames_for() is an
+    // exact upper bound on it: the per_feature and "none" normalizers return
+    // n_frames_for(), the whisper-mode ones (per_utterance / global) return
+    // one less. So when even the upper bound fails the test, the loop breaks
+    // on its first iteration and the entire mel is thrown away.
+    //
+    // Feeds arrive every stream-chunk-ms but a chunk is emitted only every
+    // few feeds, and each feed re-ran the mel over the WHOLE sliding buffer —
+    // which is why streaming mel cost ~9x the offline mel for the same audio.
+    //
+    // Bit-exact: when a chunk is emittable this computes exactly what it
+    // always did, over exactly the same buffer. When it is not, mel_n_frames
+    // stays 0, so avail == pcm_start_frame <= consumed (the trim never drops
+    // past the frames still needed) and the loop breaks as before.
+    const int margin_hops = (pm->hparams.fe_n_fft / 2 + pm->hparams.fe_hop_length - 1) / pm->hparams.fe_hop_length;
+    const int advance_needed =
+        pc->stream_caches.is_first_chunk ? pc->stream_caches.chunk_size_first : pc->stream_caches.chunk_size_subsequent;
+    const int64_t avail_upper = pc->stream_caches.pcm_start_sample / pm->hparams.fe_hop_length +
+                                static_cast<int64_t>(pm->mel->n_frames_for(pc->stream_pcm_buffer.size()));
+    const bool    mel_needed =
+        (avail_upper - pc->stream_caches.mel_frames_consumed) >= static_cast<int64_t>(advance_needed) + margin_hops;
+
+    if (const transcribe_status mst = mel_needed ?
+                                          pm->mel->compute(pc->stream_pcm_buffer.data(), pc->stream_pcm_buffer.size(),
+                                                           pc->mel_buf, mel_n_mels, mel_n_frames, pc->n_threads) :
+                                          TRANSCRIBE_OK;
         mst != TRANSCRIBE_OK) {
         // For very short buffers compute returns INVALID_ARG — "not
         // enough audio yet", a no-op feed, not a fatal error.
@@ -3979,6 +4061,7 @@ void stream_reset(transcribe_session * session) {
     auto * pc = static_cast<ParakeetSession *>(session);
     pc->stream_pcm_buffer.clear();  // keep the allocation
     pc->stream_audio_input_samples = 0;
+    pc->stream_dec_state.dec_graph.reset();
 }
 
 // Kind+slot probe. No run-slot extensions (always false on _RUN). On

@@ -16,6 +16,7 @@
 #include "parakeet.h"
 #include "transcribe-batch-util.h"
 #include "transcribe-debug.h"
+#include "transcribe-env.h"
 #include "transcribe-log.h"
 #include "weights.h"
 
@@ -45,6 +46,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -388,6 +391,135 @@ bool build_joint_graph(JointGraph & g, const HostJoint & j, ggml_backend_t backe
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Batched joint graph (frame-windowed greedy decode)
+// ---------------------------------------------------------------------------
+//
+// The greedy loops evaluate joint(enc_proj[frame], pred_state) once per
+// frame, and the predictor state only changes when a non-blank token is
+// emitted. Between emissions the pred side is a constant, so the joint for a
+// window of W consecutive frames collapses into ONE graph dispatch:
+//
+//   pred_proj = pred_w @ pred_in + pred_b            [joint_h]      (once)
+//   summed    = enc_in + pred_proj                   [joint_h, W]   (broadcast)
+//   act       = relu/sigmoid/tanh(summed)
+//   logits    = out_w @ act + out_b                  [joint_n, W]
+//
+// vs W separate dispatches of the same math. This amortizes the per-call
+// graph dispatch + threadpool wake + readback overhead (~0.5 ms per frame
+// measured on an i9-13900H, x425 frames = the bulk of nemotron-3.5's
+// 200-290 ms joint time; W=16 lands at 60-90 ms). Columns after the first
+// non-blank are discarded and recomputed with the new state, which
+// reproduces the serial decode DECISIONS exactly. Numerics: the W-column
+// mul_mat may take a different kernel than the n=1 GEMV (GGML_LLAMAFILE
+// tinyBLAS), shifting logits by accumulation order — observed <= 1.5e-5 on
+// nemotron (argmax stable; well under the family's ~1e-4 accuracy envelope
+// vs the NeMo reference, see the file header) and bit-identical on
+// parakeet-v3's joint shape. TRANSCRIBE_RNNT_BATCH_CHECK=1 re-runs the
+// serial joint per consumed column and compares the two (see
+// joint_batch_check: an argmax flip is an error, drift alone is DEBUG).
+// Enabled by default only for the RNN-T loop; the TDT loop defaults to
+// serial (its duration head skips frames, so windows are mostly wasted —
+// measured slower). TRANSCRIBE_RNNT_BATCH_W overrides.
+struct JointGraphBatch {
+    ggml_context *        ctx     = nullptr;
+    ggml_backend_t        backend = nullptr;  // BORROWED (PredGraph's); NOT freed here
+    ggml_backend_buffer_t buf     = nullptr;
+    ggml_cgraph *         graph   = nullptr;
+    ggml_tensor *         pred_in = nullptr;  // [pred_hidden] fp32 input (decoder out)
+    ggml_tensor *         enc_in  = nullptr;  // [joint_h, W] fp32 input (enc_proj window)
+    ggml_tensor *         logits  = nullptr;  // [joint_n, W] fp32 output
+    int                   W       = 0;
+    bool                  ready   = false;
+
+    JointGraphBatch() = default;
+
+    ~JointGraphBatch() {
+        if (buf != nullptr) {
+            safe_buffer_free(buf);
+        }
+        if (ctx != nullptr) {
+            ggml_free(ctx);
+        }
+        // backend is borrowed from PredGraph — do NOT free here.
+    }
+
+    JointGraphBatch(const JointGraphBatch &)             = delete;
+    JointGraphBatch & operator=(const JointGraphBatch &) = delete;
+};
+
+// Build the W-frame joint window graph on the shared `backend`. Mirrors
+// build_joint_graph exactly except for the window axis.
+bool build_joint_graph_batch(JointGraphBatch & g, const HostJoint & j, ggml_backend_t backend, int W) {
+    if (backend == nullptr || W < 2) {
+        return false;
+    }
+    if (!j.w_ready || j.gw_w == nullptr || j.gw_b == nullptr || j.g_pred_w == nullptr || j.g_pred_b == nullptr) {
+        return false;
+    }
+
+    g.backend = backend;  // borrowed
+    g.W       = W;
+
+    auto fail = [&]() -> bool {
+        if (g.buf != nullptr) {
+            safe_buffer_free(g.buf);
+            g.buf = nullptr;
+        }
+        if (g.ctx != nullptr) {
+            ggml_free(g.ctx);
+            g.ctx = nullptr;
+        }
+        g.pred_in = nullptr;
+        g.enc_in  = nullptr;
+        g.logits  = nullptr;
+        g.graph   = nullptr;
+        g.ready   = false;
+        return false;
+    };
+
+    ggml_init_params ip{};
+    ip.mem_size   = ggml_tensor_overhead() * 16 + ggml_graph_overhead();
+    ip.mem_buffer = nullptr;
+    ip.no_alloc   = true;
+    g.ctx         = ggml_init(ip);
+    if (g.ctx == nullptr) {
+        return fail();
+    }
+
+    g.pred_in = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, j.pred_hidden);
+    ggml_set_input(g.pred_in);
+    g.enc_in = ggml_new_tensor_2d(g.ctx, GGML_TYPE_F32, j.joint_h, W);
+    ggml_set_input(g.enc_in);
+
+    // pred_proj = pred_w @ pred_in + pred_b   [joint_h]   (once per window)
+    ggml_tensor * pred_proj = ggml_add(g.ctx, ggml_mul_mat(g.ctx, j.g_pred_w, g.pred_in), j.g_pred_b);
+    // summed = enc window + pred_proj broadcast across columns  [joint_h, W]
+    ggml_tensor * summed    = ggml_add(g.ctx, g.enc_in, pred_proj);
+    ggml_tensor * activated;
+    if (j.activation == "relu") {
+        activated = ggml_relu(g.ctx, summed);
+    } else if (j.activation == "sigmoid") {
+        activated = ggml_sigmoid(g.ctx, summed);
+    } else {  // "tanh"
+        activated = ggml_tanh(g.ctx, summed);
+    }
+    // logits = out_w @ activated + out_b      [joint_n, W]
+    ggml_tensor * mm = ggml_mul_mat(g.ctx, j.gw_w, activated);
+    g.logits         = ggml_add(g.ctx, mm, j.gw_b);
+    ggml_set_output(g.logits);
+
+    g.buf = ggml_backend_alloc_ctx_tensors(g.ctx, g.backend);
+    if (g.buf == nullptr) {
+        return fail();
+    }
+
+    g.graph = ggml_new_graph(g.ctx);
+    ggml_build_forward_expand(g.graph, g.logits);
+    g.ready = true;
+    return true;
+}
+
 // CPU-backend threadpool entry points, reached through the registry so
 // the library stays DL-safe (under GGML_BACKEND_DL these symbols are not
 // directly linkable). Resolved via ggml_backend_reg_get_proc_address.
@@ -451,6 +583,32 @@ struct PredGraph {
     PredGraph(const PredGraph &)             = delete;
     PredGraph & operator=(const PredGraph &) = delete;
 };
+
+}  // namespace
+
+struct ParakeetStreamingDecoderGraph {
+    std::unique_ptr<PredGraph>  pg;
+    std::unique_ptr<JointGraph> jg;
+    int                         nt    = 0;
+    bool                        ready = false;
+
+    void reset() {
+        jg.reset();
+        pg.reset();
+        ready = false;
+        nt    = 0;
+    }
+};
+
+ParakeetStreamingDecoderGraph * parakeet_streaming_decoder_graph_new() {
+    return new ParakeetStreamingDecoderGraph();
+}
+
+void parakeet_streaming_decoder_graph_free(ParakeetStreamingDecoderGraph * g) {
+    delete g;
+}
+
+namespace {
 
 // Build the per-call LSTM graph around the resident p.lstm[*].g_Wx/g_Wh/g_b.
 // Returns false if the resident weights are absent or any ggml step fails
@@ -607,6 +765,30 @@ HostPredictor::~HostPredictor() {
     if (lstm_w_backend != nullptr) {
         safe_backend_free(lstm_w_backend);
     }
+}
+
+// Joint-window width for the frame-batched greedy decode. `default_w` is the
+// per-head default: 16 for the RNN-T loop (one joint eval per frame; window
+// amortizes ~3x — see JointGraphBatch), 1 (serial) for the TDT loop, whose
+// duration head already skips frames so a window mostly computes columns an
+// emission then invalidates (measured 3-4x SLOWER at W=32 than serial).
+// TRANSCRIBE_RNNT_BATCH_W overrides both loops (<= 1 forces the serial
+// one-frame-per-dispatch path — the kill switch; clamped to 256). Debug
+// tensor dumping forces serial so the dec.joint.0 dump and its log_softmax
+// normalization stay byte-stable.
+static int resolve_joint_batch_w(int default_w) {
+    int w = default_w;
+    if (const char * v = transcribe::env::str("TRANSCRIBE_RNNT_BATCH_W")) {
+        w = std::atoi(v);
+    }
+    if (transcribe::debug::enabled()) {
+        w = 1;
+    }
+    return std::min(std::max(w, 1), 256);
+}
+
+static bool joint_batch_check_enabled() {
+    return transcribe::env::flag("TRANSCRIBE_RNNT_BATCH_CHECK");
 }
 
 // Resolve a decode thread count: n_threads <= 0 means "auto" →
@@ -968,6 +1150,67 @@ int argmax_range(const float * data, int n) {
     return best_i;
 }
 
+// Batched-vs-serial joint verification (TRANSCRIBE_RNNT_BATCH_CHECK=1).
+//
+// The W-column mul_mat can dispatch a different kernel than the n=1 GEMV
+// (GGML_LLAMAFILE tinyBLAS), so last-bit drift between the two is EXPECTED —
+// ~1e-5 on nemotron's joint shape, roughly an order of magnitude under the
+// family's ~1e-4 accuracy envelope vs the NeMo reference (see the file
+// header) — and it shows up on nearly every column. Only a differing ARGMAX
+// changes a decode decision, so that alone is an error; the drift itself is
+// a DEBUG-level observation. Reporting drift as an error would bury the one
+// signal worth grepping for under hundreds of expected-noise lines.
+//
+// `n_dur > 0` additionally checks the TDT duration head, whose argmax is the
+// loop's second decision.
+static void joint_batch_check(const char *  tag,
+                              const float * serial,
+                              const float * batch,
+                              int           n_logits,
+                              int           n_token_cls,
+                              int           n_dur,
+                              int           step,
+                              int           iter) {
+    if (std::memcmp(serial, batch, static_cast<size_t>(n_logits) * sizeof(float)) == 0) {
+        return;
+    }
+    float max_d  = 0.0f;
+    int   n_diff = 0;
+    for (int i = 0; i < n_logits; ++i) {
+        const float d = std::fabs(serial[i] - batch[i]);
+        if (d > 0.0f) {
+            ++n_diff;
+        }
+        max_d = std::max(max_d, d);
+    }
+    const int  tok_s   = argmax_range(serial, n_token_cls);
+    const int  tok_b   = argmax_range(batch, n_token_cls);
+    const int  dur_s   = n_dur > 0 ? argmax_range(serial + n_token_cls, n_dur) : 0;
+    const int  dur_b   = n_dur > 0 ? argmax_range(batch + n_token_cls, n_dur) : 0;
+    const bool flipped = (tok_s != tok_b) || (dur_s != dur_b);
+    log_msg(flipped ? TRANSCRIBE_LOG_LEVEL_ERROR : TRANSCRIBE_LOG_LEVEL_DEBUG,
+            "%s: batched joint %s at step=%d iter=%d n_diff=%d max=%g token=%d/%d dur=%d/%d", tag,
+            flipped ? "ARGMAX FLIP (decode diverges)" : "drift (argmax stable)", step, iter, n_diff, max_d, tok_s,
+            tok_b, dur_s, dur_b);
+}
+
+// The vocabulary's re-rank of a step whose unbiased argmax emitted a token:
+// the bonuses go on a copy of the logits and blank is excluded. The model's
+// own logits are left untouched for the confidence that follows.
+static int boost_rerank(const float *                   token_logits,
+                        int                             n_token_cls,
+                        int                             blank_id,
+                        const transcribe::PhraseBoost & boost,
+                        int                             boost_state,
+                        std::vector<float> &            scratch) {
+    scratch.assign(token_logits, token_logits + n_token_cls);
+    boost.apply(boost_state, scratch.data(), n_token_cls, blank_id);
+    if (blank_id >= 0 && blank_id < n_token_cls) {
+        scratch[static_cast<size_t>(blank_id)] = -std::numeric_limits<float>::infinity();
+    }
+    return argmax_range(scratch.data(), n_token_cls);
+}
+
 // Token argmax, biased toward the vocabulary when there is one.
 //
 // The model alone decides between blank and a token: only when its own
@@ -985,12 +1228,7 @@ static int biased_argmax(const float *                   token_logits,
     if (boost == nullptr || boost->empty() || unbiased == blank_id) {
         return unbiased;
     }
-    scratch.assign(token_logits, token_logits + n_token_cls);
-    boost->apply(boost_state, scratch.data(), n_token_cls, blank_id);
-    if (blank_id >= 0 && blank_id < n_token_cls) {
-        scratch[static_cast<size_t>(blank_id)] = -std::numeric_limits<float>::infinity();
-    }
-    return argmax_range(scratch.data(), n_token_cls);
+    return boost_rerank(token_logits, n_token_cls, blank_id, *boost, boost_state, scratch);
 }
 
 // Entropy-based confidence over a token-logit slice. Mirrors the
@@ -1039,6 +1277,965 @@ float token_confidence(const float * token_logits, int n_token_classes, std::vec
 }  // namespace
 
 // ---------------------------------------------------------------------------
+// Device-resident decode (GPU primary)
+// ---------------------------------------------------------------------------
+//
+// The CPU decoder above runs one sub-millisecond CPU graph per step over
+// ~35 MB of F32 weights; on a GPU primary the encoder finishes long before it.
+// This path runs the same predictor and joint math on the model's GPU device,
+// with everything that changes between steps kept there:
+//   - weights: F32 copies of the resident CPU tensors (the same values);
+//   - LSTM state in two slots S[0] / S[1]: a predictor step reads the
+//     committed slot and writes the other, an emission flips `committed` —
+//     the CPU loops' state / next_state swap, so a streaming chunk that
+//     re-runs the predictor from the committed state gets the same input;
+//   - P = pred_w @ h + pred_b, written by the predictor step (the CPU joint
+//     recomputes it every frame: same values, now once per emission);
+//   - the encoder projection of the whole utterance (one GEMM), from which a
+//     joint step gathers its frames by index.
+// A predictor step uploads one embedding row; a joint step uploads its frame
+// indices and downloads the argmax decisions. Everything runs on the
+// decoder's own backend and stream (async set / compute / get, one
+// synchronize per joint step, with emitted-token confidence overlapped with
+// the next joint). The decision logic (argmax, confidence, stepping) is the
+// CPU loops', on host logits. TRANSCRIBE_PARAKEET_DEVICE_DECODER=0 keeps the
+// decoder on the CPU.
+
+// Widest joint window the device loops take (TRANSCRIBE_PARAKEET_DEVICE_JOINT_W).
+constexpr int k_max_device_window = 256;
+
+struct ParakeetDeviceDecoder {
+    ggml_backend_t backend = nullptr;
+    int            H       = 0;  // predictor hidden
+    int            L       = 0;  // LSTM layers
+    int            joint_h = 0;
+    int            joint_n = 0;
+    int            d_enc   = 0;
+    std::string    activation;
+    const float *  embed      = nullptr;  // borrowed host embedding [pred_vocab, H] (model-owned)
+    int            pred_vocab = 0;
+
+    // Weights, the two LSTM state slots, P and the predictor input: fixed for
+    // the decoder's lifetime.
+    ggml_context *             w_ctx = nullptr;
+    ggml_backend_buffer_t      w_buf = nullptr;
+    std::vector<ggml_tensor *> Wx, Wh, Wb;
+    ggml_tensor *              pred_w = nullptr;
+    ggml_tensor *              pred_b = nullptr;
+    ggml_tensor *              enc_w  = nullptr;
+    ggml_tensor *              enc_b  = nullptr;
+    ggml_tensor *              out_w  = nullptr;
+    ggml_tensor *              out_b  = nullptr;
+    std::vector<ggml_tensor *> Sh[2], Sc[2];
+    ggml_tensor *              P           = nullptr;  // [joint_h]
+    ggml_tensor *              x           = nullptr;  // [H] embedding row
+    int                        n_token_cls = 0;
+    int                        n_dur       = 0;        // TDT duration classes, 0 for RNN-T
+
+    // Pinned host staging for every per-step copy (pageable memory makes an
+    // async CUDA copy wait for the stream). Falls back to heap memory when the
+    // device has no host buffer type.
+    ggml_backend_buffer_t host_buf = nullptr;
+    std::vector<uint8_t>  host_fallback;
+    float *               x_pin     = nullptr;  // [H]
+    int32_t *             idx_pin   = nullptr;  // [k_max_device_window]
+    int32_t *             tok_pin   = nullptr;  // [k_max_device_window]
+    int32_t *             dur_pin   = nullptr;  // [k_max_device_window]
+    float *               col_pin   = nullptr;  // [n_token_cls] one column's token logits
+    float *               state_pin = nullptr;  // [2 * L * H] h then c per layer
+
+    // Marks the end of the last col_pin copy, so the host can wait for that
+    // copy alone while later steps run (device_wait_token_logits). Created on
+    // first use; null when the backend has no events (a full synchronize then).
+    ggml_backend_event_t col_event       = nullptr;
+    bool                 col_event_tried = false;
+
+    // Predictor step graphs: pg[i] reads slot i, writes slot 1 - i and P.
+    ggml_context *        pg_ctx[2] = { nullptr, nullptr };
+    ggml_backend_buffer_t pg_buf[2] = { nullptr, nullptr };
+    ggml_cgraph *         pg[2]     = { nullptr, nullptr };
+
+    // Encoder projection + joint graphs, sized for `cap` frames and a window
+    // of W frames; rebuilt when an utterance needs more.
+    int                   cap       = 0;
+    int                   W         = 0;
+    ggml_context *        ej_ctx    = nullptr;
+    ggml_backend_buffer_t ej_buf    = nullptr;
+    ggml_tensor *         enc_in    = nullptr;  // [d_enc, cap]
+    ggml_tensor *         enc_proj  = nullptr;  // [joint_h, cap] leaf, written by enc_graph
+    ggml_cgraph *         enc_graph = nullptr;
+
+    // Joint graphs over 1 frame (j1) and over the window (jw): logits
+    // [joint_n, n], and the token / duration argmax per frame [n] (I32).
+    struct Joint {
+        ggml_tensor * idx    = nullptr;
+        ggml_tensor * logits = nullptr;
+        ggml_tensor * tok    = nullptr;
+        ggml_tensor * dur    = nullptr;  // null for RNN-T
+        ggml_cgraph * graph  = nullptr;
+    };
+
+    Joint j1;
+    Joint jw;
+
+    int                T         = 0;  // frames of the current utterance / chunk
+    int                committed = 0;
+    std::vector<float> zeros;
+    const Joint *      last_joint = nullptr;  // the graph whose outputs are current
+
+    void free_capacity() noexcept {
+        if (ej_buf != nullptr) {
+            safe_buffer_free(ej_buf);
+            ej_buf = nullptr;
+        }
+        if (ej_ctx != nullptr) {
+            ggml_free(ej_ctx);
+            ej_ctx = nullptr;
+        }
+        enc_in = enc_proj = nullptr;
+        enc_graph         = nullptr;
+        j1                = Joint{};
+        jw                = Joint{};
+        last_joint        = nullptr;
+        cap = W = 0;
+    }
+
+    ~ParakeetDeviceDecoder() {
+        free_capacity();
+        if (col_event != nullptr) {
+            ggml_backend_event_free(col_event);
+        }
+        if (host_buf != nullptr) {
+            safe_buffer_free(host_buf);
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (pg_buf[i] != nullptr) {
+                safe_buffer_free(pg_buf[i]);
+            }
+            if (pg_ctx[i] != nullptr) {
+                ggml_free(pg_ctx[i]);
+            }
+        }
+        if (w_buf != nullptr) {
+            safe_buffer_free(w_buf);
+        }
+        if (w_ctx != nullptr) {
+            ggml_free(w_ctx);
+        }
+        if (backend != nullptr) {
+            safe_backend_free(backend);
+        }
+    }
+};
+
+namespace {
+
+ggml_tensor * joint_activation(ggml_context * ctx, const std::string & activation, ggml_tensor * t) {
+    if (activation == "relu") {
+        return ggml_relu(ctx, t);
+    }
+    if (activation == "sigmoid") {
+        return ggml_sigmoid(ctx, t);
+    }
+    return ggml_tanh(ctx, t);  // "tanh" (loader allow-list)
+}
+
+// Predictor step graph for slot `i`: the CPU build_pred_graph math (same op
+// order), reading slot i, then copies of every layer's (h, c) into slot 1 - i
+// and P = pred_w @ h_last + pred_b. The copies are expanded last, after every
+// read of slot i.
+bool build_device_pred_graph(ParakeetDeviceDecoder & d, int i) {
+    ggml_init_params ip{};
+    ip.mem_size        = ggml_tensor_overhead() * static_cast<size_t>(32 * d.L + 16) + ggml_graph_overhead();
+    ip.no_alloc        = true;
+    ggml_context * ctx = ggml_init(ip);
+    if (ctx == nullptr) {
+        return false;
+    }
+    d.pg_ctx[i]                  = ctx;
+    const int                  H = d.H;
+    std::vector<ggml_tensor *> outs;
+    ggml_tensor *              in = d.x;
+    for (int l = 0; l < d.L; ++l) {
+        ggml_tensor * gates = ggml_add(
+            ctx, ggml_add(ctx, ggml_mul_mat(ctx, d.Wx[l], in), ggml_mul_mat(ctx, d.Wh[l], d.Sh[i][l])), d.Wb[l]);
+        auto part = [&](int k) {
+            return ggml_view_1d(ctx, gates, H,
+                                static_cast<size_t>(k) * static_cast<size_t>(H) * ggml_element_size(gates));
+        };
+        ggml_tensor * i_ = ggml_sigmoid(ctx, part(0));
+        ggml_tensor * f_ = ggml_sigmoid(ctx, part(1));
+        ggml_tensor * gg = ggml_tanh(ctx, part(2));
+        ggml_tensor * o_ = ggml_sigmoid(ctx, part(3));
+        ggml_tensor * nc = ggml_add(ctx, ggml_mul(ctx, f_, d.Sc[i][l]), ggml_mul(ctx, i_, gg));
+        ggml_tensor * nh = ggml_mul(ctx, o_, ggml_tanh(ctx, nc));
+        outs.push_back(ggml_cpy(ctx, nh, d.Sh[1 - i][l]));
+        outs.push_back(ggml_cpy(ctx, nc, d.Sc[1 - i][l]));
+        in = nh;
+    }
+    outs.push_back(ggml_cpy(ctx, ggml_add(ctx, ggml_mul_mat(ctx, d.pred_w, in), d.pred_b), d.P));
+
+    d.pg[i] = ggml_new_graph(ctx);
+    for (ggml_tensor * t : outs) {
+        ggml_build_forward_expand(d.pg[i], t);
+    }
+    d.pg_buf[i] = ggml_backend_alloc_ctx_tensors(ctx, d.backend);
+    return d.pg_buf[i] != nullptr;
+}
+
+// Joint graph over `n` gathered frames: the CPU joint math with P for the
+// predictor term, then the decisions on the device: the token argmax over the
+// token logits, and for TDT the duration argmax. A step then downloads a few
+// int32s instead of the logits; the token logits of a frame are fetched only
+// when it emits (its confidence) or when PhraseBoost re-ranks inside a partial
+// match.
+ParakeetDeviceDecoder::Joint build_device_joint(ParakeetDeviceDecoder & d, ggml_context * ctx, int n) {
+    ParakeetDeviceDecoder::Joint j;
+    j.idx = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n);
+    ggml_set_input(j.idx);
+    ggml_tensor * cols   = ggml_get_rows(ctx, d.enc_proj, j.idx);  // [joint_h, n]
+    ggml_tensor * summed = ggml_add(ctx, cols, d.P);
+    ggml_tensor * act    = joint_activation(ctx, d.activation, summed);
+    j.logits             = ggml_add(ctx, ggml_mul_mat(ctx, d.out_w, act), d.out_b);  // [joint_n, n]
+    ggml_set_output(j.logits);
+
+    ggml_tensor * tok_logits = ggml_view_2d(ctx, j.logits, d.n_token_cls, n, j.logits->nb[1], 0);
+    // Copy out when strided (TDT with n > 1): Vulkan's argmax requires a contiguous input.
+    j.tok = ggml_argmax(ctx, ggml_is_contiguous(tok_logits) ? tok_logits : ggml_cont(ctx, tok_logits));  // [n]
+    ggml_set_output(j.tok);
+    if (d.n_dur > 0) {
+        ggml_tensor * dur_logits = ggml_view_2d(ctx, j.logits, d.n_dur, n, j.logits->nb[1],
+                                                static_cast<size_t>(d.n_token_cls) * ggml_element_size(j.logits));
+        // Always copied out: the view starts n_token_cls floats into the
+        // logits, an offset Vulkan's argmax rejects (storage buffer offset
+        // alignment), and for n > 1 it is strided as well.
+        j.dur                    = ggml_argmax(ctx, ggml_cont(ctx, dur_logits));
+        ggml_set_output(j.dur);
+    }
+    j.graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(j.graph, j.tok);
+    if (j.dur != nullptr) {
+        ggml_build_forward_expand(j.graph, j.dur);
+    }
+    return j;
+}
+
+// Size the encoder-projection and joint graphs for `T` frames and a joint
+// window of `W` (>= 1). Capacity grows geometrically, so an utterance only
+// rebuilds when it is longer than every earlier one.
+bool device_ensure_capacity(ParakeetDeviceDecoder & d, int T, int W) {
+    if (d.ej_ctx != nullptr && T <= d.cap && W == d.W) {
+        return true;
+    }
+    const int new_cap = T <= d.cap ? d.cap : std::max({ T, d.cap * 2, 64 });  // a new W alone keeps the size
+    d.free_capacity();
+
+    ggml_init_params ip{};
+    ip.mem_size = ggml_tensor_overhead() * 48 + 3 * ggml_graph_overhead();
+    ip.no_alloc = true;
+    d.ej_ctx    = ggml_init(ip);
+    if (d.ej_ctx == nullptr) {
+        return false;
+    }
+    ggml_context * ctx = d.ej_ctx;
+    d.enc_in           = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, d.d_enc, new_cap);
+    ggml_set_input(d.enc_in);
+    d.enc_proj         = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, d.joint_h, new_cap);
+    // enc_proj = enc_w @ enc_in + enc_b (precompute_enc_proj_ggml's math),
+    // copied into the leaf the joint graphs read.
+    ggml_tensor * proj = ggml_add(ctx, ggml_mul_mat(ctx, d.enc_w, d.enc_in), d.enc_b);
+    d.enc_graph        = ggml_new_graph(ctx);
+    ggml_build_forward_expand(d.enc_graph, ggml_cpy(ctx, proj, d.enc_proj));
+
+    d.j1 = build_device_joint(d, ctx, 1);
+    if (W > 1) {
+        d.jw = build_device_joint(d, ctx, W);
+    }
+    d.ej_buf = ggml_backend_alloc_ctx_tensors(ctx, d.backend);
+    if (d.ej_buf == nullptr) {
+        d.free_capacity();
+        return false;
+    }
+    // Frames past an utterance's end are never gathered; keep them finite.
+    ggml_backend_buffer_clear(d.ej_buf, 0);
+    d.cap = new_cap;
+    d.W   = W;
+    return true;
+}
+
+// Upload `T` encoder frames and project them (async; the first joint step's
+// synchronize completes it). `enc_out` must stay valid until then.
+bool device_begin_frames(ParakeetDeviceDecoder & d, const float * enc_out, int T, int W) {
+    if (!device_ensure_capacity(d, T, W)) {
+        return false;
+    }
+    d.T          = T;
+    d.last_joint = nullptr;
+    ggml_backend_tensor_set_async(d.backend, d.enc_in, enc_out, 0,
+                                  static_cast<size_t>(T) * static_cast<size_t>(d.d_enc) * sizeof(float));
+    return ggml_backend_graph_compute_async(d.backend, d.enc_graph) == GGML_STATUS_SUCCESS;
+}
+
+// Committed slot <- the given state (zeros when null).
+void device_load_state(ParakeetDeviceDecoder & d, const LstmState * state) {
+    d.committed     = 0;
+    const size_t H  = static_cast<size_t>(d.H);
+    const size_t hb = H * sizeof(float);
+    for (int l = 0; l < d.L; ++l) {
+        float * h = d.state_pin + static_cast<size_t>(2 * l) * H;
+        float * c = h + H;
+        std::memcpy(h, state != nullptr ? state->h[static_cast<size_t>(l)].data() : d.zeros.data(), hb);
+        std::memcpy(c, state != nullptr ? state->c[static_cast<size_t>(l)].data() : d.zeros.data(), hb);
+        ggml_backend_tensor_set_async(d.backend, d.Sh[0][l], h, 0, hb);
+        ggml_backend_tensor_set_async(d.backend, d.Sc[0][l], c, 0, hb);
+    }
+}
+
+// The committed slot -> state (synchronizes).
+void device_store_state(ParakeetDeviceDecoder & d, LstmState & state) {
+    const size_t H  = static_cast<size_t>(d.H);
+    const size_t hb = H * sizeof(float);
+    for (int l = 0; l < d.L; ++l) {
+        float * h = d.state_pin + static_cast<size_t>(2 * l) * H;
+        ggml_backend_tensor_get_async(d.backend, d.Sh[d.committed][l], h, 0, hb);
+        ggml_backend_tensor_get_async(d.backend, d.Sc[d.committed][l], h + H, 0, hb);
+    }
+    ggml_backend_synchronize(d.backend);
+    for (int l = 0; l < d.L; ++l) {
+        const float * h = d.state_pin + static_cast<size_t>(2 * l) * H;
+        std::memcpy(state.h[static_cast<size_t>(l)].data(), h, hb);
+        std::memcpy(state.c[static_cast<size_t>(l)].data(), h + H, hb);
+    }
+}
+
+// One predictor step from the committed slot (embedding of last_token, zeros
+// for the start state). Async: the next joint step's synchronize completes it.
+bool device_pred(ParakeetDeviceDecoder & d, int last_token) {
+    if (last_token < 0) {
+        std::fill_n(d.x_pin, d.H, 0.0f);
+    } else {
+        std::memcpy(d.x_pin, d.embed + static_cast<size_t>(last_token) * static_cast<size_t>(d.H),
+                    static_cast<size_t>(d.H) * sizeof(float));
+    }
+    ggml_backend_tensor_set_async(d.backend, d.x, d.x_pin, 0, static_cast<size_t>(d.H) * sizeof(float));
+    return ggml_backend_graph_compute_async(d.backend, d.pg[d.committed]) == GGML_STATUS_SUCCESS;
+}
+
+// Queue the joint decisions for frames step .. step + n - 1 (n = 1 or the
+// window W; frames past the end repeat the last one and are never consumed):
+// after device_joint_wait, d.tok_pin[k] / d.dur_pin[k] hold frame step + k's
+// token and duration argmax until the next launch. False on a compute failure.
+bool device_joint_launch(ParakeetDeviceDecoder & d, int step, int n) {
+    for (int k = 0; k < n; ++k) {
+        d.idx_pin[k] = std::min(step + k, d.T - 1);
+    }
+    const ParakeetDeviceDecoder::Joint & j = n > 1 ? d.jw : d.j1;
+    ggml_backend_tensor_set_async(d.backend, j.idx, d.idx_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
+    if (ggml_backend_graph_compute_async(d.backend, j.graph) != GGML_STATUS_SUCCESS) {
+        return false;
+    }
+    ggml_backend_tensor_get_async(d.backend, j.tok, d.tok_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
+    if (j.dur != nullptr) {
+        ggml_backend_tensor_get_async(d.backend, j.dur, d.dur_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
+    }
+    d.last_joint = &j;
+    return true;
+}
+
+// Waits for everything queued, the last device_joint_launch included: its
+// tok_pin / dur_pin are then valid.
+void device_joint_wait(ParakeetDeviceDecoder & d) {
+    ggml_backend_synchronize(d.backend);
+}
+
+// Queue the copy of column k's token logits (of the last joint call) into
+// d.col_pin, for the emitted token's confidence, and mark its end with
+// col_event. No synchronize: device_wait_token_logits (or the next
+// synchronize) completes it, and it reads the logits before any later graph on
+// the stream overwrites them.
+void device_fetch_token_logits(ParakeetDeviceDecoder & d, int k) {
+    const ParakeetDeviceDecoder::Joint & j = *d.last_joint;
+    ggml_backend_tensor_get_async(d.backend, j.logits, d.col_pin, static_cast<size_t>(k) * j.logits->nb[1],
+                                  static_cast<size_t>(d.n_token_cls) * sizeof(float));
+    if (!d.col_event_tried) {
+        d.col_event_tried = true;
+        if (ggml_backend_dev_t dev = ggml_backend_get_device(d.backend)) {
+            d.col_event = ggml_backend_event_new(dev);
+        }
+    }
+    if (d.col_event != nullptr) {
+        ggml_backend_event_record(d.col_event, d.backend);
+    }
+}
+
+// Waits until d.col_pin holds the last fetched column. With an event this
+// waits for that copy alone, not for the steps queued after it.
+void device_wait_token_logits(ParakeetDeviceDecoder & d) {
+    if (d.col_event != nullptr) {
+        ggml_backend_event_synchronize(d.col_event);
+    } else {
+        ggml_backend_synchronize(d.backend);
+    }
+}
+
+// One joint step of the device loops, with the previous emission's confidence
+// computed while the joint runs. Launches the joint for frames step .. step + n
+// - 1 when `launch` (else the current window's outputs stay), then fills the
+// pending token's confidence from its logits copy, then waits for the joint.
+// token_confidence is a softmax plus entropy over every token class (~150 us
+// for Parakeet's 8193), and it used to run after the step's synchronize with
+// the GPU idle; the value is the same, computed off the critical path.
+bool device_joint_overlapped(ParakeetDeviceDecoder & d,
+                             int                     step,
+                             int                     n,
+                             bool                    launch,
+                             std::vector<TdtToken> & out_tokens,
+                             int &                   pending,
+                             int                     n_token_cls,
+                             std::vector<float> &    scratch_probs) {
+    if (launch && !device_joint_launch(d, step, n)) {
+        return false;
+    }
+    if (pending >= 0) {
+        device_wait_token_logits(d);
+        out_tokens[static_cast<size_t>(pending)].p = token_confidence(d.col_pin, n_token_cls, scratch_probs);
+        pending                                    = -1;
+    }
+    if (launch) {
+        device_joint_wait(d);
+    }
+    return true;
+}
+
+// Joint window width for the device loops: the CPU default, unless
+// TRANSCRIBE_PARAKEET_DEVICE_JOINT_W overrides it (<= 1 = one frame per step,
+// clamped to 256).
+int resolve_device_joint_w(int default_w) {
+    int w = default_w;
+    if (const char * v = transcribe::env::str("TRANSCRIBE_PARAKEET_DEVICE_JOINT_W")) {
+        w = std::atoi(v);
+    }
+    return std::min(std::max(w, 1), k_max_device_window);
+}
+
+// Whether a decode call may use `device`: given, and not a debugging mode that
+// reads the CPU loop's intermediate state (tensor dumps, the batched-joint
+// cross-check).
+bool device_usable(const ParakeetDeviceDecoder * device) {
+    return device != nullptr && !transcribe::debug::enabled() && !joint_batch_check_enabled();
+}
+
+// The vocabulary's say in a device step's token. The device's argmax is
+// already biased_argmax's answer on a blank, and from the automaton's root
+// (where PhraseBoost::apply adds nothing: a term's first piece earns no
+// bonus). Only inside a partial match does a non-blank step need the re-rank:
+// then this column's logits are fetched now, re-ranked on the host exactly as
+// the CPU loop does, and left in d.col_pin for the confidence (*logits_ready).
+int device_boosted_token(ParakeetDeviceDecoder &         d,
+                         int                             col,
+                         int                             pred_token,
+                         int                             blank_id,
+                         const transcribe::PhraseBoost * boost,
+                         int                             boost_state,
+                         std::vector<float> &            scratch,
+                         bool *                          logits_ready) {
+    *logits_ready = false;
+    if (boost == nullptr || boost->empty() || boost_state == transcribe::PhraseBoost::root || pred_token == blank_id) {
+        return pred_token;
+    }
+    device_fetch_token_logits(d, col);
+    ggml_backend_synchronize(d.backend);
+    *logits_ready = true;
+    return boost_rerank(d.col_pin, d.n_token_cls, blank_id, *boost, boost_state, scratch);
+}
+
+// TDT greedy decode on the device: decode_tdt_greedy's loop, line for line,
+// with device steps in place of the CPU graphs.
+transcribe_status decode_tdt_greedy_device(const HostDecoderWeights &      w,
+                                           ParakeetDeviceDecoder &         d,
+                                           const float *                   enc_out,
+                                           int                             T_enc,
+                                           std::vector<TdtToken> &         out_tokens,
+                                           const transcribe::PhraseBoost * boost) {
+    const int n_token_cls = w.predictor.pred_vocab;
+    const int n_dur       = static_cast<int>(w.tdt_durations.size());
+    const int blank_id    = w.blank_id;
+    const int batch_W     = resolve_device_joint_w(/*default_w=*/1);
+
+    const int64_t t_begin = ggml_time_us();
+    if (!device_begin_frames(d, enc_out, T_enc, batch_W)) {
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    device_load_state(d, nullptr);
+
+    std::vector<float> scratch_probs;
+    int                win_base  = 0;
+    bool               win_valid = false;
+    int                pending   = -1;  // out_tokens index whose confidence waits for its logits copy
+
+    // Vocabulary biasing state (see decode_tdt_greedy); untouched with no terms.
+    int                boost_state = transcribe::PhraseBoost::root;
+    std::vector<float> boosted;
+
+    int       last_token      = -1;
+    int       step            = 0;
+    int       new_symbols     = 0;
+    const int max_iters       = 16 * T_enc + 1024;
+    int       iter            = 0;
+    bool      predictor_dirty = true;
+
+    const bool global_budget   = w.tdt_global_symbol_budget;
+    int64_t    steps_remaining = static_cast<int64_t>(w.tdt_max_symbols) * T_enc;
+
+    while (step < T_enc && iter < max_iters && (!global_budget || steps_remaining > 0)) {
+        ++iter;
+        if (predictor_dirty) {
+            if (!device_pred(d, last_token)) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            predictor_dirty = false;
+        }
+
+        int  col    = 0;  // this frame's column in the joint output
+        int  n      = 1;
+        bool launch = true;
+        if (batch_W > 1) {
+            n      = batch_W;
+            launch = !win_valid || step < win_base || step >= win_base + batch_W;
+            if (launch) {
+                win_base  = step;
+                win_valid = true;
+            }
+            col = step - win_base;
+        }
+        // The previous emission's confidence is computed while this joint runs.
+        if (!device_joint_overlapped(d, step, n, launch, out_tokens, pending, n_token_cls, scratch_probs)) {
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+
+        int       pred_token = d.tok_pin[col];
+        const int decision   = d.dur_pin[col];
+        if (pred_token < 0 || decision < 0 || decision >= n_dur) {
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        const int duration = w.tdt_durations[static_cast<size_t>(decision)];
+
+        bool logits_ready = false;
+        pred_token = device_boosted_token(d, col, pred_token, blank_id, boost, boost_state, boosted, &logits_ready);
+
+        const bool is_blank = (pred_token == blank_id);
+        if (!is_blank) {
+            TdtToken tok;
+            tok.id              = pred_token;
+            tok.step_at_emit    = step;
+            tok.duration_frames = duration;
+            out_tokens.push_back(tok);
+            if (logits_ready) {
+                out_tokens.back().p = token_confidence(d.col_pin, n_token_cls, scratch_probs);
+            } else {
+                device_fetch_token_logits(d, col);  // confidence: filled in after the next synchronize
+                pending = static_cast<int>(out_tokens.size()) - 1;
+            }
+
+            last_token = pred_token;
+            d.committed ^= 1;  // commit (the CPU loop's state swap)
+            predictor_dirty = true;
+            win_valid       = false;
+            if (boost != nullptr) {
+                boost_state = boost->next(boost_state, pred_token);
+            }
+        }
+
+        if (global_budget) {
+            step += (is_blank && duration == 0) ? 1 : duration;
+            --steps_remaining;
+            continue;
+        }
+        step += duration;
+        new_symbols += 1;
+        if (duration != 0) {
+            new_symbols = 0;
+        } else if (w.tdt_max_symbols > 0 && new_symbols >= w.tdt_max_symbols) {
+            step += 1;
+            new_symbols = 0;
+        } else if (is_blank && w.tdt_max_symbols > 0) {
+            const int skip = w.tdt_max_symbols - new_symbols;
+            if (skip > 0 && iter + skip < max_iters) {
+                iter += skip;
+                step += 1;
+                new_symbols = 0;
+            }
+        }
+    }
+    if (pending >= 0) {  // the last emission's logits
+        ggml_backend_synchronize(d.backend);
+        out_tokens[static_cast<size_t>(pending)].p = token_confidence(d.col_pin, n_token_cls, scratch_probs);
+    }
+
+    log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG,
+            "decoder (device): %d iters, %d tokens, T_enc=%d  total=%.1f ms  per_iter=%.0f us", iter,
+            static_cast<int>(out_tokens.size()), T_enc, (ggml_time_us() - t_begin) / 1000.0,
+            static_cast<double>(ggml_time_us() - t_begin) / std::max(iter, 1));
+    if (iter >= max_iters && !global_budget) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder (device): hit iteration cap (%d)", max_iters);
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    return TRANSCRIBE_OK;
+}
+
+// RNN-T greedy decode on the device, offline (state from the start state) or
+// streaming (state_io / last_token_io carried across chunks, tokens at
+// frame_offset + step): decode_rnnt_greedy's and
+// decode_rnnt_greedy_streaming's loop, line for line, with device steps.
+// `boost` is the offline vocabulary (streaming passes none).
+transcribe_status decode_rnnt_greedy_device(const HostDecoderWeights &      w,
+                                            ParakeetDeviceDecoder &         d,
+                                            const float *                   enc_out,
+                                            int                             T_enc,
+                                            LstmState *                     state_io,
+                                            int *                           last_token_io,
+                                            int                             frame_offset,
+                                            int                             batch_W,
+                                            std::vector<TdtToken> &         out_tokens,
+                                            const transcribe::PhraseBoost * boost = nullptr) {
+    const int n_token_cls = w.predictor.pred_vocab;
+    const int blank_id    = w.blank_id;
+
+    const int64_t t_begin = ggml_time_us();
+    if (!device_begin_frames(d, enc_out, T_enc, batch_W)) {
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    device_load_state(d, state_io);
+
+    std::vector<float> scratch_probs;
+    int                win_base  = 0;
+    bool               win_valid = false;
+    int                pending   = -1;  // out_tokens index whose confidence waits for its logits copy
+
+    int                boost_state = transcribe::PhraseBoost::root;
+    std::vector<float> boosted;
+
+    int       last_token      = last_token_io != nullptr ? *last_token_io : -1;
+    int       step            = 0;
+    int       new_symbols     = 0;
+    const int max_iters       = 16 * T_enc + 1024;
+    int       iter            = 0;
+    bool      predictor_dirty = true;
+
+    while (step < T_enc && iter < max_iters) {
+        ++iter;
+        if (predictor_dirty) {
+            if (!device_pred(d, last_token)) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            predictor_dirty = false;
+        }
+
+        int  col    = 0;  // this frame's column in the joint output
+        int  n      = 1;
+        bool launch = true;
+        if (batch_W > 1) {
+            n      = batch_W;
+            launch = !win_valid || step < win_base || step >= win_base + batch_W;
+            if (launch) {
+                win_base  = step;
+                win_valid = true;
+            }
+            col = step - win_base;
+        }
+        // The previous emission's confidence is computed while this joint runs.
+        if (!device_joint_overlapped(d, step, n, launch, out_tokens, pending, n_token_cls, scratch_probs)) {
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        int pred_token = d.tok_pin[col];
+        if (pred_token < 0) {
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        bool logits_ready = false;
+        pred_token = device_boosted_token(d, col, pred_token, blank_id, boost, boost_state, boosted, &logits_ready);
+        const bool is_blank = (pred_token == blank_id);
+        if (is_blank) {
+            step += 1;
+            new_symbols = 0;
+        } else {
+            TdtToken tok;
+            tok.id              = pred_token;
+            tok.step_at_emit    = frame_offset + step;
+            tok.duration_frames = 1;
+            out_tokens.push_back(tok);
+            if (logits_ready) {
+                out_tokens.back().p = token_confidence(d.col_pin, n_token_cls, scratch_probs);
+            } else {
+                device_fetch_token_logits(d, col);  // confidence: filled in after the next synchronize
+                pending = static_cast<int>(out_tokens.size()) - 1;
+            }
+
+            last_token = pred_token;
+            d.committed ^= 1;  // commit (the CPU loop's state swap)
+            predictor_dirty = true;
+            win_valid       = false;
+            if (boost != nullptr) {
+                boost_state = boost->next(boost_state, pred_token);
+            }
+
+            new_symbols += 1;
+            if (w.tdt_max_symbols > 0 && new_symbols >= w.tdt_max_symbols) {
+                step += 1;
+                new_symbols = 0;
+            }
+        }
+    }
+    if (pending >= 0) {  // the last emission's logits
+        ggml_backend_synchronize(d.backend);
+        out_tokens[static_cast<size_t>(pending)].p = token_confidence(d.col_pin, n_token_cls, scratch_probs);
+    }
+
+    if (iter >= max_iters) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder (device rnnt): hit iteration cap (%d)", max_iters);
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    if (state_io != nullptr) {
+        device_store_state(d, *state_io);
+    }
+    if (last_token_io != nullptr) {
+        *last_token_io = last_token;
+    }
+    log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG, "decoder (device rnnt): %d iters, %d tokens, T_enc=%d  total=%.1f ms", iter,
+            static_cast<int>(out_tokens.size()), T_enc, (ggml_time_us() - t_begin) / 1000.0);
+    return TRANSCRIBE_OK;
+}
+
+}  // namespace
+
+ParakeetDeviceDecoder * parakeet_device_decoder_new(const HostDecoderWeights & w,
+                                                    ggml_backend_dev_t         dev,
+                                                    const ParakeetWeights *    model_weights) {
+    if (dev == nullptr || w.head_kind == HostHeadKind::CTC || !w.predictor.lstm_ready || !w.joint.w_ready ||
+        w.predictor.lstm.empty()) {
+        return nullptr;
+    }
+    auto d     = std::make_unique<ParakeetDeviceDecoder>();
+    d->backend = ggml_backend_dev_init(dev, nullptr);
+    if (d->backend == nullptr) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: cannot open %s for the device decoder",
+                ggml_backend_dev_name(dev));
+        return nullptr;
+    }
+    const HostPredictor & p = w.predictor;
+    const HostJoint &     j = w.joint;
+    d->H                    = p.pred_hidden;
+    d->L                    = static_cast<int>(p.lstm.size());
+    d->joint_h              = j.joint_h;
+    d->joint_n              = j.joint_n;
+    d->d_enc                = j.d_enc;
+    d->activation           = j.activation;
+    d->embed                = p.embed_w.data();
+    d->pred_vocab           = p.pred_vocab;
+    d->n_token_cls          = p.pred_vocab;
+    d->n_dur                = w.head_kind == HostHeadKind::TDT ? static_cast<int>(w.tdt_durations.size()) : 0;
+    if (d->n_token_cls + d->n_dur != d->joint_n || (w.head_kind == HostHeadKind::TDT && d->n_dur == 0)) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: joint width %d != %d tokens + %d durations; CPU decoder",
+                d->joint_n, d->n_token_cls, d->n_dur);
+        return nullptr;
+    }
+    d->zeros.assign(static_cast<size_t>(d->H), 0.0f);
+
+    // Pinned staging: x, frame indices, token / duration decisions, one
+    // column of token logits, the LSTM state.
+    {
+        const size_t f    = sizeof(float);
+        const size_t i32  = sizeof(int32_t);
+        const size_t n_x  = static_cast<size_t>(d->H);
+        const size_t n_c  = static_cast<size_t>(d->n_token_cls);
+        const size_t n_s  = static_cast<size_t>(2 * d->L * d->H);
+        const size_t w_i  = static_cast<size_t>(k_max_device_window);
+        const size_t sz   = n_x * f + 3 * w_i * i32 + n_c * f + n_s * f + 64;
+        uint8_t *    base = nullptr;
+        if (ggml_backend_buffer_type_t hbt = ggml_backend_dev_host_buffer_type(dev)) {
+            d->host_buf = ggml_backend_buft_alloc_buffer(hbt, sz);
+        }
+        if (d->host_buf != nullptr) {
+            base = static_cast<uint8_t *>(ggml_backend_buffer_get_base(d->host_buf));
+        } else {
+            d->host_fallback.assign(sz, 0);
+            base = d->host_fallback.data();
+        }
+        auto take = [&base](size_t bytes) {
+            uint8_t * p = base;
+            base += (bytes + 15) & ~static_cast<size_t>(15);
+            return p;
+        };
+        d->x_pin     = reinterpret_cast<float *>(take(n_x * f));
+        d->idx_pin   = reinterpret_cast<int32_t *>(take(w_i * i32));
+        d->tok_pin   = reinterpret_cast<int32_t *>(take(w_i * i32));
+        d->dur_pin   = reinterpret_cast<int32_t *>(take(w_i * i32));
+        d->col_pin   = reinterpret_cast<float *>(take(n_c * f));
+        d->state_pin = reinterpret_cast<float *>(take(n_s * f));
+        std::fill_n(d->dur_pin, w_i, 0);
+    }
+
+    ggml_init_params ip{};
+    ip.mem_size = ggml_tensor_overhead() * static_cast<size_t>(8 * d->L + 16);
+    ip.no_alloc = true;
+    d->w_ctx    = ggml_init(ip);
+    if (d->w_ctx == nullptr) {
+        return nullptr;
+    }
+    // Weights. Default: F32 copies of the resident CPU tensors, the values
+    // the CPU decoder multiplies with. TRANSCRIBE_PARAKEET_DEVICE_DECODER_WEIGHTS
+    // =native instead borrows the model's own tensors (the GGUF's storage,
+    // e.g. Q8_0) when they already live on this device: no copy and ~4x fewer
+    // bytes per step, but a quantized matmul also quantizes the activation,
+    // so the logits move further from the CPU decoder's than summation order
+    // alone does.
+    const char * wmode  = transcribe::env::str("TRANSCRIBE_PARAKEET_DEVICE_DECODER_WEIGHTS");
+    bool         native = model_weights != nullptr && wmode != nullptr && std::strcmp(wmode, "native") == 0;
+    auto         on_dev = [dev](const ggml_tensor * t) {
+        return t != nullptr && t->buffer != nullptr &&
+               ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer)) == dev &&
+               !ggml_backend_buffer_is_host(t->buffer);
+    };
+    auto same_shape = [](const ggml_tensor * a, const ggml_tensor * b) {
+        return a != nullptr && b != nullptr && ggml_are_same_shape(a, b);
+    };
+    if (native) {
+        const ParakeetPredictor & mp = model_weights->predictor;
+        const ParakeetJoint &     mj = model_weights->joint;
+        native                       = mp.lstm.size() == p.lstm.size();
+        for (size_t l = 0; native && l < p.lstm.size(); ++l) {
+            native = on_dev(mp.lstm[l].Wx) && on_dev(mp.lstm[l].Wh) && on_dev(mp.lstm[l].b) &&
+                     same_shape(mp.lstm[l].Wx, p.lstm[l].g_Wx) && same_shape(mp.lstm[l].Wh, p.lstm[l].g_Wh) &&
+                     same_shape(mp.lstm[l].b, p.lstm[l].g_b);
+        }
+        const std::pair<const ggml_tensor *, const ggml_tensor *> pairs[] = {
+            { mj.pred_w, j.g_pred_w },
+            { mj.pred_b, j.g_pred_b },
+            { mj.enc_w,  j.g_enc_w  },
+            { mj.enc_b,  j.g_enc_b  },
+            { mj.out_w,  j.gw_w     },
+            { mj.out_b,  j.gw_b     },
+        };
+        for (const auto & pr : pairs) {
+            native = native && on_dev(pr.first) && same_shape(pr.first, pr.second);
+        }
+        if (!native) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+                    "parakeet decoder: the model's decoder weights are not on %s in the expected shapes; "
+                    "using F32 copies",
+                    ggml_backend_dev_name(dev));
+        }
+    }
+    auto like = [&](const ggml_tensor * src) {
+        return ggml_new_tensor(d->w_ctx, src->type, ggml_n_dims(src), src->ne);
+    };
+    if (native) {
+        const ParakeetPredictor & mp = model_weights->predictor;
+        const ParakeetJoint &     mj = model_weights->joint;
+        for (const auto & ml : mp.lstm) {
+            d->Wx.push_back(ml.Wx);
+            d->Wh.push_back(ml.Wh);
+            d->Wb.push_back(ml.b);
+        }
+        d->pred_w = mj.pred_w;
+        d->pred_b = mj.pred_b;
+        d->enc_w  = mj.enc_w;
+        d->enc_b  = mj.enc_b;
+        d->out_w  = mj.out_w;
+        d->out_b  = mj.out_b;
+    } else {
+        for (const HostLstmLayer & lh : p.lstm) {
+            d->Wx.push_back(like(lh.g_Wx));
+            d->Wh.push_back(like(lh.g_Wh));
+            d->Wb.push_back(like(lh.g_b));
+        }
+        d->pred_w = like(j.g_pred_w);
+        d->pred_b = like(j.g_pred_b);
+        d->enc_w  = like(j.g_enc_w);
+        d->enc_b  = like(j.g_enc_b);
+        d->out_w  = like(j.gw_w);
+        d->out_b  = like(j.gw_b);
+    }
+    for (int s = 0; s < 2; ++s) {
+        for (int l = 0; l < d->L; ++l) {
+            d->Sh[s].push_back(ggml_new_tensor_1d(d->w_ctx, GGML_TYPE_F32, d->H));
+            d->Sc[s].push_back(ggml_new_tensor_1d(d->w_ctx, GGML_TYPE_F32, d->H));
+        }
+    }
+    d->P = ggml_new_tensor_1d(d->w_ctx, GGML_TYPE_F32, d->joint_h);
+    d->x = ggml_new_tensor_1d(d->w_ctx, GGML_TYPE_F32, d->H);
+    ggml_set_input(d->x);
+
+    d->w_buf = ggml_backend_alloc_ctx_tensors(d->w_ctx, d->backend);
+    if (d->w_buf == nullptr) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: %s has no room for the device decoder",
+                ggml_backend_dev_name(dev));
+        return nullptr;
+    }
+    ggml_backend_buffer_clear(d->w_buf, 0);
+    if (!native) {
+        for (int l = 0; l < d->L; ++l) {
+            ggml_backend_tensor_copy(p.lstm[static_cast<size_t>(l)].g_Wx, d->Wx[l]);
+            ggml_backend_tensor_copy(p.lstm[static_cast<size_t>(l)].g_Wh, d->Wh[l]);
+            ggml_backend_tensor_copy(p.lstm[static_cast<size_t>(l)].g_b, d->Wb[l]);
+        }
+        ggml_backend_tensor_copy(j.g_pred_w, d->pred_w);
+        ggml_backend_tensor_copy(j.g_pred_b, d->pred_b);
+        ggml_backend_tensor_copy(j.g_enc_w, d->enc_w);
+        ggml_backend_tensor_copy(j.g_enc_b, d->enc_b);
+        ggml_backend_tensor_copy(j.gw_w, d->out_w);
+        ggml_backend_tensor_copy(j.gw_b, d->out_b);
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        if (!build_device_pred_graph(*d, i)) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: device predictor graph build failed");
+            return nullptr;
+        }
+    }
+    // Every op must run on the device itself (no CPU fallback inside these
+    // graphs: they are computed directly on the backend, not via a scheduler).
+    for (int i = 0; i < 2; ++i) {
+        for (int k = 0; k < ggml_graph_n_nodes(d->pg[i]); ++k) {
+            if (!ggml_backend_supports_op(d->backend, ggml_graph_node(d->pg[i], k))) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: %s cannot run %s; decoding on the CPU",
+                        ggml_backend_dev_name(dev), ggml_op_desc(ggml_graph_node(d->pg[i], k)));
+                return nullptr;
+            }
+        }
+    }
+    if (!device_ensure_capacity(*d, 64, 1)) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: device joint graph build failed");
+        return nullptr;
+    }
+    for (ggml_cgraph * g : { d->enc_graph, d->j1.graph }) {
+        for (int k = 0; k < ggml_graph_n_nodes(g); ++k) {
+            if (!ggml_backend_supports_op(d->backend, ggml_graph_node(g, k))) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: %s cannot run %s; decoding on the CPU",
+                        ggml_backend_dev_name(dev), ggml_op_desc(ggml_graph_node(g, k)));
+                return nullptr;
+            }
+        }
+    }
+    log_msg(TRANSCRIBE_LOG_LEVEL_INFO, "parakeet decoder: predictor and joint on %s (%s weights, %.1f MiB)",
+            ggml_backend_dev_name(dev), native ? "model" : "F32",
+            static_cast<double>(ggml_backend_buffer_get_size(d->w_buf)) / (1024.0 * 1024.0));
+    return d.release();
+}
+
+void parakeet_device_decoder_free(ParakeetDeviceDecoder * d) noexcept {
+    delete d;
+}
+
+void parakeet_device_decoder_trim(ParakeetDeviceDecoder * d) noexcept {
+    // 2048 encoder frames ~ 164 s at 80 ms: ~13 MB of frame buffers kept for
+    // the common case, released for long-form inputs.
+    if (d != nullptr && d->cap > 2048) {
+        ggml_backend_synchronize(d->backend);
+        d->free_capacity();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Greedy decode driver
 // ---------------------------------------------------------------------------
 
@@ -1048,7 +2245,8 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     int                             d_enc,
                                     int                             n_threads,
                                     std::vector<TdtToken> &         out_tokens,
-                                    const transcribe::PhraseBoost * boost) {
+                                    const transcribe::PhraseBoost * boost,
+                                    ParakeetDeviceDecoder *         device) {
     if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1058,6 +2256,16 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                 "expected %d)",
                 d_enc, w.joint.d_enc);
         return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (device_usable(device)) {
+        const size_t            n_before = out_tokens.size();
+        const transcribe_status dst      = decode_tdt_greedy_device(w, *device, enc_out, T_enc, out_tokens, boost);
+        if (dst == TRANSCRIBE_OK) {
+            return dst;
+        }
+        out_tokens.resize(n_before);
+        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder: device decode failed (%d); decoding on the CPU",
+                static_cast<int>(dst));
     }
 
     const int nt          = resolve_decode_threads(n_threads);
@@ -1082,6 +2290,15 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: ggml decode graph build failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    // Frame-batched joint window (see JointGraphBatch). A batch-graph build
+    // failure silently falls back to the serial path — never a decode error.
+    const int       batch_W = resolve_joint_batch_w(/*default_w=*/1);
+    JointGraphBatch jgb;
+    if (batch_W > 1) {
+        build_joint_graph_batch(jgb, w.joint, pg.backend, batch_W);
+    }
+    const bool use_batch   = jgb.ready;
+    const bool batch_check = use_batch && joint_batch_check_enabled();
 
     // Two LSTM states, both pre-sized: `state` is the committed
     // state we read from each iteration; `next_state` is where the
@@ -1102,12 +2319,27 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: enc_proj graph failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    if (use_batch) {
+        // Zero-pad W-1 trailing frames so a window based near the last frame
+        // stays in bounds; the padded columns are never consumed.
+        enc_proj_all.resize(static_cast<size_t>(T_enc + batch_W - 1) * static_cast<size_t>(joint_h), 0.0f);
+    }
     const int64_t t_enc_proj_us = ggml_time_us() - t_enc_proj_start;
 
     // Per-call scratch reused across every decode step.
     std::vector<float> scratch_x;
     std::vector<float> scratch_probs;
     std::vector<float> logits;
+
+    // Batched-window state: logits_w holds the current window's [joint_n, W]
+    // readback; win_base is its first frame; win_valid drops on every state
+    // change (non-blank emission) so stale columns are never consumed.
+    std::vector<float> logits_w;
+    if (use_batch) {
+        logits_w.resize(static_cast<size_t>(w.joint.joint_n) * static_cast<size_t>(batch_W));
+    }
+    int  win_base  = 0;
+    bool win_valid = false;
 
     int last_token  = -1;  // sentinel: no previous token (start state)
     int step        = 0;
@@ -1151,17 +2383,45 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         const int64_t t1 = ggml_time_us();
 
         // ----- Joint (using precomputed encoder projection) -----
-        const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
-        if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
-            return TRANSCRIBE_ERR_BACKEND;
+        const float * frame_logits;
+        if (use_batch) {
+            if (!win_valid || step < win_base || step >= win_base + batch_W) {
+                ggml_backend_tensor_set(jgb.pred_in, decoder_out, 0,
+                                        static_cast<size_t>(w.joint.pred_hidden) * sizeof(float));
+                ggml_backend_tensor_set(jgb.enc_in,
+                                        enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h),
+                                        0, static_cast<size_t>(joint_h) * static_cast<size_t>(batch_W) * sizeof(float));
+                if (ggml_backend_graph_compute(jgb.backend, jgb.graph) != GGML_STATUS_SUCCESS) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                ggml_backend_tensor_get(jgb.logits, logits_w.data(), 0, logits_w.size() * sizeof(float));
+                win_base  = step;
+                win_valid = true;
+            }
+            frame_logits =
+                logits_w.data() + static_cast<size_t>(step - win_base) * static_cast<size_t>(w.joint.joint_n);
+            if (batch_check) {
+                const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+                if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                joint_batch_check("parakeet decoder (tdt)", logits.data(), frame_logits, w.joint.joint_n, n_token_cls,
+                                  n_dur, step, iter);
+            }
+        } else {
+            const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+            if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            frame_logits = logits.data();
         }
         const int64_t t2 = ggml_time_us();
         t_pred_us += t1 - t0;
         t_joint_us += t2 - t1;
 
         // ----- Argmax (token + duration) -----
-        const float * token_logits    = logits.data();
-        const float * duration_logits = logits.data() + n_token_cls;
+        const float * token_logits    = frame_logits;
+        const float * duration_logits = frame_logits + n_token_cls;
 
         const int pred_token = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
         const int decision   = argmax_range(duration_logits, n_dur);
@@ -1185,7 +2445,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
             }
 
             const long long s_n = w.joint.joint_n;
-            transcribe::debug::dump_host_f32("dec.joint.0", logits.data(), s_n, &s_n, 1, "decoder.joint");
+            transcribe::debug::dump_host_f32("dec.joint.0", frame_logits, s_n, &s_n, 1, "decoder.joint");
         }
 
         // ----- TDT emit + state advance -----
@@ -1204,6 +2464,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
             last_token = pred_token;
             std::swap(state, next_state);  // commit
             predictor_dirty = true;
+            win_valid       = false;       // pred side changed; window logits are stale
             if (boost != nullptr) {
                 boost_state = boost->next(boost_state, pred_token);
             }
@@ -1290,7 +2551,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                                      int                             d_enc,
                                      int                             n_threads,
                                      std::vector<TdtToken> &         out_tokens,
-                                     const transcribe::PhraseBoost * boost) {
+                                     const transcribe::PhraseBoost * boost,
+                                     ParakeetDeviceDecoder *         device) {
     if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1300,6 +2562,18 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                 "expected %d)",
                 d_enc, w.joint.d_enc);
         return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (device_usable(device)) {
+        const size_t            n_before = out_tokens.size();
+        const transcribe_status dst =
+            decode_rnnt_greedy_device(w, *device, enc_out, T_enc, /*state_io=*/nullptr, /*last_token_io=*/nullptr,
+                                      /*frame_offset=*/0, resolve_device_joint_w(/*default_w=*/16), out_tokens, boost);
+        if (dst == TRANSCRIBE_OK) {
+            return dst;
+        }
+        out_tokens.resize(n_before);
+        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "parakeet decoder (rnnt): device decode failed (%d); decoding on the CPU",
+                static_cast<int>(dst));
     }
 
     const int nt          = resolve_decode_threads(n_threads);
@@ -1319,6 +2593,15 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: ggml decode graph build failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    // Frame-batched joint window (see JointGraphBatch); build failure falls
+    // back to serial.
+    const int       batch_W = resolve_joint_batch_w(/*default_w=*/16);
+    JointGraphBatch jgb;
+    if (batch_W > 1) {
+        build_joint_graph_batch(jgb, w.joint, pg.backend, batch_W);
+    }
+    const bool use_batch   = jgb.ready;
+    const bool batch_check = use_batch && joint_batch_check_enabled();
 
     LstmState state;
     LstmState next_state;
@@ -1333,11 +2616,21 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: enc_proj graph failed");
         return TRANSCRIBE_ERR_BACKEND;
     }
+    if (use_batch) {
+        enc_proj_all.resize(static_cast<size_t>(T_enc + batch_W - 1) * static_cast<size_t>(joint_h), 0.0f);
+    }
     const int64_t t_enc_proj_us = ggml_time_us() - t_enc_proj_start;
 
     std::vector<float> scratch_x;
     std::vector<float> scratch_probs;
     std::vector<float> logits;
+
+    std::vector<float> logits_w;
+    if (use_batch) {
+        logits_w.resize(static_cast<size_t>(w.joint.joint_n) * static_cast<size_t>(batch_W));
+    }
+    int  win_base  = 0;
+    bool win_valid = false;
 
     int last_token  = -1;
     int step        = 0;
@@ -1371,16 +2664,45 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         }
         const int64_t t1 = ggml_time_us();
 
-        const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
-        if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
-            return TRANSCRIBE_ERR_BACKEND;
+        const float * frame_logits;
+        if (use_batch) {
+            if (!win_valid || step < win_base || step >= win_base + batch_W) {
+                ggml_backend_tensor_set(jgb.pred_in, decoder_out, 0,
+                                        static_cast<size_t>(w.joint.pred_hidden) * sizeof(float));
+                ggml_backend_tensor_set(jgb.enc_in,
+                                        enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h),
+                                        0, static_cast<size_t>(joint_h) * static_cast<size_t>(batch_W) * sizeof(float));
+                if (ggml_backend_graph_compute(jgb.backend, jgb.graph) != GGML_STATUS_SUCCESS) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                ggml_backend_tensor_get(jgb.logits, logits_w.data(), 0, logits_w.size() * sizeof(float));
+                win_base  = step;
+                win_valid = true;
+            }
+            frame_logits =
+                logits_w.data() + static_cast<size_t>(step - win_base) * static_cast<size_t>(w.joint.joint_n);
+            if (batch_check) {
+                const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+                if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+                joint_batch_check("parakeet decoder (rnnt)", logits.data(), frame_logits, w.joint.joint_n, n_token_cls,
+                                  /*n_dur=*/0, step, iter);
+            }
+        } else {
+            const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+            if (!joint_step(w.joint, jg, enc_proj, decoder_out, logits)) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            frame_logits = logits.data();
         }
         const int64_t t2 = ggml_time_us();
         t_pred_us += t1 - t0;
         t_joint_us += t2 - t1;
 
         // RNNT joint output is just `n_token_cls` floats (no duration extras).
-        const float * token_logits = logits.data();
+        // The same line serves the serial joint and the frame-batched window.
+        const float * token_logits = frame_logits;
         const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
 
         if (iter == 1 && transcribe::debug::enabled()) {
@@ -1395,7 +2717,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                 transcribe::debug::dump_host_f32(name_c, next_state.c[layer].data(), s_h, &s_h, 1, "decoder.lstm");
             }
             const long long s_n = w.joint.joint_n;
-            transcribe::debug::dump_host_f32("dec.joint.0", logits.data(), s_n, &s_n, 1, "decoder.joint");
+            transcribe::debug::dump_host_f32("dec.joint.0", frame_logits, s_n, &s_n, 1, "decoder.joint");
         }
 
         const bool is_blank = (pred_token == blank_id);
@@ -1416,6 +2738,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
             last_token = pred_token;
             std::swap(state, next_state);
             predictor_dirty = true;
+            win_valid       = false;  // pred side changed; window logits are stale
             if (boost != nullptr) {
                 boost_state = boost->next(boost_state, pred_token);
             }
@@ -1453,15 +2776,17 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
 // LSTM state (state_io) and previous token (last_token_io). The
 // chunk's encoder frames are decoded in stream-wide coordinates
 // (step_at_emit = frame_offset + local_step). No timing log.
-transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
-                                               const float *              enc_out,
-                                               int                        T_enc_new,
-                                               int                        d_enc,
-                                               LstmState &                state_io,
-                                               int &                      last_token_io,
-                                               int                        frame_offset,
-                                               int                        n_threads,
-                                               std::vector<TdtToken> &    out_tokens) {
+transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights &      w,
+                                               const float *                   enc_out,
+                                               int                             T_enc_new,
+                                               int                             d_enc,
+                                               LstmState &                     state_io,
+                                               int &                           last_token_io,
+                                               int                             frame_offset,
+                                               int                             n_threads,
+                                               std::vector<TdtToken> &         out_tokens,
+                                               ParakeetStreamingDecoderGraph * dec_graph,
+                                               ParakeetDeviceDecoder *         device) {
     if (enc_out == nullptr || T_enc_new <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1489,16 +2814,95 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
     const int n_token_cls = w.predictor.pred_vocab;
     const int blank_id    = w.blank_id;
 
-    // Per-call decode graphs (see decode_tdt_greedy for the lifecycle).
-    PredGraph  pg;
-    JointGraph jg;
-    build_pred_graph(pg, w.predictor, nt);
-    if (pg.ready) {
-        build_joint_graph(jg, w.joint, pg.backend);
+    if (device_usable(device)) {
+        // Same state_io validation as the CPU path below, then the chunk on
+        // the device; state_io / last_token_io are only written on success,
+        // so a failure falls back to the CPU decode from the same state.
+        bool degenerate =
+            static_cast<int>(state_io.h.size()) != n_layers || static_cast<int>(state_io.c.size()) != n_layers;
+        for (int l = 0; !degenerate && l < n_layers; ++l) {
+            degenerate = static_cast<int>(state_io.h[l].size()) != H || static_cast<int>(state_io.c[l].size()) != H;
+        }
+        if (degenerate) {
+            state_io.reset(n_layers, H);
+            last_token_io = -1;
+        }
+        LstmState               state      = state_io;
+        int                     last_token = last_token_io;
+        const size_t            n_before   = out_tokens.size();
+        const transcribe_status dst =
+            decode_rnnt_greedy_device(w, *device, enc_out, T_enc_new, &state, &last_token, frame_offset,
+                                      resolve_device_joint_w(/*default_w=*/16), out_tokens);
+        if (dst == TRANSCRIBE_OK) {
+            state_io      = std::move(state);
+            last_token_io = last_token;
+            return dst;
+        }
+        out_tokens.resize(n_before);
+        log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+                "parakeet decoder (rnnt-stream): device decode failed (%d); decoding on the CPU",
+                static_cast<int>(dst));
     }
-    if (!pg.ready || !jg.ready) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: ggml decode graph build failed");
-        return TRANSCRIBE_ERR_BACKEND;
+
+    // Reuse persistent decode graphs if provided, otherwise fall back to local per-call graphs.
+    PredGraph *  p_pg = nullptr;
+    JointGraph * p_jg = nullptr;
+    PredGraph    local_pg;
+    JointGraph   local_jg;
+
+    if (dec_graph != nullptr) {
+        if (!dec_graph->ready || dec_graph->nt != nt || !dec_graph->pg || !dec_graph->jg) {
+            dec_graph->reset();
+            dec_graph->pg = std::make_unique<PredGraph>();
+            dec_graph->jg = std::make_unique<JointGraph>();
+            build_pred_graph(*dec_graph->pg, w.predictor, nt);
+            if (dec_graph->pg->ready) {
+                build_joint_graph(*dec_graph->jg, w.joint, dec_graph->pg->backend);
+            }
+            if (dec_graph->pg->ready && dec_graph->jg->ready) {
+                dec_graph->nt    = nt;
+                dec_graph->ready = true;
+            }
+        }
+        if (dec_graph->ready) {
+            p_pg = dec_graph->pg.get();
+            p_jg = dec_graph->jg.get();
+        }
+    }
+
+    if (p_pg == nullptr || p_jg == nullptr) {
+        build_pred_graph(local_pg, w.predictor, nt);
+        if (local_pg.ready) {
+            build_joint_graph(local_jg, w.joint, local_pg.backend);
+        }
+        if (!local_pg.ready || !local_jg.ready) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: ggml decode graph build failed");
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        p_pg = &local_pg;
+        p_jg = &local_jg;
+    }
+
+    PredGraph &  pg = *p_pg;
+    JointGraph & jg = *p_jg;
+
+    // The cached decoder survives chunk boundaries. Park its polling workers
+    // while mel/encoder work runs; otherwise two CPU pools fight for the same
+    // cores. Retain the graph, weights and workers, and resume on dispatch.
+    struct pool_lease {
+        ggml_backend_t     backend;
+        pfn_set_threadpool set_pool;
+
+        ~pool_lease() {
+            if (set_pool != nullptr) {
+                set_pool(backend, nullptr);
+            }
+        }
+    } lease{ pg.backend,
+             reinterpret_cast<pfn_set_threadpool>(cpu_backend_proc(pg.backend, "ggml_backend_cpu_set_threadpool")) };
+
+    if (lease.set_pool != nullptr && pg.tp != nullptr) {
+        lease.set_pool(pg.backend, pg.tp);
     }
 
     // Validate state_io shape; reset if degenerate.
