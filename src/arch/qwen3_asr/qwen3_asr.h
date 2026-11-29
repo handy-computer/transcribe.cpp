@@ -76,10 +76,41 @@ const char * bcp47_for_publisher_name(const std::string & name);
 // differently (offline strips the "language X<asr_text>" envelope once;
 // streaming re-parses the whole accumulated text every chunk).
 struct DecodePassResult {
-    std::string raw_text;
-    bool        truncated   = false;
-    bool        repeating   = false;
-    int         n_generated = 0;
+    std::string          raw_text;
+    bool                 truncated   = false;
+    bool                 repeating   = false;
+    int                  n_generated = 0;
+    // The generated token ids, trailing EOS stripped — the same sequence
+    // `raw_text` was decoded from. Diagnostic (the streaming trace hook);
+    // offline ignores it.
+    std::vector<int32_t> gen_ids;
+};
+
+// ---------------------------------------------------------------------------
+// Encoder prefix cache (R2T2 streaming)
+// ---------------------------------------------------------------------------
+//
+// Streaming re-runs the decode pass over the accumulated buffer every tick.
+// Encoder attention for R2T2 is windowed (encoder.h), so rows of a complete
+// attention window whose mel frames are final are unchanged by later audio.
+// `mel_prefix_matches` verifies bit-identity of the cached mel prefix against
+// the live per-utterance-normalized mel before reusing `rows`.
+struct EncoderPrefixCache {
+    std::vector<float> rows;  // [d_enc, tokens]
+    std::vector<float> mel;   // [n_mels, frames]
+    int32_t            n_mels = 0;
+    int32_t            frames = 0;
+    int32_t            tokens = 0;
+
+    int32_t reused_tokens  = 0;
+    int32_t encoded_tokens = 0;
+
+    void clear() {
+        rows.clear();
+        mel.clear();
+        n_mels = frames = tokens = 0;
+        reused_tokens = encoded_tokens = 0;
+    }
 };
 
 // Run one full decode pass over `pcm`: mel -> audio encoder -> prefill ->
@@ -87,17 +118,24 @@ struct DecodePassResult {
 // header. `max_new_tokens` (>0) overrides the generation budget; <=0 selects
 // the family's offline dynamic decode budget.
 //
-// Writes only session scratch (mel_buf, enc_host, t_* timers) — never result
-// state, and never frees the scheduler or KV cache. Defined in model.cpp and
-// declared here so the streaming path reuses the offline implementation
-// instead of duplicating it.
+// `draft_seed`, `enc_cache`, `mel_stream`, and `kv_reuse` are streaming
+// optimizations used by R2T2; offline callers leave them null / false.
+//
+// Writes only session scratch (mel_buf, enc_host, t_* timers) plus the KV cache
+// when `kv_reuse` extends it — never result state, and never frees the
+// scheduler or KV cache. Defined in model.cpp and declared here so the
+// streaming path reuses the offline implementation instead of duplicating it.
 transcribe_status run_decode_pass(transcribe_session *          session,
                                   const float *                 pcm,
                                   int                           n_samples,
                                   const transcribe_run_params * params,
                                   const std::vector<int32_t> *  suffix_ids,
                                   int                           max_new_tokens,
-                                  DecodePassResult *            out);
+                                  DecodePassResult *            out,
+                                  const std::vector<int32_t> *  draft_seed = nullptr,
+                                  EncoderPrefixCache *          enc_cache  = nullptr,
+                                  transcribe::MelStreamState *  mel_stream = nullptr,
+                                  bool                          kv_reuse   = false);
 
 // ---------------------------------------------------------------------------
 // Model / Context
@@ -147,8 +185,17 @@ struct R2T2StreamState {
     std::vector<float> buffer;
 
     // Every sample ever accepted, never trimmed and never padded: the model's
-    // whole input on every tick.
+    // whole input on every tick. `enc_cache` carries the finished windows over
+    // so each tick only encodes what it added.
     std::vector<float> audio_accum;
+
+    // Encoder rows whose windows are already final, and the mel they came
+    // from. Cleared with the rest of the stream state.
+    EncoderPrefixCache enc_cache;
+
+    // Mel front-end state: cached raw log-mel of final frames so each tick
+    // runs the STFT + filterbank only over newly-added / provisional frames.
+    transcribe::MelStreamState mel_stream;
 
     // Transcription text accumulated so far, tag envelope included — the
     // reference's `raw_decoded`, and the prompt continuation for the next
@@ -177,6 +224,11 @@ struct R2T2StreamState {
     // the envelope itself. Precomputed at stream_begin because resolving it
     // per tick would re-encode the same string for no reason.
     std::vector<int32_t> prompt_seed_ids;
+
+    // Speculation seed for the NEXT tick: the token-space rollback tail of the
+    // last tick — the tokens that tick refused to commit and the next one
+    // re-derives. TRANSCRIBE_R2T2_NO_DRAFT=1 disables it.
+    std::vector<int32_t> draft_tail;
 
     // Decode ticks that reached the commit path. A tick that ends before the
     // language tag appears does NOT advance this (matching the reference), so

@@ -52,23 +52,25 @@ struct DecoderDumps {
 };
 
 struct PrefillBuild {
-    ggml_tensor * input_ids_in = nullptr;  // [T_prompt] i32 (for dec.token_emb dump)
+    ggml_tensor * input_ids_in = nullptr;  // [T_graph] i32 (for dec.token_emb dump)
     ggml_tensor * enc_out_in   = nullptr;  // [enc_output_dim, T_enc] f32
-    ggml_tensor * positions_in = nullptr;  // [T_prompt] i32 for RoPE
-    ggml_tensor * mask_in      = nullptr;  // [T_prompt, T_prompt] f16 (causal)
+    ggml_tensor * positions_in = nullptr;  // [T_graph] i32 for RoPE
+    ggml_tensor * mask_in      = nullptr;  // [T_prompt, T_graph] f16 (causal)
     ggml_tensor * out          = nullptr;  // [vocab_size] — last-position logits
     DecoderDumps  dumps{};
     ggml_cgraph * graph = nullptr;
 
-    int T_prompt   = 0;
-    int T_enc      = 0;
+    int T_prompt   = 0;  // total prompt positions the decoder context holds
+    int T_enc      = 0;  // # encoder rows in this graph's audio block
     int prefix_len = 0;  // # prompt tokens before the audio block
     int suffix_len = 0;  // # prompt tokens after the audio block
+    int n_past     = 0;  // leading positions already in the KV cache
+    int T_graph    = 0;  // T_prompt - n_past
 };
 
-// Build a prefill graph: token-embed the full prompt, concat
+// Build a prefill graph: token-embed the prompt (or tail from n_past), concat
 // [prefix_emb | encoder_output | suffix_emb], run the Qwen3 blocks (writing
-// K/V into kv_cache at [0, T_prompt)), final RMSNorm + tied head, output
+// K/V into kv_cache at [n_past, T_prompt)), final RMSNorm + tied head, output
 // last-position logits. Assumes a single contiguous audio block at
 // [prefix_len, prefix_len + T_enc). Callers set kv_cache.n / .head = T_prompt
 // after compute. kv_batch_slot / kv_n_batch route this utterance's KV into a
@@ -84,7 +86,8 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
                                  bool                             use_flash,
                                  bool                             slice_last,
                                  int                              kv_batch_slot = 0,
-                                 int                              kv_n_batch    = 1);
+                                 int                              kv_n_batch    = 1,
+                                 int                              n_past        = 0);
 
 // ---------- Step graph (one token) ----------
 
@@ -113,6 +116,29 @@ StepBuild build_step_graph(ggml_context *                   ctx,
                            transcribe::causal_lm::KvCache & kv_cache,
                            int                              max_n_kv,
                            bool                             use_flash);
+
+// ---------- Verify graph (spec decode: T_verify positions in one pass) ----------
+
+struct VerifyBuild {
+    ggml_tensor * input_ids_in = nullptr;  // [T_verify] i32
+    ggml_tensor * positions_in = nullptr;  // [T_verify] i32
+    ggml_tensor * kv_idx_in    = nullptr;  // [T_verify] i64
+    ggml_tensor * mask_in      = nullptr;  // [max_n_kv, T_verify] f16
+    ggml_tensor * out          = nullptr;  // [T_verify] i32 — per-position argmax
+    ggml_cgraph * graph        = nullptr;
+
+    int T_verify = 0;
+    int max_n_kv = 0;
+};
+
+// Build a static-shape T_verify-position forward for speculative decode.
+VerifyBuild build_verify_graph(ggml_context *                   ctx,
+                               const QwenAsrWeights &           weights,
+                               const QwenAsrHParams &           hp,
+                               transcribe::causal_lm::KvCache & kv_cache,
+                               int                              T_verify,
+                               int                              max_n_kv,
+                               bool                             use_flash);
 
 // ---------- Batched prefill graph (B utterances, T tokens each) ----------
 

@@ -7,6 +7,7 @@
 
 #include "ggml.h"
 #include "transcribe-debug.h"
+#include "transcribe-env.h"
 #include "transcribe-log.h"
 
 #include <algorithm>
@@ -48,8 +49,60 @@ EncoderTiming compute_encoder_timing(int32_t n_mel_frames, const QwenAsrHParams 
     t.T_enc_padded        = t.n_chunks * t.per_chunk_aftercnn;
     t.T_enc               = (t.n_chunks - 1) * t.per_chunk_aftercnn + t.last_chunk_aftercnn;
     t.aftercnn_lens_total = aftercnn_len(n_mel_frames);
+
+    if (hp.enc_n_window_infer > 0 && t.mel_per_chunk > 0) {
+        const int32_t widest_chunk_tokens = std::max(t.per_chunk_aftercnn, t.last_chunk_aftercnn);
+        t.window_tokens                   = widest_chunk_tokens * (hp.enc_n_window_infer / t.mel_per_chunk);
+    }
     return t;
 }
+
+void fill_encoder_window_mask(ggml_fp16_t * dst, int32_t T_kv, int32_t T_q, int32_t window_tokens, int32_t valid) {
+    if (dst == nullptr || T_kv <= 0 || T_q <= 0) {
+        return;
+    }
+    const ggml_fp16_t zero    = ggml_fp32_to_fp16(0.0f);
+    const ggml_fp16_t neg_inf = ggml_fp32_to_fp16(-INFINITY);
+
+    valid = std::min(std::max(valid, 0), T_q);
+    if (window_tokens <= 0) {
+        window_tokens = T_q;
+    }
+
+    for (int32_t row = 0; row < T_q; ++row) {
+        ggml_fp16_t * out = dst + static_cast<size_t>(row) * static_cast<size_t>(T_kv);
+        std::fill(out, out + T_kv, neg_inf);
+        if (row >= valid) {
+            out[row] = zero;
+            continue;
+        }
+        const int32_t begin = (row / window_tokens) * window_tokens;
+        const int32_t end   = std::min(valid, begin + window_tokens);
+        std::fill(out + begin, out + end, zero);
+    }
+}
+
+bool encoder_window_attention_enabled() {
+    return !transcribe::env::flag("TRANSCRIBE_QWEN3_ASR_ENC_NO_WINDOW");
+}
+
+namespace {
+
+ggml_tensor * maybe_add_window_mask(ggml_context * ctx, const EncoderTiming & timing, bool use_window) {
+    if (!use_window || !encoder_window_attention_enabled() || timing.window_tokens <= 0 ||
+        timing.T_enc <= timing.window_tokens) {
+        return nullptr;
+    }
+    ggml_tensor * mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, timing.T_enc, timing.T_enc);
+    if (mask == nullptr) {
+        return nullptr;
+    }
+    ggml_set_name(mask, "enc.mask.in");
+    ggml_set_input(mask);
+    return mask;
+}
+
+}  // namespace
 
 std::vector<float> build_sinusoid_pe(int32_t d_model, int32_t length, double max_timescale) {
     std::vector<float> pe(static_cast<size_t>(d_model) * length, 0.0f);
@@ -300,7 +353,8 @@ EncoderBuild build_encoder_graph(ggml_context *         ctx,
                                  const QwenAsrWeights & weights,
                                  const QwenAsrHParams & hp,
                                  const EncoderTiming &  timing,
-                                 bool                   use_flash) {
+                                 bool                   use_flash,
+                                 bool                   use_window) {
     EncoderBuild eb{};
     eb.timing = timing;
 
@@ -382,10 +436,11 @@ EncoderBuild build_encoder_graph(ggml_context *         ctx,
     eb.dumps.pos_add_out = x;
     transcribe::debug::mark_tensor_for_dump(x);
 
-    // ----- 18 encoder blocks (unmasked full attention, see encoder.h) -----
+    // ----- 18 encoder blocks -----
+    eb.mask_in         = maybe_add_window_mask(ctx, timing, use_window);
     const int n_layers = static_cast<int>(weights.enc_blocks.size());
     for (int i = 0; i < n_layers; ++i) {
-        x = build_enc_block(ctx, x, /*mask=*/nullptr, weights.enc_blocks[i], static_cast<int>(d_model),
+        x = build_enc_block(ctx, x, eb.mask_in, weights.enc_blocks[i], static_cast<int>(d_model),
                             static_cast<int>(n_heads), use_flash);
         if (i == 0) {
             named(x, "enc.block.0.out");

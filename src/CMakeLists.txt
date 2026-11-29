@@ -63,6 +63,7 @@ add_library(transcribe
     arch/qwen3_asr/weights.cpp
     arch/qwen3_asr/encoder.cpp
     arch/qwen3_asr/decoder.cpp
+    arch/qwen3_asr/mel_pack.cpp
     # Confucius4-R2T2 is a repackaging of this same encoder/decoder graph, so it
     # ships inside this family rather than as its own plugin: the extra work is
     # package adaptation and text post-processing, not a new network. The

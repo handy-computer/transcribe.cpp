@@ -63,12 +63,23 @@ struct EncoderTiming {
     int32_t T_enc_padded        = 0;  // n_chunks * per_chunk_aftercnn (graph sequence length)
     int32_t T_enc               = 0;  // (n_chunks-1)*per + last_after (real, ragged)
     int32_t aftercnn_lens_total = 0;  // aftercnn(n_mel_frames) — matches T_enc for single-utterance inputs
+    // Attention window in after-CNN tokens: widest_chunk_tokens *
+    // (n_window_infer / (n_window * 2)). 0 or >= T_enc means one window.
+    int32_t window_tokens       = 0;
 };
 
 // Apply the 3x stride-2 pad-1 kernel-3 downsampling formula three times.
 int32_t aftercnn_len(int32_t mel_len);
 
 EncoderTiming compute_encoder_timing(int32_t n_mel_frames, const QwenAsrHParams & hp);
+
+// Fill one [T_kv, T_q] f16 slab of the windowed-attention mask (0 inside a
+// window, -inf between windows). Rows >= `valid` attend only themselves.
+void fill_encoder_window_mask(ggml_fp16_t * dst, int32_t T_kv, int32_t T_q, int32_t window_tokens, int32_t valid);
+
+// True when encoder window attention is enabled (the R2T2 default; overridden
+// by TRANSCRIBE_QWEN3_ASR_ENC_NO_WINDOW=1 for A/B).
+bool encoder_window_attention_enabled();
 
 // Sinusoidal position table, row-major "[length, d_model]" layout.
 // Matches SinusoidsPositionEmbedding: the first d_model/2 channels are
@@ -119,6 +130,9 @@ struct EncoderDumps {
 struct EncoderBuild {
     ggml_tensor * subsample_in = nullptr;  // [d_model, per_chunk_aftercnn, n_chunks]
     ggml_tensor * pos_emb_in   = nullptr;  // [d_model, per_chunk_aftercnn]
+    // Block-diagonal window mask, [T_enc, T_enc] f16, or null when unmasked
+    // (non-R2T2 offline qwen3_asr) or when the utterance fits in one window.
+    ggml_tensor * mask_in      = nullptr;
     ggml_tensor * out          = nullptr;  // [output_dim, T_enc]
     EncoderDumps  dumps{};
     ggml_cgraph * graph = nullptr;
@@ -129,7 +143,8 @@ EncoderBuild build_encoder_graph(ggml_context *         ctx,
                                  const QwenAsrWeights & weights,
                                  const QwenAsrHParams & hp,
                                  const EncoderTiming &  timing,
-                                 bool                   use_flash = false);
+                                 bool                   use_flash  = false,
+                                 bool                   use_window = false);
 
 // ---------------------------------------------------------------------------
 // Batched encoder (offline transcribe_run_batch)

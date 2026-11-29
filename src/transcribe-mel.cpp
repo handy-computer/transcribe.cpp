@@ -53,6 +53,13 @@ namespace {
 constexpr float kLogEps  = 5.9604644775390625e-08f;  // 2^-24
 constexpr float kNormEps = 1.0e-05f;                 // NeMo CONSTANT
 
+// compute_incremental() recomputes only the frames whose centered window
+// still runs off the end -- normally two or three. Below this span the
+// per-frame work is smaller than the cost of starting a thread pool, so the
+// recompute runs on the calling thread; a first call over a long stream, or
+// any call that starts from scratch, is wide enough to parallelize.
+constexpr int kIncrementalThreadMinFrames = 32;
+
 // ---------- Slaney mel scale (matches librosa.filters.mel) ----------
 
 constexpr double kSlaneyFsp      = 200.0 / 3.0;
@@ -351,6 +358,90 @@ MelFrontend::MelFrontend(const MelConfig & cfg) : cfg_(cfg) {
     }
 }
 
+namespace {
+
+// One frame of the fused non-pow2 pipeline: window -> mixed-radix FFT ->
+// power -> mel filterbank dot + log, reading padded[padded_off + t*hop,
+// ... + n_fft) and writing the n_mels values to dst[m * stride].
+//
+// Shared by MelFrontend::compute() and MelFrontend::compute_incremental() so
+// the two are bit-identical by construction.
+struct FusedFrameStepper {
+    const float * padded       = nullptr;
+    size_t        padded_off   = 0;
+    const float * window       = nullptr;
+    int           n_fft        = 0;
+    int           n_freq       = 0;
+    int           n_mels       = 0;
+    int           hop          = 0;
+    const float * fb           = nullptr;
+    const int *   fb_lo        = nullptr;
+    const int *   fb_hi        = nullptr;
+    const float * cos_lut      = nullptr;
+    const float * sin_lut      = nullptr;
+    int           lut_size     = 0;
+    bool          db_mode      = false;
+    double        db_floor     = 1.0e-10;
+    bool          whisper_mode = false;
+
+    struct Scratch {
+        std::vector<float> fft_in;
+        std::vector<float> fft_out;
+        std::vector<float> power;
+    };
+
+    void init_scratch(Scratch & s) const {
+        s.fft_in.assign(2 * static_cast<size_t>(n_fft), 0.0f);
+        s.fft_out.assign(8 * static_cast<size_t>(n_fft), 0.0f);
+        s.power.assign(static_cast<size_t>(n_freq), 0.0f);
+    }
+
+    void frame(int t, Scratch & s, float * dst, size_t stride) const {
+        const size_t start = padded_off + static_cast<size_t>(t) * static_cast<size_t>(hop);
+        for (int n = 0; n < n_fft; ++n) {
+            s.fft_in[n] = padded[start + n] * window[n];
+        }
+        mixed_radix_fft_f32(s.fft_in.data(), n_fft, cos_lut, sin_lut, lut_size, s.fft_out.data());
+        for (int k = 0; k < n_freq; ++k) {
+            const float re = s.fft_out[2 * k];
+            const float im = s.fft_out[2 * k + 1];
+            s.power[k]     = re * re + im * im;
+        }
+        for (int m = 0; m < n_mels; ++m) {
+            const float * fb_row = fb + static_cast<size_t>(m) * n_freq;
+            const int     k_hi   = fb_hi[m];
+            double        sum    = 0.0;
+            int           k      = fb_lo[m];
+            for (; k < k_hi && k < n_freq - 3; k += 4) {
+                sum += static_cast<double>(fb_row[k]) * static_cast<double>(s.power[k]) +
+                       static_cast<double>(fb_row[k + 1]) * static_cast<double>(s.power[k + 1]) +
+                       static_cast<double>(fb_row[k + 2]) * static_cast<double>(s.power[k + 2]) +
+                       static_cast<double>(fb_row[k + 3]) * static_cast<double>(s.power[k + 3]);
+            }
+            for (; k < k_hi; ++k) {
+                sum += static_cast<double>(fb_row[k]) * static_cast<double>(s.power[k]);
+            }
+            float result;
+            if (db_mode) {
+                if (sum < db_floor) {
+                    sum = db_floor;
+                }
+                result = static_cast<float>(10.0 * std::log10(sum));
+            } else if (whisper_mode) {
+                if (sum < 1.0e-10) {
+                    sum = 1.0e-10;
+                }
+                result = static_cast<float>(std::log10(sum));
+            } else {
+                result = static_cast<float>(std::log(sum + static_cast<double>(kLogEps)));
+            }
+            dst[static_cast<size_t>(m) * stride] = result;
+        }
+    }
+};
+
+}  // namespace
+
 int MelFrontend::n_frames_for(size_t n_samples) const {
     if (cfg_.pad_mode == "none") {
         // PyTorch center=False: n_frames = (n - win)/hop + 1.
@@ -385,6 +476,220 @@ int MelFrontend::drop_nemo_padding_frame(std::vector<float> & mel, int n_frames,
     }
     mel.resize(n_mels * static_cast<size_t>(valid));
     return valid;
+}
+
+int MelFrontend::final_frame_count(size_t n_samples) const {
+    const int n_frames = n_frames_for(n_samples);
+    if (cfg_.pad_mode == "none") {
+        return n_frames;
+    }
+    const size_t pad = static_cast<size_t>(cfg_.n_fft / 2);
+    if (n_samples <= pad) {
+        return 0;
+    }
+    const int last = static_cast<int>((n_samples - pad) / static_cast<size_t>(cfg_.hop_length));
+    return std::min(n_frames, last + 1);
+}
+
+bool MelFrontend::supports_incremental() const {
+    const std::string & norm = cfg_.normalize;
+    if (norm != "per_utterance" && norm != "global" && norm != "none") {
+        return false;
+    }
+    if (cfg_.pad_mode == "none" || cfg_.nemo_seq_len_ceil) {
+        return false;
+    }
+    const int n_fft = cfg_.n_fft;
+    if (n_fft <= 0 || (n_fft & (n_fft - 1)) == 0) {
+        return false;
+    }
+    return cfg_.hop_length > 0 && cfg_.win_length > 0 && cfg_.win_length <= n_fft && cfg_.num_mels > 0;
+}
+
+transcribe_status MelFrontend::compute_incremental(MelStreamState &     state,
+                                                   const float *        pcm,
+                                                   size_t               n_samples,
+                                                   std::vector<float> & out_mel,
+                                                   int &                out_n_mels,
+                                                   int &                out_n_frames,
+                                                   int                  n_threads) const {
+    if (pcm == nullptr) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (!supports_incremental()) {
+        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
+    }
+
+    const int  n_fft       = cfg_.n_fft;
+    const int  hop         = cfg_.hop_length;
+    const int  win         = cfg_.win_length;
+    const int  n_mels      = cfg_.num_mels;
+    const int  n_freq      = n_freq_;
+    const int  pad         = n_fft / 2;
+    const bool use_reflect = (cfg_.pad_mode != "constant");
+
+    const int  n_frames  = n_frames_for(n_samples);
+    const int  n_out     = n_frames - 1;
+    const bool keep_last = (cfg_.normalize == "none");
+    const int  emitted   = keep_last ? n_frames : n_out;
+
+    if (n_out <= 0 || (use_reflect && n_samples < static_cast<size_t>(pad + 1))) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
+    if (state.n_mels != n_mels || state.n_fft != n_fft || state.hop != hop || state.win != win ||
+        state.emitted > emitted) {
+        state.clear();
+        state.n_mels     = n_mels;
+        state.n_fft      = n_fft;
+        state.hop        = hop;
+        state.win        = win;
+        state.stable_max = -std::numeric_limits<double>::infinity();
+    }
+
+    if (emitted > state.capacity) {
+        int cap = (state.capacity > 0) ? state.capacity : 4096;
+        while (cap < emitted) {
+            cap *= 2;
+        }
+        std::vector<float> grown(static_cast<size_t>(n_mels) * static_cast<size_t>(cap));
+        for (int m = 0; m < n_mels; ++m) {
+            std::memcpy(grown.data() + static_cast<size_t>(m) * static_cast<size_t>(cap),
+                        state.raw.data() + static_cast<size_t>(m) * static_cast<size_t>(state.capacity),
+                        static_cast<size_t>(state.emitted) * sizeof(float));
+        }
+        state.raw.swap(grown);
+        state.capacity = cap;
+    }
+
+    const int compute_end = keep_last ? n_frames : n_out;
+    const int final       = std::min(final_frame_count(n_samples), compute_end);
+    const int from        = std::min(state.stable, compute_end);
+
+    if (from < compute_end) {
+        const size_t p_from = static_cast<size_t>(from) * static_cast<size_t>(hop);
+        const size_t p_to =
+            static_cast<size_t>(compute_end - 1) * static_cast<size_t>(hop) + static_cast<size_t>(n_fft);
+        std::vector<float> region(p_to - p_from);
+
+        const float  alpha   = cfg_.pre_emphasis;
+        const size_t n       = n_samples;
+        auto         emph_at = [&](size_t k) -> float {
+            return (alpha != 0.0f && k > 0) ? pcm[k] - alpha * pcm[k - 1] : pcm[k];
+        };
+
+        for (size_t i = 0; i < region.size(); ++i) {
+            const size_t j = p_from + i;
+            if (j < static_cast<size_t>(pad)) {
+                region[i] = use_reflect ? emph_at(static_cast<size_t>(pad) - j) : 0.0f;
+            } else if (j < static_cast<size_t>(pad) + n) {
+                region[i] = emph_at(j - static_cast<size_t>(pad));
+            } else {
+                const size_t i_right = j - static_cast<size_t>(pad) - n;
+                region[i]            = use_reflect ? emph_at(n - 2 - i_right) : 0.0f;
+            }
+        }
+
+        std::vector<float> window_f32(static_cast<size_t>(n_fft));
+        for (int i = 0; i < n_fft; ++i) {
+            window_f32[static_cast<size_t>(i)] = static_cast<float>(window_[static_cast<size_t>(i)]);
+        }
+
+        FusedFrameStepper step{};
+        step.padded       = region.data();
+        step.padded_off   = 0;
+        step.window       = window_f32.data();
+        step.n_fft        = n_fft;
+        step.n_freq       = n_freq;
+        step.n_mels       = n_mels;
+        step.hop          = hop;
+        step.fb           = mel_fb_.data();
+        step.fb_lo        = fb_lo_.data();
+        step.fb_hi        = fb_hi_.data();
+        step.cos_lut      = cos_lut_.data();
+        step.sin_lut      = sin_lut_.data();
+        step.lut_size     = static_cast<int>(cos_lut_.size());
+        step.db_mode      = false;
+        step.whisper_mode = (cfg_.normalize != "none");
+
+        int stft_threads = n_threads;
+        if (stft_threads <= 0) {
+            stft_threads = default_n_threads();
+        }
+        stft_threads = std::max(1, std::min(stft_threads, compute_end - from));
+        if (compute_end - from < kIncrementalThreadMinFrames) {
+            stft_threads = 1;
+        }
+
+        const size_t stride     = static_cast<size_t>(state.capacity);
+        auto         write_span = [&](int tid) {
+            FusedFrameStepper::Scratch scratch;
+            step.init_scratch(scratch);
+            for (int t = from + tid; t < compute_end; t += stft_threads) {
+                step.frame(t - from, scratch, state.raw.data() + static_cast<size_t>(t), stride);
+            }
+        };
+        if (stft_threads <= 1) {
+            write_span(0);
+        } else {
+            run_on_threads(stft_threads, write_span);
+        }
+    }
+
+    if (cfg_.normalize == "per_utterance") {
+        for (int t = state.stable; t < final; ++t) {
+            for (int m = 0; m < n_mels; ++m) {
+                const double v = static_cast<double>(state.raw[static_cast<size_t>(m) * state.capacity + t]);
+                if (v > state.stable_max) {
+                    state.stable_max = v;
+                }
+            }
+        }
+    }
+
+    double level_max = state.stable_max;
+    if (cfg_.normalize == "per_utterance") {
+        for (int t = final; t < n_out; ++t) {
+            for (int m = 0; m < n_mels; ++m) {
+                const double v = static_cast<double>(state.raw[static_cast<size_t>(m) * state.capacity + t]);
+                if (v > level_max) {
+                    level_max = v;
+                }
+            }
+        }
+    }
+    const double floor_val =
+        (cfg_.normalize == "per_utterance") ? level_max - 8.0 : static_cast<double>(cfg_.global_log_mel_max) - 8.0;
+
+    out_mel.resize(static_cast<size_t>(n_mels) * static_cast<size_t>(emitted));
+    const int valid = keep_last ? static_cast<int>(n_samples / static_cast<size_t>(hop)) : emitted;
+    for (int m = 0; m < n_mels; ++m) {
+        const float * src = state.raw.data() + static_cast<size_t>(m) * state.capacity;
+        float *       dst = out_mel.data() + static_cast<size_t>(m) * static_cast<size_t>(emitted);
+        if (cfg_.normalize == "none") {
+            const int copy_n = std::min(valid, emitted);
+            for (int t = 0; t < copy_n; ++t) {
+                dst[t] = src[t];
+            }
+            for (int t = copy_n; t < emitted; ++t) {
+                dst[t] = 0.0f;
+            }
+        } else {
+            for (int t = 0; t < emitted; ++t) {
+                double v = static_cast<double>(src[t]);
+                if (v < floor_val) {
+                    v = floor_val;
+                }
+                dst[t] = static_cast<float>((v + 4.0) / 4.0);
+            }
+        }
+    }
+
+    state.stable  = final;
+    state.emitted = emitted;
+    out_n_mels    = n_mels;
+    out_n_frames  = emitted;
+    return TRANSCRIBE_OK;
 }
 
 transcribe_status MelFrontend::compute(const float *        pcm,
@@ -550,54 +855,30 @@ transcribe_status MelFrontend::compute(const float *        pcm,
     if (!n_fft_is_pow2) {
         // Fused worker: window mul → mixed-radix FFT → power → mel
         // matmul + log → log_mel, all fp32, all per-frame on this thread.
-        // Matmul uses a 4-way-unrolled fp64 accumulator for numerical
-        // stability; cast back to fp32 at the log boundary.
+        // The per-frame body lives in FusedFrameStepper so compute_incremental()
+        // runs the identical arithmetic.
+        FusedFrameStepper step{};
+        step.padded       = padded_f32.data();
+        step.window       = window_f32.data();
+        step.n_fft        = n_fft;
+        step.n_freq       = n_freq;
+        step.n_mels       = n_mels;
+        step.hop          = hop;
+        step.fb           = mel_fb_.data();
+        step.fb_lo        = fb_lo_.data();
+        step.fb_hi        = fb_hi_.data();
+        step.cos_lut      = cos_lut_.data();
+        step.sin_lut      = sin_lut_.data();
+        step.lut_size     = static_cast<int>(cos_lut_.size());
+        step.db_mode      = db_mode;
+        step.db_floor     = db_floor;
+        step.whisper_mode = whisper_mode;
+
         auto worker = [&](int tid) {
-            std::vector<float> fft_in(2 * static_cast<size_t>(n_fft), 0.0f);
-            std::vector<float> fft_out(8 * static_cast<size_t>(n_fft), 0.0f);
-            std::vector<float> power_scratch(static_cast<size_t>(n_freq));
+            FusedFrameStepper::Scratch scratch;
+            step.init_scratch(scratch);
             for (int t = tid; t < n_frames; t += stft_threads) {
-                const size_t start = static_cast<size_t>(t) * static_cast<size_t>(hop);
-                for (int n = 0; n < n_fft; ++n) {
-                    fft_in[n] = padded_f32[start + n] * window_f32[n];
-                }
-                mixed_radix_fft_f32(fft_in.data(), n_fft, cos_lut_.data(), sin_lut_.data(),
-                                    static_cast<int>(cos_lut_.size()), fft_out.data());
-                for (int k = 0; k < n_freq; ++k) {
-                    const float re   = fft_out[2 * k];
-                    const float im   = fft_out[2 * k + 1];
-                    power_scratch[k] = re * re + im * im;
-                }
-                for (int m = 0; m < n_mels; ++m) {
-                    const float * fb_row = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
-                    const int     k_hi   = fb_hi_[static_cast<size_t>(m)];
-                    double        sum    = 0.0;
-                    int           k      = fb_lo_[static_cast<size_t>(m)];
-                    for (; k < k_hi && k < n_freq - 3; k += 4) {
-                        sum += static_cast<double>(fb_row[k]) * static_cast<double>(power_scratch[k]) +
-                               static_cast<double>(fb_row[k + 1]) * static_cast<double>(power_scratch[k + 1]) +
-                               static_cast<double>(fb_row[k + 2]) * static_cast<double>(power_scratch[k + 2]) +
-                               static_cast<double>(fb_row[k + 3]) * static_cast<double>(power_scratch[k + 3]);
-                    }
-                    for (; k < k_hi; ++k) {
-                        sum += static_cast<double>(fb_row[k]) * static_cast<double>(power_scratch[k]);
-                    }
-                    float result;
-                    if (db_mode) {
-                        if (sum < db_floor) {
-                            sum = db_floor;
-                        }
-                        result = static_cast<float>(10.0 * std::log10(sum));
-                    } else if (whisper_mode) {
-                        if (sum < 1.0e-10) {
-                            sum = 1.0e-10;
-                        }
-                        result = static_cast<float>(std::log10(sum));
-                    } else {
-                        result = static_cast<float>(std::log(sum + static_cast<double>(kLogEps)));
-                    }
-                    log_mel[static_cast<size_t>(m) * n_frames + t] = result;
-                }
+                step.frame(t, scratch, log_mel.data() + t, static_cast<size_t>(n_frames));
             }
         };
         run_threaded(worker);

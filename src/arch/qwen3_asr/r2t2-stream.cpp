@@ -34,7 +34,9 @@
 
 #include "r2t2-package.h"
 #include "r2t2-text.h"
+#include "transcribe-backend.h"
 #include "transcribe-debug.h"
+#include "transcribe-env.h"
 #include "transcribe-log.h"
 // The public surface this file implements: the ext struct, its kind, and the
 // contract the validation below enforces. Included rather than restated so a
@@ -88,6 +90,13 @@ inline constexpr int64_t k_unfixed_token_num = 5;
 // always applies — kept as a named constant so the branch below reads like the
 // reference it came from rather than being silently dropped.
 inline constexpr bool k_rollback_punctuation = false;
+
+// Speculation on the hold-back: the tokens a tick refuses to commit are the
+// tokens the next tick re-derives, so they are handed to the next decode pass
+// as its draft. TRANSCRIBE_R2T2_NO_DRAFT=1 disables it.
+inline bool draft_enabled() {
+    return !transcribe::env::flag("TRANSCRIBE_R2T2_NO_DRAFT");
+}
 
 // ---------------------------------------------------------------------------
 // Text/token helpers
@@ -148,8 +157,12 @@ transcribe_status encode_with_tag(const Tokenizer & tok, const std::string & tex
 // through a multi-byte character, and committing half a character would put a
 // replacement glyph in the transcript permanently (commitments are
 // append-only). Growing k drops whole tokens from the end until the remainder
-// decodes cleanly.
-std::string decode_rollback_prefix(const Tokenizer & tok, const std::vector<int32_t> & ids, int64_t rollback) {
+// decodes cleanly. When `out_end_index` is provided, receives the exact token
+// cut index `end_index` (0 when empty).
+std::string decode_rollback_prefix(const Tokenizer &            tok,
+                                   const std::vector<int32_t> & ids,
+                                   int64_t                      rollback,
+                                   size_t *                     out_end_index = nullptr) {
     int64_t k = rollback;
     while (true) {
         const int64_t end_index = std::max<int64_t>(0, static_cast<int64_t>(ids.size()) - k);
@@ -158,9 +171,15 @@ std::string decode_rollback_prefix(const Tokenizer & tok, const std::vector<int3
             prefix = r2t2::sanitize_utf8_lossy(tok.decode(ids.data(), static_cast<int>(end_index)));
         }
         if (prefix.find(r2t2::kReplacementChar) == std::string::npos) {
+            if (out_end_index != nullptr) {
+                *out_end_index = static_cast<size_t>(end_index);
+            }
             return prefix;
         }
         if (end_index == 0) {
+            if (out_end_index != nullptr) {
+                *out_end_index = 0;
+            }
             return {};
         }
         ++k;
@@ -266,12 +285,16 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
     }
 
     DecodePassResult        pass;
-    const transcribe_status decode_status =
-        run_decode_pass(cc, st.audio_accum.data(), static_cast<int>(st.audio_accum.size()),
-                        /*params=*/nullptr, suffix_ids.empty() ? nullptr : &suffix_ids, k_max_new_tokens, &pass);
+    const transcribe_status decode_status = run_decode_pass(
+        cc, st.audio_accum.data(), static_cast<int>(st.audio_accum.size()),
+        /*params=*/nullptr, suffix_ids.empty() ? nullptr : &suffix_ids, k_max_new_tokens, &pass,
+        draft_enabled() && !st.draft_tail.empty() ? &st.draft_tail : nullptr, &st.enc_cache, &st.mel_stream,
+        /*kv_reuse=*/true);
     if (decode_status != TRANSCRIBE_OK) {
         return decode_status;
     }
+
+    const bool trace = transcribe::env::flag("TRANSCRIBE_R2T2_TRACE");
 
     std::string generated = r2t2::normalize_punct_by_context(pass.raw_text);
     generated             = r2t2::sanitize_utf8_lossy(generated);
@@ -340,10 +363,41 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
         // which keeps build_stream_prefix returning empty for the ticks that
         // have not produced an envelope yet.
         st.text.clear();
+        // No commit means no commit boundary, so do not seed the next pass at
+        // an unanchored boundary.
+        st.draft_tail.clear();
         out->produced_text = false;
         out->fixed_text.clear();
         return TRANSCRIBE_OK;
     }
+
+    // The next tick's speculation seed: the exact token suffix the NEXT tick
+    // (chunk_id + 1) will re-derive after build_stream_prefix() trims the
+    // committed continuation prefix from `current_ids`. Including initial ticks
+    // (chunk_id + 1 < k_unfixed_chunk_num), short envelopes ("language None<asr_text>"),
+    // and split multi-byte UTF-8 rollback rollouts avoids falling back to serial
+    // plain decoding during silence and utterance onsets.
+    size_t tail_from = 0;
+    if (st.chunk_id + 1 >= k_unfixed_chunk_num) {
+        const int64_t next_k =
+            (k_rollback_punctuation && r2t2::ends_with_rollback_punctuation(st.raw_decoded)) ? 0 : k_unfixed_token_num;
+        std::ignore = decode_rollback_prefix(cm->tok, current_ids, next_k, &tail_from);
+    }
+
+    if (trace) {
+        const auto join = [](const std::vector<int32_t> & v, size_t from) {
+            std::string s;
+            for (size_t i = from; i < v.size(); ++i) {
+                s += std::to_string(v[i]);
+                s += ' ';
+            }
+            return s;
+        };
+        log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG, "r2t2 trace: tick=%lld fixed=%zu gen=[ %s] tail=[ %s]",
+                static_cast<long long>(st.chunk_id), fixed_text.size(), join(pass.gen_ids, 0).c_str(),
+                join(current_ids, tail_from).c_str());
+    }
+    st.draft_tail.assign(current_ids.begin() + static_cast<ptrdiff_t>(tail_from), current_ids.end());
 
     st.language = parsed.language;
     st.text     = r2t2::truncate_at_pipe(parsed.text);
@@ -584,6 +638,12 @@ namespace {
 // loader reported, which prepare_r2t2_metadata sets, rather than on the
 // filename or the tensor layout: the variant string is what the rest of the
 // runtime already uses to distinguish packages of one arch.
+// Release per-stream GPU scratch (KV cache, scheduler, compute_ctx).
+void release_r2t2_stream_gpu(QwenAsrSession * cc) noexcept {
+    cc->kv_cache.free();
+    transcribe::release_compute_scratch(cc->sched, cc->compute_ctx);
+}
+
 bool is_r2t2_model(const QwenAsrModel * cm) {
     return cm != nullptr && cm->variant == k_r2t2_variant;
 }
@@ -713,6 +773,12 @@ transcribe_status r2t2_stream_finalize(transcribe_session * ctx, transcribe_stre
         return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
     }
 
+    struct GpuReleaseGuard {
+        QwenAsrSession * cc;
+
+        ~GpuReleaseGuard() { release_r2t2_stream_gpu(cc); }
+    } gpu_guard{ cc };
+
     R2T2StreamState & st = cc->r2t2;
 
     // Flush the trailing partial chunk through one final decode. Skipping it
@@ -749,6 +815,16 @@ transcribe_status r2t2_stream_finalize(transcribe_session * ctx, transcribe_stre
             cc->stream_family_committed_bytes);
 
     fill_update(cc, update, /*changed=*/false, /*is_final=*/true);
+
+    // Free large per-stream host working buffers while keeping scalar cursors
+    // and published session results intact.
+    st.buffer.clear();
+    st.buffer.shrink_to_fit();
+    st.audio_accum.clear();
+    st.audio_accum.shrink_to_fit();
+    st.enc_cache.clear();
+    st.mel_stream.clear();
+    st.draft_tail.clear();
     return TRANSCRIBE_OK;
 }
 
@@ -756,15 +832,16 @@ void r2t2_stream_reset(transcribe_session * ctx) {
     if (ctx == nullptr) {
         return;
     }
-    auto * cc                         = static_cast<QwenAsrSession *>(ctx);
+    auto * cc = static_cast<QwenAsrSession *>(ctx);
     // Assignment, not a field-by-field clear: the state is plain data with no
     // GPU handles, and re-assigning a fresh instance cannot miss a field the
     // way a hand-written clear list can (the reason clear_result's own list is
     // documented field by field).
-    cc->r2t2                          = R2T2StreamState{};
-    // The KV cache and scheduler are session scratch shared with the offline
-    // path; run_decode_pass resizes and clears the cache per pass, so releasing
-    // them here would only cost the next stream a re-allocation.
+    cc->r2t2  = R2T2StreamState{};
+    // Release KV cache and scheduler scratch immediately on reset/cancel so
+    // abandoned streams do not leave VRAM pinned until the next stream_begin or
+    // session teardown.
+    release_r2t2_stream_gpu(cc);
     cc->stream_family_committed_bytes = 0;
 }
 

@@ -266,6 +266,23 @@ transcribe_apply_warnings(transcribe_prefill_chunk_mask_unit)
 add_test(NAME transcribe_prefill_chunk_mask_unit COMMAND transcribe_prefill_chunk_mask_unit)
 
 # -----------------------------------------------------------------------------
+# KV-cache extension (n_past > 0) parity: a block that extends a cache must
+# reproduce the rows a single-shot prefill of the whole sequence would.
+
+add_executable(transcribe_causal_lm_kv_extension_unit
+    causal_lm_kv_extension_unit.cpp
+    ${CMAKE_SOURCE_DIR}/src/causal_lm/causal_lm.cpp)
+
+target_link_libraries(transcribe_causal_lm_kv_extension_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_causal_lm_kv_extension_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_causal_lm_kv_extension_unit)
+
+add_test(NAME transcribe_causal_lm_kv_extension_unit COMMAND transcribe_causal_lm_kv_extension_unit)
+
+# -----------------------------------------------------------------------------
 # granite_nar BPE CTC pool: in-graph pooled head vs the frame-level reference
 # (pure host, no model)
 
@@ -1623,6 +1640,23 @@ target_include_directories(transcribe_mel_unit PRIVATE
 transcribe_apply_warnings(transcribe_mel_unit)
 
 add_test(NAME transcribe_mel_unit COMMAND transcribe_mel_unit)
+
+# -----------------------------------------------------------------------------
+# Qwen3-ASR mel framing + R2T2 encoder-cache mel bookkeeping (pure host)
+
+add_executable(transcribe_qwen3_asr_mel_pack_unit
+    qwen3_asr_mel_pack_unit.cpp
+    ${CMAKE_SOURCE_DIR}/src/arch/qwen3_asr/mel_pack.cpp)
+
+target_link_libraries(transcribe_qwen3_asr_mel_pack_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_qwen3_asr_mel_pack_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/arch/qwen3_asr)
+
+transcribe_apply_warnings(transcribe_qwen3_asr_mel_pack_unit)
+
+add_test(NAME transcribe_qwen3_asr_mel_pack_unit COMMAND transcribe_qwen3_asr_mel_pack_unit)
 
 # -----------------------------------------------------------------------------
 # Tokenizer decode-only mode unit test

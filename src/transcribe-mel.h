@@ -124,6 +124,30 @@ struct MelConfig {
     bool nemo_seq_len_ceil = false;
 };
 
+// Streaming state for MelFrontend::compute_incremental(). Opaque to
+// callers except for clear(): it holds the raw (pre-normalization)
+// log-mel of every frame the stream has produced, in a fixed-stride
+// [n_mels, capacity] layout, plus the bookkeeping that decides which
+// frames are final. One state belongs to one stream; clear() resets it,
+// and a config change is detected and restarts it.
+struct MelStreamState {
+    std::vector<float> raw;             // [n_mels, capacity], pre-normalization log-mel
+    int                capacity   = 0;  // column stride of `raw`
+    int                n_mels     = 0;  // latched config identity
+    int                n_fft      = 0;
+    int                hop        = 0;
+    int                win        = 0;
+    int                stable     = 0;    // frames [0, stable) are final and counted
+    int                emitted    = 0;    // frames emitted by the previous call
+    double             stable_max = 0.0;  // max over the raw frames [0, stable)
+
+    void clear() {
+        std::vector<float>().swap(raw);
+        capacity = n_mels = n_fft = hop = win = stable = emitted = 0;
+        stable_max                                               = 0.0;
+    }
+};
+
 // Pure C++ log-mel extractor. Construct once, call compute() any
 // number of times. Thread-safety: const after construction; multiple
 // threads may call compute() concurrently.
@@ -172,6 +196,33 @@ class MelFrontend {
     // Frame count for a given audio length, before calling compute().
     // Matches NeMo: floor(n_samples / hop_length) + 1.
     int n_frames_for(size_t n_samples) const;
+
+    // How many of those frames are *final*: their STFT window lies entirely
+    // inside the audio, so extending the buffer cannot change them.
+    //
+    // compute() emits frames with a centered window: frame t is built from
+    // samples [t*hop - n_fft/2, t*hop + n_fft/2]. Whatever the buffer does not
+    // contain yet comes from the pad, and with pad_mode="reflect" the pad is
+    // the signal reflected at the *current* end — so the last frame or two of
+    // every buffer are provisional and move as soon as more samples arrive.
+    // Streaming consumers that carry features across calls — the encoder prefix
+    // cache in arch/qwen3_asr — must cut at this count, not at n_frames_for().
+    int final_frame_count(size_t n_samples) const;
+
+    // Incremental (streaming) extraction: recomputes only the frames that
+    // changed since the previous call and keeps the rest bit-identical to
+    // compute().
+    bool supports_incremental() const;
+
+    // Append `n_samples` of pcm (the whole buffer so far, not the delta)
+    // and emit the normalized mel of its emitted frames.
+    transcribe_status compute_incremental(MelStreamState &     state,
+                                          const float *        pcm,
+                                          size_t               n_samples,
+                                          std::vector<float> & out_mel,
+                                          int &                out_n_mels,
+                                          int &                out_n_frames,
+                                          int                  n_threads = 0) const;
 
     // Drop the trailing center-pad frame NeMo does not count (#252).
     //

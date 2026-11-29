@@ -6,6 +6,7 @@
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "gguf.h"
+#include "mel_pack.h"
 #include "qwen3_asr.h"
 #include "r2t2-package.h"
 #include "r2t2-stream.h"
@@ -622,28 +623,9 @@ transcribe_status encode_language_prefix(const transcribe::Tokenizer & tok,
 
 namespace {  // reopen anon for the rest of the file's helpers.
 
-// Host-side pack [n_mels, T_mel] mel into batched chunks
-// [mel_per_chunk, n_mels, 1, n_chunks]. Chunks shorter than
-// mel_per_chunk are zero-padded.
-void pack_mel_chunks(const float *         mel,  // [n_mels, T_mel]
-                     int                   n_mels,
-                     int                   n_mel_frames,
-                     const EncoderTiming & t,
-                     std::vector<float> &  out) {
-    const size_t per_chunk_elems = static_cast<size_t>(t.mel_per_chunk) * n_mels;
-    out.assign(per_chunk_elems * t.n_chunks, 0.0f);
-
-    for (int c = 0; c < t.n_chunks; ++c) {
-        const int tail = (c == t.n_chunks - 1) ? t.last_chunk_real_mel : t.mel_per_chunk;
-        for (int m = 0; m < n_mels; ++m) {
-            const float * src = mel + static_cast<size_t>(m) * n_mel_frames + static_cast<size_t>(c) * t.mel_per_chunk;
-            float *       dst =
-                out.data() + static_cast<size_t>(c) * per_chunk_elems + static_cast<size_t>(m) * t.mel_per_chunk;
-            std::memcpy(dst, src, tail * sizeof(float));
-            // trailing frames in the tail chunk stay 0.0 (zero pad).
-        }
-    }
-}
+using transcribe::qwen3_asr::copy_mel_prefix;
+using transcribe::qwen3_asr::mel_prefix_matches;
+using transcribe::qwen3_asr::pack_mel_chunks;
 
 // Conv subsampler over `n_chunks` packed mel chunks (pack_mel_chunks layout)
 // into out = [d_model, per_chunk_aftercnn, n_chunks], in passes of
@@ -723,7 +705,11 @@ transcribe_status run_decode_pass(transcribe_session *          session,
                                   const transcribe_run_params * params,
                                   const std::vector<int32_t> *  suffix_ids,
                                   int                           max_new_tokens,
-                                  DecodePassResult *            out) {
+                                  DecodePassResult *            out,
+                                  const std::vector<int32_t> *  draft_seed,
+                                  EncoderPrefixCache *          enc_cache,
+                                  transcribe::MelStreamState *  mel_stream,
+                                  bool                          kv_reuse) {
     if (session == nullptr || pcm == nullptr || n_samples <= 0 || out == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -749,12 +735,20 @@ transcribe_status run_decode_pass(transcribe_session *          session,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: model has no MelFrontend");
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    const int64_t t_mel_start  = ggml_time_us();
-    int           mel_n_mels   = 0;
-    int           mel_n_frames = 0;
-    if (const transcribe_status mst =
+    const int64_t                t_mel_start  = ggml_time_us();
+    int                          mel_n_mels   = 0;
+    int                          mel_n_frames = 0;
+    transcribe_status            mst          = TRANSCRIBE_OK;
+    transcribe::MelStreamState * stream =
+        (mel_stream != nullptr && !transcribe::env::flag("TRANSCRIBE_R2T2_NO_MEL_CACHE")) ? mel_stream : nullptr;
+    if (stream != nullptr && cm->mel->supports_incremental()) {
+        mst = cm->mel->compute_incremental(*stream, pcm, static_cast<size_t>(n_samples), cc->mel_buf, mel_n_mels,
+                                           mel_n_frames, cc->n_threads);
+    } else {
+        mst =
             cm->mel->compute(pcm, static_cast<size_t>(n_samples), cc->mel_buf, mel_n_mels, mel_n_frames, cc->n_threads);
-        mst != TRANSCRIBE_OK) {
+    }
+    if (mst != TRANSCRIBE_OK) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: MelFrontend::compute failed (%s)",
                 transcribe_status_string(mst));
         return mst;
@@ -796,6 +790,70 @@ transcribe_status run_decode_pass(transcribe_session *          session,
         return TRANSCRIBE_ERR_INPUT_TOO_LONG;
     }
 
+    // Encoder prefix reuse (R2T2 streaming) + windowed attention (R2T2).
+    const bool           use_enc_window = (cm->variant == k_r2t2_variant) && encoder_window_attention_enabled();
+    EncoderPrefixCache * cache =
+        (enc_cache != nullptr && !transcribe::env::flag("TRANSCRIBE_R2T2_NO_ENC_CACHE")) ? enc_cache : nullptr;
+
+    const int32_t tokens_per_window = timing.window_tokens;
+    const int32_t frames_per_window = (tokens_per_window > 0 && timing.per_chunk_aftercnn > 0) ?
+                                          (tokens_per_window / timing.per_chunk_aftercnn) * timing.mel_per_chunk :
+                                          0;
+
+    int32_t cached_tokens = 0;
+    if (cache != nullptr && frames_per_window > 0 && use_enc_window && cache->tokens > 0 &&
+        cache->n_mels == mel_n_mels && cache->tokens % tokens_per_window == 0 &&
+        cache->frames == (cache->tokens / tokens_per_window) * frames_per_window && cache->frames <= mel_n_frames &&
+        cache->rows.size() == static_cast<size_t>(cache->tokens) * static_cast<size_t>(cm->hparams.enc_output_dim) &&
+        mel_prefix_matches(cache->mel, cache->frames, cc->mel_buf.data(), mel_n_frames, mel_n_mels)) {
+        cached_tokens = cache->tokens;
+    }
+    const bool cache_hit = cached_tokens > 0;
+
+    if (cache != nullptr && !cache_hit && cache->tokens > 0) {
+        int32_t moved = 0, first_moved = -1, last_moved = -1;
+        if (cache->mel.size() == static_cast<size_t>(cache->n_mels) * cache->frames && cache->n_mels == mel_n_mels &&
+            cache->frames <= mel_n_frames) {
+            for (int32_t f = 0; f < cache->frames; ++f) {
+                bool differs = false;
+                for (int32_t m = 0; m < cache->n_mels && !differs; ++m) {
+                    differs = cache->mel[static_cast<size_t>(m) * cache->frames + f] !=
+                              cc->mel_buf[static_cast<size_t>(m) * mel_n_frames + f];
+                }
+                if (differs) {
+                    if (first_moved < 0) {
+                        first_moved = f;
+                    }
+                    last_moved = f;
+                    ++moved;
+                }
+            }
+        }
+        log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG,
+                "qwen3_asr run: encoder cache miss — cached %d tok / %d frames, mel %d x %d vs %d x %d, "
+                "%d of %d cached frames moved (first %d, last %d)",
+                cache->tokens, cache->frames, cache->n_mels, cache->frames, mel_n_mels, mel_n_frames, moved,
+                cache->frames, first_moved, last_moved);
+    }
+
+    int32_t       tail_frame0 = 0;
+    int32_t       tail_frames = mel_n_frames;
+    EncoderTiming enc_timing  = timing;
+    if (cache_hit) {
+        const int32_t       cand_frame0 = (cached_tokens / tokens_per_window) * frames_per_window;
+        const EncoderTiming cand        = compute_encoder_timing(mel_n_frames - cand_frame0, cm->hparams);
+        if (cand.T_enc == timing.T_enc - cached_tokens) {
+            tail_frame0 = cand_frame0;
+            tail_frames = mel_n_frames - cand_frame0;
+            enc_timing  = cand;
+        } else {
+            log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG, "qwen3_asr run: encoder cache dropped — tail timing %d != %d - %d",
+                    cand.T_enc, timing.T_enc, cached_tokens);
+            cached_tokens = 0;
+        }
+    }
+    const bool enc_tail = tail_frames > 0;
+
     // Reset per-call compute state. The phase timers below break out
     // per-run cost (graph build, sched alloc, uploads, prefill compute)
     // that the public transcribe_timings (mel/encode/decode) doesn't
@@ -835,51 +893,69 @@ transcribe_status run_decode_pass(transcribe_session *          session,
         }
     }
 
-    // Conv subsampler, in passes of up to kConvPassChunks chunks.
-    std::vector<float> subsample_host;
-    int64_t            t_subsample_us = 0;
-    {
-        std::vector<float> mel_batched;
-        pack_mel_chunks(cc->mel_buf.data(), mel_n_mels, mel_n_frames, timing, mel_batched);
-        const int64_t t_sub0 = ggml_time_us();
-        if (const transcribe_status st = run_subsample(cc, cm, mel_batched.data(), timing.n_chunks, subsample_host);
-            st != TRANSCRIBE_OK) {
-            return st;
+    EncoderBuild eb{};
+    int64_t      t_subsample_us = 0;
+    if (enc_tail) {
+        // Conv subsampler over the uncached tail chunks, in passes of up to kConvPassChunks chunks.
+        std::vector<float> subsample_host;
+        {
+            std::vector<float> mel_batched;
+            pack_mel_chunks(cc->mel_buf.data(), mel_n_mels, mel_n_frames, enc_timing, mel_batched, tail_frame0);
+            const int64_t t_sub0 = ggml_time_us();
+            if (const transcribe_status st =
+                    run_subsample(cc, cm, mel_batched.data(), enc_timing.n_chunks, subsample_host);
+                st != TRANSCRIBE_OK) {
+                return st;
+            }
+            t_subsample_us = ggml_time_us() - t_sub0;
         }
-        t_subsample_us = ggml_time_us() - t_sub0;
+
+        // Build encoder graph.
+        eb = build_encoder_graph(cc->compute_ctx, cm->weights, cm->hparams, enc_timing, cc->encoder_use_flash,
+                                 use_enc_window);
+        if (eb.graph == nullptr || eb.out == nullptr) {
+            return TRANSCRIBE_ERR_GGUF;
+        }
+
+        // Allocate + compute encoder graph.
+        ggml_backend_sched_reset(cc->sched);
+        if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, eb.graph, "qwen3_asr")) {
+            transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                                "qwen3_asr run: encoder graph allocation failed — out of memory.");
+            return TRANSCRIBE_ERR_OOM;
+        }
+
+        ggml_backend_tensor_set(eb.subsample_in, subsample_host.data(), 0, subsample_host.size() * sizeof(float));
+
+        // Positional embedding.
+        {
+            std::vector<float> pe = build_sinusoid_pe(cm->hparams.enc_d_model, enc_timing.per_chunk_aftercnn);
+            ggml_backend_tensor_set(eb.pos_emb_in, pe.data(), 0, pe.size() * sizeof(float));
+        }
+
+        // Windowed-attention mask (null when non-R2T2 or single window).
+        if (eb.mask_in != nullptr) {
+            std::vector<ggml_fp16_t> mask(static_cast<size_t>(enc_timing.T_enc) *
+                                          static_cast<size_t>(enc_timing.T_enc));
+            fill_encoder_window_mask(mask.data(), enc_timing.T_enc, enc_timing.T_enc, enc_timing.window_tokens,
+                                     enc_timing.T_enc);
+            ggml_backend_tensor_set(eb.mask_in, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+        }
+
+        transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
+
+        const int64_t t_enc_start = ggml_time_us();
+        t_enc_build_us            = t_enc_start - t_enc_build_start - t_subsample_us;
+        if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder graph compute failed (%d)",
+                    static_cast<int>(gs));
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        cc->t_encode_us = ggml_time_us() - t_enc_start + t_subsample_us;
+    } else {
+        cc->t_encode_us = 0;
+        t_enc_build_us  = 0;
     }
-
-    // Build encoder graph.
-    EncoderBuild eb = build_encoder_graph(cc->compute_ctx, cm->weights, cm->hparams, timing, cc->encoder_use_flash);
-    if (eb.graph == nullptr || eb.out == nullptr) {
-        return TRANSCRIBE_ERR_GGUF;
-    }
-
-    // Allocate + compute encoder graph.
-    ggml_backend_sched_reset(cc->sched);
-    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, eb.graph, "qwen3_asr")) {
-        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                            "qwen3_asr run: encoder graph allocation failed — out of memory.");
-        return TRANSCRIBE_ERR_OOM;
-    }
-
-    ggml_backend_tensor_set(eb.subsample_in, subsample_host.data(), 0, subsample_host.size() * sizeof(float));
-
-    // Positional embedding.
-    {
-        std::vector<float> pe = build_sinusoid_pe(cm->hparams.enc_d_model, timing.per_chunk_aftercnn);
-        ggml_backend_tensor_set(eb.pos_emb_in, pe.data(), 0, pe.size() * sizeof(float));
-    }
-
-    transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
-
-    const int64_t t_enc_start = ggml_time_us();
-    t_enc_build_us            = t_enc_start - t_enc_build_start - t_subsample_us;
-    if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder graph compute failed (%d)", static_cast<int>(gs));
-        return TRANSCRIBE_ERR_BACKEND;
-    }
-    cc->t_encode_us = ggml_time_us() - t_enc_start + t_subsample_us;
 
     // Dump encoder intermediates.
     auto try_dump = [](const char * name, ggml_tensor * t, const char * stage) {
@@ -898,16 +974,56 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     try_dump("enc.ln_post.out", eb.dumps.ln_post_out, "enc.ln_post");
     try_dump("enc.proj.out", eb.dumps.proj_out, "enc.proj");
 
-    // Read encoder output to host for the LM prefill. The graph already
-    // dropped the aftercnn pad rows (see encoder.cpp), so eb.out is exactly
-    // [d_enc, T_enc] — the reference's `padded_embed[padded_mask_after_cnn]`
-    // shape.
-    const int d_enc = static_cast<int>(eb.out->ne[0]);
-    const int T_enc = static_cast<int>(eb.out->ne[1]);
+    // Read encoder output to host for the LM prefill.
+    const int d_enc = static_cast<int>(cm->hparams.enc_output_dim);
+    const int T_enc = static_cast<int>(enc_timing.T_enc) + cached_tokens;
+    if (T_enc != timing.T_enc) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder cache arithmetic is inconsistent (%d + %d != %d)",
+                static_cast<int>(enc_timing.T_enc), cached_tokens, timing.T_enc);
+        return TRANSCRIBE_ERR_GGUF;
+    }
     cc->enc_host.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc));
     const int64_t t_d2h_start = ggml_time_us();
-    ggml_backend_tensor_get(eb.out, cc->enc_host.data(), 0, cc->enc_host.size() * sizeof(float));
+    if (cached_tokens > 0) {
+        std::memcpy(cc->enc_host.data(), cache->rows.data(),
+                    static_cast<size_t>(cached_tokens) * static_cast<size_t>(d_enc) * sizeof(float));
+    }
+    if (enc_tail) {
+        ggml_backend_tensor_get(eb.out,
+                                cc->enc_host.data() + static_cast<size_t>(cached_tokens) * static_cast<size_t>(d_enc),
+                                0, static_cast<size_t>(enc_timing.T_enc) * static_cast<size_t>(d_enc) * sizeof(float));
+    }
     t_enc_d2h_us = ggml_time_us() - t_d2h_start;
+
+    if (cache != nullptr) {
+        const int32_t final_frames  = cm->mel->final_frame_count(static_cast<size_t>(n_samples));
+        const int32_t final_windows = (frames_per_window > 0) ? std::max(0, final_frames / frames_per_window) : 0;
+        int32_t       complete      = (frames_per_window > 0) ? (T_enc / tokens_per_window) * tokens_per_window : 0;
+        complete                    = std::min(complete, final_windows * tokens_per_window);
+        if (complete <= 0) {
+            cache->clear();
+        } else {
+            const int32_t keep_rows = std::min(cached_tokens, complete);
+            const int32_t new_rows  = complete - keep_rows;
+            const int32_t frames    = (complete / tokens_per_window) * frames_per_window;
+            const size_t  want_mel  = static_cast<size_t>(mel_n_mels) * static_cast<size_t>(frames);
+
+            cache->rows.resize(static_cast<size_t>(complete) * static_cast<size_t>(d_enc));
+            if (new_rows > 0) {
+                std::memcpy(cache->rows.data() + static_cast<size_t>(keep_rows) * static_cast<size_t>(d_enc),
+                            cc->enc_host.data() + static_cast<size_t>(keep_rows) * static_cast<size_t>(d_enc),
+                            static_cast<size_t>(new_rows) * static_cast<size_t>(d_enc) * sizeof(float));
+            }
+            if (!cache_hit || cache->n_mels != mel_n_mels || cache->frames != frames || cache->mel.size() != want_mel) {
+                copy_mel_prefix(cc->mel_buf.data(), mel_n_frames, mel_n_mels, frames, cache->mel);
+                cache->n_mels = mel_n_mels;
+            }
+            cache->frames = frames;
+            cache->tokens = complete;
+        }
+        cache->reused_tokens  = cached_tokens;
+        cache->encoded_tokens = T_enc - cached_tokens;
+    }
 
     // Decode phase begins. t_dec_start covers prompt + KV init + prefill
     // build/compute + step loop (prefill is part of "decode" to users).
@@ -958,6 +1074,18 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     if (want_n_ctx > ceiling) {
         want_n_ctx = ceiling;
     }
+
+    // Cross-tick KV continuation (R2T2 streaming).
+    const bool kv_realloc   = (cc->kv_cache.ctx == nullptr || cc->kv_cache.n_ctx < want_n_ctx);
+    int        kv_reuse_len = 0;
+    if (kv_reuse && !transcribe::env::flag("TRANSCRIBE_R2T2_NO_KV_REUSE") && cache_hit && cached_tokens > 0 &&
+        !kv_realloc && !transcribe::debug::enabled()) {
+        kv_reuse_len = prefix_len + std::min<int32_t>(cached_tokens, T_enc - 1);
+        if (cc->kv_cache.n < kv_reuse_len) {
+            kv_reuse_len = 0;
+        }
+    }
+
     if (cc->kv_cache.ctx != nullptr && cc->kv_cache.n_ctx < want_n_ctx) {
         cc->kv_cache.free();
     }
@@ -976,7 +1104,7 @@ transcribe_status run_decode_pass(transcribe_session *          session,
                                 cm->hparams.dec_n_layers);
             return TRANSCRIBE_ERR_OOM;
         }
-    } else {
+    } else if (kv_reuse_len == 0) {
         // Clear stale positions for a fresh prefill.
         if (cc->kv_cache.buffer != nullptr) {
             ggml_backend_buffer_clear(cc->kv_cache.buffer, 0);
@@ -990,10 +1118,20 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     // position before the last FFN (llama.cpp's inp_out_ids trick, ~25 ms).
     const bool   dumps_on   = transcribe::debug::enabled();
     const bool   slice_last = !dumps_on;
-    PrefillBuild pb = build_prefill_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, T_prompt, T_enc,
-                                          prefix_len, suffix_len,
-                                          /*use_flash=*/cc->decoder_use_flash, slice_last);
+    const int    audio_skip = kv_reuse_len > 0 ? (kv_reuse_len - prefix_len) : 0;
+    const int    T_enc_tail = T_enc - audio_skip;
+    const int    T_graph    = T_prompt - kv_reuse_len;
+    PrefillBuild pb = build_prefill_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, T_prompt, T_enc_tail,
+                                          kv_reuse_len > 0 ? 0 : prefix_len, suffix_len,
+                                          /*use_flash=*/cc->decoder_use_flash, slice_last, /*kv_batch_slot=*/0,
+                                          /*kv_n_batch=*/1, /*n_past=*/kv_reuse_len);
     if (pb.graph == nullptr || pb.out == nullptr) {
+        return TRANSCRIBE_ERR_GGUF;
+    }
+    if (pb.T_graph != T_graph) {
+        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                            "qwen3_asr run: prefill geometry %d != %d (T_prompt=%d, n_past=%d)", pb.T_graph, T_graph,
+                            T_prompt, kv_reuse_len);
         return TRANSCRIBE_ERR_GGUF;
     }
 
@@ -1009,28 +1147,22 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     }
 
     // Upload prefill inputs.
-    ggml_backend_tensor_set(pb.input_ids_in, prompt_ids.data(), 0, prompt_ids.size() * sizeof(int32_t));
-    ggml_backend_tensor_set(pb.enc_out_in, cc->enc_host.data(), 0, cc->enc_host.size() * sizeof(float));
+    ggml_backend_tensor_set(pb.input_ids_in, prompt_ids.data() + (T_prompt - T_graph), 0,
+                            static_cast<size_t>(T_graph) * sizeof(int32_t));
+    ggml_backend_tensor_set(pb.enc_out_in, cc->enc_host.data() + static_cast<size_t>(audio_skip) * d_enc, 0,
+                            static_cast<size_t>(T_enc_tail) * d_enc * sizeof(float));
 
     {
-        std::vector<int32_t> positions(T_prompt);
-        for (int i = 0; i < T_prompt; ++i) {
-            positions[i] = i;
+        std::vector<int32_t> positions(T_graph);
+        for (int i = 0; i < T_graph; ++i) {
+            positions[i] = kv_reuse_len + i;
         }
         ggml_backend_tensor_set(pb.positions_in, positions.data(), 0, positions.size() * sizeof(int32_t));
     }
 
     {
-        // Causal mask in F16 (matches pb.mask_in): row r col c is 0 if c <= r,
-        // else -inf, row-major. F16 upload avoids a per-layer ggml_cast.
-        const ggml_fp16_t        mask_zero    = ggml_fp32_to_fp16(0.0f);
-        const ggml_fp16_t        mask_neg_inf = ggml_fp32_to_fp16(-INFINITY);
-        std::vector<ggml_fp16_t> mask(static_cast<size_t>(T_prompt) * T_prompt, mask_neg_inf);
-        for (int r = 0; r < T_prompt; ++r) {
-            for (int c = 0; c <= r; ++c) {
-                mask[static_cast<size_t>(r) * T_prompt + c] = mask_zero;
-            }
-        }
+        std::vector<ggml_fp16_t> mask(static_cast<size_t>(T_prompt) * T_graph);
+        causal_lm::fill_prefill_chunk_mask(mask.data(), T_prompt, T_graph, kv_reuse_len);
         ggml_backend_tensor_set(pb.mask_in, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
     }
 
@@ -1084,16 +1216,36 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     const int32_t eos_id   = cm->hparams.eos_token_id;
     int           cur_past = T_prompt;
 
-    // Build the step graph ONCE and reuse every step, sized for the actual
-    // workload (T_prompt written + up to max_new generated). Metal's flash-attn
-    // kernels dispatch ~30% faster (M4 Max) when K/V ne[1] is a power of 2, so
-    // round up; floor of 1024 (smaller just hits the slow-misaligned branch).
+    // params->spec_k_drafts: -1 = family default (=0, disabled), 0 = disabled,
+    // 1..QWEN3_ASR_SPEC_K_MAX = explicit draft length. `draft_seed` (streaming)
+    // supplies a precomputed tail seed and overrides params.
+    constexpr int QWEN3_ASR_SPEC_K_MAX = 8;
+    int           k_drafts             = 0;
+    if (params != nullptr &&
+        params->struct_size >= offsetof(transcribe_run_params, spec_k_drafts) + sizeof(params->spec_k_drafts)) {
+        const int requested = params->spec_k_drafts;
+        if (requested == 0) {
+            k_drafts = 0;
+        } else if (requested > 0) {
+            k_drafts = std::min(requested, QWEN3_ASR_SPEC_K_MAX);
+        }
+    }
+    const bool seeded = draft_seed != nullptr && !draft_seed->empty();
+    if (seeded) {
+        k_drafts = std::min(static_cast<int>(draft_seed->size()), QWEN3_ASR_SPEC_K_MAX);
+    }
+
+    // Build the step (or verify) graph ONCE and reuse every step, sized for
+    // the actual workload (T_prompt written + up to max_new generated + k_drafts).
     int max_n_kv = 1024;
-    while (max_n_kv < T_prompt + max_new) {
+    while (max_n_kv < T_prompt + max_new + k_drafts) {
         max_n_kv *= 2;
     }
     if (max_n_kv > cc->kv_cache.n_ctx) {
         max_n_kv = cc->kv_cache.n_ctx;
+    }
+    if (k_drafts > 0 && T_prompt + max_new + k_drafts > max_n_kv) {
+        k_drafts = 0;
     }
     const int64_t t_step_build_start = ggml_time_us();
     if (cc->compute_ctx != nullptr) {
@@ -1113,13 +1265,23 @@ transcribe_status run_decode_pass(transcribe_session *          session,
             return TRANSCRIBE_ERR_OOM;
         }
     }
-    StepBuild sb = build_step_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, max_n_kv,
-                                    /*use_flash=*/cc->decoder_use_flash);
-    if (sb.graph == nullptr || sb.out == nullptr) {
-        return TRANSCRIBE_ERR_GGUF;
+    StepBuild   sb{};
+    VerifyBuild vb{};
+    if (k_drafts == 0) {
+        sb = build_step_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, max_n_kv,
+                              /*use_flash=*/cc->decoder_use_flash);
+        if (sb.graph == nullptr || sb.out == nullptr) {
+            return TRANSCRIBE_ERR_GGUF;
+        }
+    } else {
+        vb = build_verify_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, /*T_verify=*/k_drafts + 1,
+                                max_n_kv, /*use_flash=*/cc->decoder_use_flash);
+        if (vb.graph == nullptr || vb.out == nullptr) {
+            return TRANSCRIBE_ERR_GGUF;
+        }
     }
     ggml_backend_sched_reset(cc->sched);
-    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, sb.graph, "qwen3_asr")) {
+    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, k_drafts == 0 ? sb.graph : vb.graph, "qwen3_asr")) {
         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                             "qwen3_asr step: decode graph allocation failed — out of memory. "
                             "Lower transcribe_session_params.n_ctx or shorten the audio.");
@@ -1139,46 +1301,150 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     int64_t       t_step_get_us     = 0;
     const int64_t t_step_loop_start = ggml_time_us();
     bool          repeating         = false;
-    while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new && cur_past + 1 <= max_n_kv) {
-        const int64_t t_set0 = ggml_time_us();
+    int           n_graph_runs      = 0;
+    if (k_drafts == 0) {
+        while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new && cur_past + 1 <= max_n_kv) {
+            const int64_t t_set0 = ggml_time_us();
 
-        ggml_backend_tensor_set(sb.input_id_in, &next_tok, 0, sizeof(int32_t));
-        const int32_t pos_val = cur_past;
-        ggml_backend_tensor_set(sb.position_in, &pos_val, 0, sizeof(int32_t));
-        const int64_t kv_idx_val = cur_past;
-        ggml_backend_tensor_set(sb.kv_idx_in, &kv_idx_val, 0, sizeof(int64_t));
+            ggml_backend_tensor_set(sb.input_id_in, &next_tok, 0, sizeof(int32_t));
+            const int32_t pos_val = cur_past;
+            ggml_backend_tensor_set(sb.position_in, &pos_val, 0, sizeof(int32_t));
+            const int64_t kv_idx_val = cur_past;
+            ggml_backend_tensor_set(sb.kv_idx_in, &kv_idx_val, 0, sizeof(int64_t));
 
-        // Mask: mark the newly-added position as attendable. Positions
-        // [0, cur_past) were zeroed in prior iterations; just set the
-        // new one. (On iter 0, zero everything in [0, cur_past].)
-        if (cur_past == T_prompt) {
-            std::fill(step_mask.begin(), step_mask.begin() + cur_past + 1, mask_zero);
-        } else {
-            step_mask[cur_past] = mask_zero;
+            if (cur_past == T_prompt) {
+                std::fill(step_mask.begin(), step_mask.begin() + cur_past + 1, mask_zero);
+            } else {
+                step_mask[cur_past] = mask_zero;
+            }
+            ggml_backend_tensor_set(sb.mask_in, step_mask.data(), 0,
+                                    static_cast<size_t>(max_n_kv) * sizeof(ggml_fp16_t));
+
+            const int64_t t_set1 = ggml_time_us();
+            t_step_set_us += t_set1 - t_set0;
+
+            if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, sb.graph);
+                gs != GGML_STATUS_SUCCESS) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: graph compute failed (%d)", static_cast<int>(gs));
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            const int64_t t_comp1 = ggml_time_us();
+            t_step_comp_us += t_comp1 - t_set1;
+            ++n_graph_runs;
+
+            int32_t argmax_tok = 0;
+            ggml_backend_tensor_get(sb.out, &argmax_tok, 0, sizeof(int32_t));
+            next_tok = argmax_tok;
+            generated_ids.push_back(next_tok);
+            cur_past += 1;
+            cc->kv_cache.n    = cur_past + 1;
+            cc->kv_cache.head = cur_past + 1;
+            t_step_get_us += ggml_time_us() - t_comp1;
+            if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
+                repeating = true;
+                break;
+            }
         }
-        ggml_backend_tensor_set(sb.mask_in, step_mask.data(), 0, static_cast<size_t>(max_n_kv) * sizeof(ggml_fp16_t));
+    } else {
+        const int T_verify = k_drafts + 1;
 
-        const int64_t t_set1 = ggml_time_us();
-        t_step_set_us += t_set1 - t_set0;
+        std::vector<int32_t> all_ids;
+        all_ids.reserve(static_cast<size_t>(T_prompt) + max_new);
+        all_ids.insert(all_ids.end(), prompt_ids.begin(), prompt_ids.end());
+        all_ids.push_back(next_tok);
 
-        if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, sb.graph); gs != GGML_STATUS_SUCCESS) {
-            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: graph compute failed (%d)", static_cast<int>(gs));
-            return TRANSCRIBE_ERR_BACKEND;
+        std::unordered_map<int32_t, int> last_pos_by_tok;
+        last_pos_by_tok.reserve(static_cast<size_t>(T_prompt) + max_new);
+        for (int p = 0; p < T_prompt; ++p) {
+            last_pos_by_tok[prompt_ids[static_cast<size_t>(p)]] = p;
         }
-        const int64_t t_comp1 = ggml_time_us();
-        t_step_comp_us += t_comp1 - t_set1;
 
-        int32_t argmax_tok = 0;
-        ggml_backend_tensor_get(sb.out, &argmax_tok, 0, sizeof(int32_t));
-        next_tok = argmax_tok;
-        generated_ids.push_back(next_tok);
-        cur_past += 1;
-        cc->kv_cache.n    = cur_past + 1;
-        cc->kv_cache.head = cur_past + 1;
-        t_step_get_us += ggml_time_us() - t_comp1;
-        if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
-            repeating = true;
-            break;
+        std::vector<int32_t>     in_ids(T_verify, 0);
+        std::vector<int32_t>     positions(T_verify, 0);
+        std::vector<int64_t>     kv_idxs(T_verify, 0);
+        std::vector<ggml_fp16_t> verify_mask(static_cast<size_t>(max_n_kv) * T_verify, mask_neg_inf);
+        std::vector<int32_t>     predicted(T_verify, 0);
+        int                      seed_pos = 0;
+
+        while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new &&
+               cur_past + T_verify <= max_n_kv) {
+            const int64_t t_set0 = ggml_time_us();
+
+            const auto it           = last_pos_by_tok.find(next_tok);
+            const int  draft_origin = (it != last_pos_by_tok.end()) ? it->second : -1;
+
+            in_ids[0]    = next_tok;
+            positions[0] = cur_past;
+            kv_idxs[0]   = cur_past;
+            for (int c = 1; c < T_verify; ++c) {
+                const int  seed_index = seed_pos + c;
+                const int  src        = (draft_origin >= 0) ? (draft_origin + c) : -1;
+                const bool from_seed  = seeded && seed_index < static_cast<int>(draft_seed->size());
+                in_ids[c] = from_seed ? (*draft_seed)[static_cast<size_t>(seed_index)] :
+                            (src >= 0 && src < static_cast<int>(all_ids.size())) ? all_ids[static_cast<size_t>(src)] :
+                                                                                   next_tok;
+                positions[c] = cur_past + c;
+                kv_idxs[c]   = cur_past + c;
+            }
+
+            std::fill(verify_mask.begin(), verify_mask.end(), mask_neg_inf);
+            for (int c = 0; c < T_verify; ++c) {
+                std::fill(verify_mask.begin() + static_cast<size_t>(c) * max_n_kv,
+                          verify_mask.begin() + static_cast<size_t>(c) * max_n_kv + cur_past + c + 1, mask_zero);
+            }
+
+            ggml_backend_tensor_set(vb.input_ids_in, in_ids.data(), 0, static_cast<size_t>(T_verify) * sizeof(int32_t));
+            ggml_backend_tensor_set(vb.positions_in, positions.data(), 0,
+                                    static_cast<size_t>(T_verify) * sizeof(int32_t));
+            ggml_backend_tensor_set(vb.kv_idx_in, kv_idxs.data(), 0, static_cast<size_t>(T_verify) * sizeof(int64_t));
+            ggml_backend_tensor_set(vb.mask_in, verify_mask.data(), 0, verify_mask.size() * sizeof(ggml_fp16_t));
+
+            const int64_t t_set1 = ggml_time_us();
+            t_step_set_us += t_set1 - t_set0;
+
+            if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, vb.graph);
+                gs != GGML_STATUS_SUCCESS) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr verify: graph compute failed (%d)",
+                        static_cast<int>(gs));
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+            const int64_t t_comp1 = ggml_time_us();
+            t_step_comp_us += t_comp1 - t_set1;
+            ++n_graph_runs;
+
+            ggml_backend_tensor_get(vb.out, predicted.data(), 0, static_cast<size_t>(T_verify) * sizeof(int32_t));
+
+            last_pos_by_tok[next_tok] = cur_past;
+            int n_commit              = 0;
+            for (int i = 0; i < T_verify; ++i) {
+                if (i > 0 && predicted[i - 1] != in_ids[i]) {
+                    break;
+                }
+                const int32_t tok = predicted[i];
+                next_tok          = tok;
+                generated_ids.push_back(tok);
+                all_ids.push_back(tok);
+                ++n_commit;
+                if (tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
+                    repeating = true;
+                    break;
+                }
+                if (tok == eos_id || static_cast<int32_t>(generated_ids.size()) >= max_new) {
+                    break;
+                }
+            }
+            for (int j = 0; j + 1 < n_commit; ++j) {
+                last_pos_by_tok[all_ids[all_ids.size() - static_cast<size_t>(n_commit) + j]] = cur_past + 1 + j;
+            }
+
+            cur_past += n_commit;
+            seed_pos += n_commit;
+            cc->kv_cache.n    = cur_past + 1;
+            cc->kv_cache.head = cur_past + 1;
+            t_step_get_us += ggml_time_us() - t_comp1;
+            if (repeating) {
+                break;
+            }
         }
     }
     t_step_loop_us = ggml_time_us() - t_step_loop_start;
@@ -1224,8 +1490,9 @@ transcribe_status run_decode_pass(transcribe_session *          session,
                 "  enc_build        %8.2f ms  (graph + sched + uploads)\n"
                 "  enc_compute      %8.2f ms\n"
                 "  enc_d2h          %8.2f ms  (%d floats)\n"
+                "  enc_cache        %8d     tokens reused, %d encoded\n"
                 "  prefill_build    %8.2f ms  (kv_init + prompt + graph + sched + uploads)\n"
-                "  prefill_compute  %8.2f ms  (T_prompt=%d)\n"
+                "  prefill_compute  %8.2f ms  (T_prompt=%d, %d from the KV cache, %d prefilled)\n"
                 "  prefill_logits   %8.2f ms  (readback + argmax, vocab=%d)\n"
                 "  step_loop        %8.2f ms  (%d steps, %.2f ms/step)\n"
                 "    ctx_reset    %8.2f ms  (%.3f ms/step)\n"
@@ -1237,20 +1504,26 @@ transcribe_status run_decode_pass(transcribe_session *          session,
                 "  ---\n"
                 "  sum              %8.2f ms",
                 cc->t_mel_us * ms, t_enc_build_us * ms, cc->t_encode_us * ms, t_enc_d2h_us * ms,
-                static_cast<int>(cc->enc_host.size()), t_prefill_build_us * ms, t_prefill_compute_us * ms, T_prompt,
-                t_prefill_logits_us * ms, vocab, t_step_loop_us * ms, n_steps, per_step_ms, t_step_ctx_us * ms,
+                static_cast<int>(cc->enc_host.size()), cached_tokens, T_enc - cached_tokens, t_prefill_build_us * ms,
+                t_prefill_compute_us * ms, T_prompt, kv_reuse_len, T_graph, t_prefill_logits_us * ms, vocab,
+                t_step_loop_us * ms, n_steps, per_step_ms, t_step_ctx_us * ms,
                 (n_steps > 0) ? (t_step_ctx_us * ms / n_steps) : 0.0, t_step_build_us * ms,
                 (n_steps > 0) ? (t_step_build_us * ms / n_steps) : 0.0, t_step_alloc_us * ms,
                 (n_steps > 0) ? (t_step_alloc_us * ms / n_steps) : 0.0, t_step_set_us * ms,
                 (n_steps > 0) ? (t_step_set_us * ms / n_steps) : 0.0, t_step_comp_us * ms,
                 (n_steps > 0) ? (t_step_comp_us * ms / n_steps) : 0.0, t_step_get_us * ms,
                 (n_steps > 0) ? (t_step_get_us * ms / n_steps) : 0.0, sum_ms);
+        if (k_drafts > 0 && n_graph_runs > 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG, "  spec: k=%d  graph_runs=%d  tokens/run=%.2f", k_drafts, n_graph_runs,
+                    static_cast<double>(n_steps + 1) / n_graph_runs);
+        }
     }
 
     out->raw_text    = std::move(raw_text);
     out->truncated   = truncated;
     out->repeating   = repeating;
     out->n_generated = static_cast<int>(generated_ids.size());
+    out->gen_ids     = generated_ids;
     return TRANSCRIBE_OK;
 }
 
@@ -1284,21 +1557,6 @@ transcribe_status run(transcribe_session *          session,
         }
         lang_prefix_ptr = &lang_prefix_ids;
     }
-
-    // Free GPU buffers (scheduler galloc + KV cache) after the run to prevent
-    // memory accumulation across repeated calls. run_decode_pass deliberately
-    // does not do this: the streaming path keeps them alive across chunks.
-    struct GpuGuard {
-        QwenAsrSession * cc;
-
-        ~GpuGuard() {
-            cc->kv_cache.free();
-            if (cc->sched != nullptr) {
-                transcribe::safe_sched_free(cc->sched);
-                cc->sched = nullptr;
-            }
-        }
-    } gpu_guard{ cc };
 
     DecodePassResult        pass;
     const transcribe_status st =

@@ -70,22 +70,30 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
                                  bool                             use_flash,
                                  bool                             slice_last,
                                  int                              kv_batch_slot,
-                                 int                              kv_n_batch) {
+                                 int                              kv_n_batch,
+                                 int                              n_past) {
     PrefillBuild pb{};
     pb.T_prompt   = T_prompt;
     pb.T_enc      = T_enc;
     pb.prefix_len = prefix_len;
     pb.suffix_len = suffix_len;
+    pb.n_past     = n_past;
+    pb.T_graph    = T_prompt - n_past;
 
     if (ctx == nullptr || T_prompt <= 0 || T_enc <= 0) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr decoder: invalid arg (T_prompt=%d, T_enc=%d)", T_prompt, T_enc);
         return pb;
     }
-    if (prefix_len < 0 || suffix_len < 0 || prefix_len + T_enc + suffix_len != T_prompt) {
+    if (n_past < 0 || n_past >= T_prompt) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr decoder: n_past=%d out of range (T_prompt=%d)", n_past,
+                T_prompt);
+        return pb;
+    }
+    if (prefix_len < 0 || suffix_len < 0 || prefix_len + T_enc + suffix_len != pb.T_graph) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                 "qwen3_asr decoder: prefix_len(%d) + T_enc(%d) + "
-                "suffix_len(%d) != T_prompt(%d)",
-                prefix_len, T_enc, suffix_len, T_prompt);
+                "suffix_len(%d) != T_graph(%d) [T_prompt=%d, n_past=%d]",
+                prefix_len, T_enc, suffix_len, pb.T_graph, T_prompt, n_past);
         return pb;
     }
     if (kv_cache.self_k == nullptr || kv_cache.self_v == nullptr) {
@@ -109,7 +117,8 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
     const float rms_eps      = hp.dec_rms_norm_eps;
 
     // Graph inputs.
-    pb.input_ids_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T_prompt);
+    const int T_graph = pb.T_graph;
+    pb.input_ids_in   = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T_graph);
     named(pb.input_ids_in, "dec.input_ids");
     ggml_set_input(pb.input_ids_in);
 
@@ -117,13 +126,13 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
     named(pb.enc_out_in, "dec.enc_out");
     ggml_set_input(pb.enc_out_in);
 
-    pb.positions_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T_prompt);
+    pb.positions_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T_graph);
     named(pb.positions_in, "dec.positions");
     ggml_set_input(pb.positions_in);
 
     // F16 mask matches flash_attn_ext's requirement and avoids
     // 28 redundant per-layer ggml_cast dispatches (host upload as F16).
-    pb.mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, T_prompt, T_prompt);
+    pb.mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, T_prompt, T_graph);
     named(pb.mask_in, "dec.attn_mask");
     ggml_set_input(pb.mask_in);
 
@@ -176,9 +185,10 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
         opts.slice_last_before_ffn = slice_last && (il == n_layer - 1);
         opts.kv_batch_slot         = kv_batch_slot;
         opts.kv_n_batch            = kv_n_batch;
+        opts.kv_write_off          = n_past;
 
         x = causal_lm::block_prefill(ctx, gf, x, to_block_view(weights.dec_blocks[il]), block_params, kv_cache, il,
-                                     T_prompt, pb.mask_in, pb.positions_in, opts);
+                                     T_graph, pb.mask_in, pb.positions_in, opts);
 
         if (il == 0) {
             named(x, "dec.block.0.out");
@@ -206,7 +216,7 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
         last_x = x;
     } else {
         last_x = ggml_view_2d(ctx, x, hidden, 1, ggml_element_size(x) * hidden,
-                              ggml_element_size(x) * hidden * static_cast<size_t>(T_prompt - 1));
+                              ggml_element_size(x) * hidden * static_cast<size_t>(T_graph - 1));
         last_x = ggml_cont(ctx, last_x);
     }
 
@@ -328,6 +338,82 @@ StepBuild build_step_graph(ggml_context *                   ctx,
     ggml_build_forward_expand(gf, logits);
 
     return sb;
+}
+
+VerifyBuild build_verify_graph(ggml_context *                   ctx,
+                               const QwenAsrWeights &           weights,
+                               const QwenAsrHParams &           hp,
+                               transcribe::causal_lm::KvCache & kv_cache,
+                               int                              T_verify,
+                               int                              max_n_kv,
+                               bool                             use_flash) {
+    VerifyBuild vb{};
+    vb.T_verify = T_verify;
+    vb.max_n_kv = max_n_kv;
+
+    if (ctx == nullptr || T_verify <= 0 || max_n_kv <= 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr verify: invalid arg (T_verify=%d max_n_kv=%d)", T_verify,
+                max_n_kv);
+        return vb;
+    }
+    if (kv_cache.self_k == nullptr) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr verify: kv_cache not initialized");
+        return vb;
+    }
+    if (max_n_kv > kv_cache.n_ctx) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr verify: max_n_kv=%d exceeds kv_cache.n_ctx=%d", max_n_kv,
+                kv_cache.n_ctx);
+        return vb;
+    }
+
+    const int64_t vocab   = hp.dec_vocab_size;
+    const int     n_layer = hp.dec_n_layers;
+    const float   rms_eps = hp.dec_rms_norm_eps;
+
+    const auto block_params = to_block_params(hp);
+
+    vb.input_ids_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T_verify);
+    ggml_set_name(vb.input_ids_in, "verify.input_ids");
+    ggml_set_input(vb.input_ids_in);
+
+    vb.positions_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T_verify);
+    ggml_set_name(vb.positions_in, "verify.positions");
+    ggml_set_input(vb.positions_in);
+
+    vb.kv_idx_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, T_verify);
+    ggml_set_name(vb.kv_idx_in, "verify.kv_idx");
+    ggml_set_input(vb.kv_idx_in);
+
+    vb.mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, max_n_kv, T_verify);
+    ggml_set_name(vb.mask_in, "verify.mask");
+    ggml_set_input(vb.mask_in);
+
+    ggml_cgraph * gf = ggml_new_graph_custom(ctx, /*size=*/8192, /*grads=*/false);
+    if (gf == nullptr) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr verify: ggml_new_graph_custom failed");
+        return vb;
+    }
+    vb.graph = gf;
+
+    ggml_tensor * x = ggml_get_rows(ctx, weights.dec_embed.token_w, vb.input_ids_in);
+
+    for (int il = 0; il < n_layer; ++il) {
+        x = causal_lm::block_step_n(ctx, gf, x, to_block_view(weights.dec_blocks[il]), block_params, kv_cache, il,
+                                    T_verify, max_n_kv, vb.mask_in, vb.positions_in, vb.kv_idx_in, use_flash);
+    }
+
+    x                    = ggml_mul(ctx, ggml_rms_norm(ctx, x, rms_eps), weights.dec_final.norm_w);
+    ggml_tensor * logits = ggml_mul_mat(ctx, weights.dec_embed.token_w, x);
+    ggml_set_name(logits, "verify.logits");
+
+    ggml_tensor * amax = ggml_argmax(ctx, logits);
+    ggml_set_name(amax, "verify.argmax");
+    vb.out = amax;
+    ggml_set_output(vb.out);
+
+    ggml_build_forward_expand(gf, vb.out);
+    (void) vocab;
+    return vb;
 }
 
 PrefillBuildBatched build_prefill_graph_batched(ggml_context *                   ctx,
