@@ -381,6 +381,26 @@ add_test(NAME transcribe_conv_pw_promote_unit
     COMMAND transcribe_conv_pw_promote_unit)
 
 # -----------------------------------------------------------------------------
+# conv_module() with 2-D pointwise kernels
+# -----------------------------------------------------------------------------
+#
+# A 2-D [in, out] pointwise kernel (F32 or quantized) must take the direct
+# mul_mat path under an im2col policy and match the [1, in, out] layout.
+
+add_executable(transcribe_conformer_pw_layout_unit
+    conformer_pw_layout_unit.cpp)
+
+target_link_libraries(transcribe_conformer_pw_layout_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_conformer_pw_layout_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_conformer_pw_layout_unit)
+
+add_test(NAME transcribe_conformer_pw_layout_unit
+    COMMAND transcribe_conformer_pw_layout_unit)
+
+# -----------------------------------------------------------------------------
 # causal_lm::pack_gate_up: alias / copy / mismatch, no model needed
 # -----------------------------------------------------------------------------
 

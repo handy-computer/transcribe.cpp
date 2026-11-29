@@ -830,6 +830,9 @@ using transcribe::weights::lname;
 //   GET_LIN  - mul_mat linear weights (TRANSCRIBE_QUANT_LINEAR_TYPES;
 //              every family accepts the same set so a quantize preset
 //              never produces a tensor the loader refuses).
+// GET_PW picks GET_LIN or GET_CONV for the 1x1 pointwise convs: a 2-D
+// [in, out] kernel is a linear weight (the quantizer classifies it as
+// Linear), the [1, in, out] Conv1d layout stays a conv kernel.
 constexpr const char * kTag = kFamilyTag;
 
 #define GET_F32(slot, name, ...)                                                                          \
@@ -857,6 +860,16 @@ constexpr const char * kTag = kFamilyTag;
         if (_t == nullptr)                                                                                       \
             return TRANSCRIBE_ERR_GGUF;                                                                          \
         (slot) = _t;                                                                                             \
+    } while (0)
+
+#define GET_PW(slot, name, n_in, n_out)                             \
+    do {                                                            \
+        const ggml_tensor * _p = ggml_get_tensor(ctx_meta, (name)); \
+        if (_p != nullptr && ggml_n_dims(_p) == 2) {                \
+            GET_LIN(slot, (name), n_in, n_out);                     \
+        } else {                                                    \
+            GET_CONV(slot, (name), 1, n_in, n_out);                 \
+        }                                                           \
     } while (0)
 
 }  // namespace
@@ -949,9 +962,9 @@ transcribe_status build_parakeet_weights(ggml_context *          ctx_meta,
         // back to d_model.
         GET_F32(b.norm_conv_w, lname("enc.blocks.%d.norm_conv.weight", i), d_model);
         GET_F32(b.norm_conv_b, lname("enc.blocks.%d.norm_conv.bias", i), d_model);
-        GET_CONV(b.conv_pw1_w, lname("enc.blocks.%d.conv.pointwise1.weight", i), 1, d_model, 2 * d_model);
+        GET_PW(b.conv_pw1_w, lname("enc.blocks.%d.conv.pointwise1.weight", i), d_model, 2 * d_model);
         GET_CONV(b.conv_dw_w, lname("enc.blocks.%d.conv.depthwise.weight", i), k, 1, d_model);
-        GET_CONV(b.conv_pw2_w, lname("enc.blocks.%d.conv.pointwise2.weight", i), 1, d_model, d_model);
+        GET_PW(b.conv_pw2_w, lname("enc.blocks.%d.conv.pointwise2.weight", i), d_model, d_model);
         GET_F32(b.conv_bn_w, lname("enc.blocks.%d.conv.bn.weight", i), d_model);
         GET_F32(b.conv_bn_b, lname("enc.blocks.%d.conv.bn.bias", i), d_model);
         if (hp.enc_conv_norm_type == ParakeetHParams::ConvNormType::BatchNorm) {
@@ -1083,5 +1096,6 @@ transcribe_status build_parakeet_weights(ggml_context *          ctx_meta,
 #undef GET_F32
 #undef GET_CONV
 #undef GET_LIN
+#undef GET_PW
 
 }  // namespace transcribe::parakeet
