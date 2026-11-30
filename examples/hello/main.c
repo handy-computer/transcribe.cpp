@@ -89,7 +89,14 @@ int main(int argc, char ** argv) {
 
     // 2. Open a session: load the model and bind a session to it in one
     //    call. NULL load/session params == library defaults. The returned
-    //    session OWNS the model; transcribe_close frees both.
+    //    session OWNS the model; transcribe_close frees both. Register
+    //    backends first so dynamic-backend builds find a CPU device
+    //    (TRANSCRIBE_GGML_BACKEND_DL=ON); no-op when compiled in (#167).
+    if (transcribe_init_backends_default() != TRANSCRIBE_OK) {
+        fprintf(stderr, "error: transcribe_init_backends_default failed\n");
+        free(pcm);
+        return 1;
+    }
     struct transcribe_session * session = NULL;
     transcribe_status           st      = transcribe_open(model_path, NULL, NULL, &session);
     if (st != TRANSCRIBE_OK) {
