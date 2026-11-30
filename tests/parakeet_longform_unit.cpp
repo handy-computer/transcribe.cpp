@@ -172,6 +172,68 @@ void check(bool ok, const char * what) {
     }
 }
 
+// Regression for #235: a block scan with per-feature normalization can miss
+// quiet speech that scores as silence next to a loud passage. The segmenter
+// must rescan a speech-less cut piece on its own before dropping it.
+void test_quiet_speech_rescan() {
+    const lf::Params p;
+    const int64_t    n_samples     = 1900000;  // 118.75 s: one scan block
+    const int64_t    quiet_len     = 300000;   // 18.75 s of quiet speech at t=0
+    const double     loud_start_s  = 37.5;     // block scan sees only this
+    const double     audible_end_s = 12.5;     // rescan localizes quiet speech here
+    const double     rate          = static_cast<double>(p.sample_rate);
+
+    int64_t rescan_start = -1;
+    int64_t rescan_len   = 0;
+    int     rescan_calls = 0;
+    int     block_calls  = 0;
+
+    const lf::SpeechFn speech = [&](int64_t start, int64_t len, lf::Regions & regions, bool rescan) {
+        regions.clear();
+        if (!rescan) {
+            ++block_calls;
+            // Whole-block scan: quiet speech at [0, 18.75 s) is masked by the
+            // loud passage and scores as silence (the #235 symptom).
+            regions.emplace_back(loud_start_s, static_cast<double>(len) / rate);
+            return TRANSCRIBE_OK;
+        }
+        ++rescan_calls;
+        if (rescan_start < 0) {
+            rescan_start = start;
+            rescan_len   = len;
+        }
+        // Isolated rescan of the cut piece: quiet speech is audible on its
+        // own, localized to the front of the piece.
+        if (start == 0 && len == quiet_len) {
+            regions.emplace_back(0.0, audible_end_s);
+        }
+        return TRANSCRIBE_OK;
+    };
+
+    std::vector<lf::Segment> segs;
+    check(lf::pause_segments(n_samples, p, speech, segs) == TRANSCRIBE_OK, "quiet-speech pause_segments status");
+    check(block_calls == 1, "quiet-speech test scans one block");
+    check(rescan_calls > 0, "quiet-speech piece is rescanned");
+    check(rescan_start == 0 && rescan_len == quiet_len, "quiet-speech rescan covers the cut piece");
+    check(!segs.empty(), "quiet-speech piece is kept");
+    if (!segs.empty()) {
+        const int64_t audible_len = lf::round_half_even(audible_end_s * rate);
+        check(segs[0].start == 0 && segs[0].n_samples == audible_len,
+              "quiet-speech piece survives the cut and is localized (#235)");
+    }
+}
+
+void test_true_silence_is_dropped() {
+    const lf::Params   p;
+    const lf::SpeechFn speech = [](int64_t, int64_t, lf::Regions & regions, bool) {
+        regions.clear();
+        return TRANSCRIBE_OK;
+    };
+    std::vector<lf::Segment> segs;
+    check(lf::pause_segments(1900000, p, speech, segs) == TRANSCRIBE_OK, "true-silence pause_segments status");
+    check(segs.empty(), "true silence is dropped");
+}
+
 }  // namespace
 
 int main() {
@@ -193,7 +255,8 @@ int main() {
 
         // The same synthetic source the fixture used: speech everywhere except
         // the absolute pauses, reported per block relative to its start.
-        const lf::SpeechFn speech = [&](int64_t start_sample, int64_t len, lf::Regions & regions) {
+        const lf::SpeechFn speech = [&](int64_t start_sample, int64_t len, lf::Regions & regions, bool rescan) {
+            (void) rescan;
             const double start = static_cast<double>(start_sample) / p.sample_rate;
             const double dur   = static_cast<double>(len) / p.sample_rate;
             double       cur   = start;
@@ -222,6 +285,10 @@ int main() {
                       static_cast<long long>(c.n_samples));
         check(same, label);
     }
+
+    // #235: rescan a speech-less cut piece alone before dropping it.
+    test_quiet_speech_rescan();
+    test_true_silence_is_dropped();
 
     if (g_failures == 0) {
         std::printf("parakeet longform unit: OK\n");

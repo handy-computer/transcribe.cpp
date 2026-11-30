@@ -72,7 +72,11 @@ std::vector<int64_t> scan_block_sizes(int64_t n_samples, const Params & p);
 
 // Speech source for one scan block: fills `regions` (seconds, relative to
 // the block start) for samples [block_start, block_start + block_len).
-using SpeechFn = std::function<transcribe_status(int64_t block_start, int64_t block_len, Regions & regions)>;
+// `rescan` is true when the segmenter is re-checking a speech-less piece
+// on its own (issue #235); callers use it to skip scan-level debug
+// accumulation, not to change the VAD itself.
+using SpeechFn =
+    std::function<transcribe_status(int64_t block_start, int64_t block_len, Regions & regions, bool rescan)>;
 
 // segment.pause_segments. A clip that fits one segment is returned whole
 // without calling `speech`.

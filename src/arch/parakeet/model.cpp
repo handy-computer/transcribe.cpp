@@ -1647,7 +1647,7 @@ transcribe_status run_vad_block(ParakeetSession *    pc,
     ggml_backend_tensor_get(vb.prob, all.data(), 0, all.size() * sizeof(float));
     probs.assign(all.begin(), all.begin() + valid);
 
-    if (transcribe::debug::enabled()) {
+    if (block_index >= 0 && transcribe::debug::enabled()) {
         const std::string pre      = "vad.b" + std::to_string(block_index) + ".";
         const long long   mshape[] = { n_mels, n_frames };
         transcribe::debug::dump_host_f32((pre + "mel").c_str(), mel.data(), static_cast<long long>(mel.size()), mshape,
@@ -1709,7 +1709,7 @@ transcribe_status run_longform(ParakeetSession *             pc,
     const int64_t            t_vad_start = ggml_time_us();
     std::vector<float>       all_probs;
     int                      block_index = 0;
-    const longform::SpeechFn speech      = [&](int64_t start, int64_t len, longform::Regions & regions) {
+    const longform::SpeechFn speech      = [&](int64_t start, int64_t len, longform::Regions & regions, bool rescan) {
         const double duration = static_cast<double>(len) / rate;
         regions.clear();
         if (len < lp.min_feature_samples) {
@@ -1720,11 +1720,16 @@ transcribe_status run_longform(ParakeetSession *             pc,
             return TRANSCRIBE_ERR_ABORTED;
         }
         std::vector<float> probs;
-        if (const transcribe_status st = run_vad_block(pc, pm, pcm + start, len, block_index++, probs);
+        // A rescan is not a scan block: keep it out of the scan debug
+        // stream (vad.prob / vad.bN.*) and out of block_index.
+        const int          vad_block = rescan ? -1 : block_index++;
+        if (const transcribe_status st = run_vad_block(pc, pm, pcm + start, len, vad_block, probs);
             st != TRANSCRIBE_OK) {
             return st;
         }
-        all_probs.insert(all_probs.end(), probs.begin(), probs.end());
+        if (!rescan) {
+            all_probs.insert(all_probs.end(), probs.begin(), probs.end());
+        }
         for (const auto & r : longform::speech_regions(probs.data(), static_cast<int>(probs.size()), lp)) {
             regions.emplace_back(r.first, std::min(r.second, duration));
         }

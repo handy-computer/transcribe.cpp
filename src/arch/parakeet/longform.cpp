@@ -141,6 +141,31 @@ transcribe_status pause_segments(int64_t                n_samples,
     }
     const int64_t cap_samples = samples_for(p.max_segment_seconds, p.sample_rate);
 
+    // The scan-block VAD scores a whole block at once with per-feature mel
+    // normalization, so quiet speech next to a loud passage can score as
+    // silence. Rescan a speech-less piece on its own (its own normalization)
+    // and keep only the speech spans it localizes. Fixes #235.
+    const auto keep_speechless_piece = [&](int64_t start, int64_t len) -> transcribe_status {
+        if (len < p.min_feature_samples) {
+            return TRANSCRIBE_OK;
+        }
+        Regions rescan;
+        if (const transcribe_status st = speech(start, len, rescan, /*rescan=*/true); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        const int64_t end = start + len;
+        for (const auto & r : rescan) {
+            int64_t first = start + round_half_even(r.first * rate);
+            int64_t last  = start + round_half_even(r.second * rate);
+            first         = std::max(first, start);
+            last          = std::min(last, end);
+            if (last - first >= p.min_feature_samples) {
+                out.push_back({ first, last - first });
+            }
+        }
+        return TRANSCRIBE_OK;
+    };
+
     // The carry is [consumed, consumed + carry_len) of the file; regions
     // are relative to its start.
     Regions regions;
@@ -151,7 +176,8 @@ transcribe_status pause_segments(int64_t                n_samples,
     for (const int64_t block_len : scan_block_sizes(n_samples, p)) {
         const double offset = static_cast<double>(carry_len) / rate;
         Regions      block_regions;
-        if (const transcribe_status st = speech(block_start, block_len, block_regions); st != TRANSCRIBE_OK) {
+        if (const transcribe_status st = speech(block_start, block_len, block_regions, /*rescan=*/false);
+            st != TRANSCRIBE_OK) {
             return st;
         }
         for (const auto & r : block_regions) {
@@ -165,6 +191,8 @@ transcribe_status pause_segments(int64_t                n_samples,
             const double  seconds = static_cast<double>(index) / rate;
             if (has_speech(regions, seconds)) {
                 out.push_back({ consumed, index });
+            } else if (const transcribe_status st = keep_speechless_piece(consumed, index); st != TRANSCRIBE_OK) {
+                return st;
             }
             consumed += index;
             carry_len -= index;
@@ -179,10 +207,10 @@ transcribe_status pause_segments(int64_t                n_samples,
         }
     }
     // A remainder too short to normalize, or with no speech, left behind by
-    // a cut carries nothing and is dropped.
+    // a cut carries nothing — unless its own rescan hears quiet speech (#235).
     if (cuts > 0 &&
         (carry_len < p.min_feature_samples || !has_speech(regions, static_cast<double>(carry_len) / rate))) {
-        return TRANSCRIBE_OK;
+        return keep_speechless_piece(consumed, carry_len);
     }
     out.push_back({ consumed, carry_len });
     return TRANSCRIBE_OK;
