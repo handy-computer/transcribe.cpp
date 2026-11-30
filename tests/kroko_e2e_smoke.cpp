@@ -9,6 +9,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#    include <windows.h>
+#else
+#    include <unistd.h>
+#endif
+
 namespace {
 
 bool check(bool condition, const char * message) {
@@ -42,6 +48,14 @@ bool parse_gpu_backend(const char * name, transcribe_backend_request * out) {
     return false;
 }
 
+void set_test_env(const char * name, const char * value) {
+#ifdef _WIN32
+    SetEnvironmentVariableA(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
 constexpr const char * expected =
     "and so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.";
 
@@ -51,6 +65,10 @@ int main() {
     const char * path = std::getenv("TRANSCRIBE_KROKO_GGUF");
     if (path == nullptr || *path == '\0') {
         return 77;
+    }
+    const char * decode_mode = std::getenv("TRANSCRIBE_KROKO_E2E_DECODE");
+    if (decode_mode != nullptr && *decode_mode != '\0') {
+        set_test_env("TRANSCRIBE_KROKO_DECODE", decode_mode);
     }
 
     transcribe_model_load_params load_params;

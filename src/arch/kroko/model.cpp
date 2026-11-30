@@ -12,9 +12,11 @@
 #include "transcribe-loader.h"
 #include "transcribe-log.h"
 #include "transcribe-meta.h"
+#include "transcribe-phrase-boost.h"
 #include "transcribe-weights-util.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
@@ -387,6 +389,61 @@ transcribe_status init_context(transcribe_model *                model,
     return TRANSCRIBE_OK;
 }
 
+int env_int(const char * name, int fallback, int low, int high) {
+    const char * value = std::getenv(name);
+    if (value == nullptr || *value == '\0') {
+        return fallback;
+    }
+    const int parsed = std::atoi(value);
+    return std::min(high, std::max(low, parsed));
+}
+
+float env_float(const char * name, float fallback, float low, float high) {
+    const char * value = std::getenv(name);
+    if (value == nullptr || *value == '\0') {
+        return fallback;
+    }
+    const float parsed = std::atof(value);
+    return std::min(high, std::max(low, parsed));
+}
+
+DecodeOptions decode_options(const Model & m, transcribe::PhraseBoost * boost) {
+    DecodeOptions options;
+    const char *  mode = std::getenv("TRANSCRIBE_KROKO_DECODE");
+    if (mode != nullptr && std::strcmp(mode, "modified_beam") == 0) {
+        options.mode = DecodeMode::ModifiedBeam;
+    } else if (mode != nullptr && std::strcmp(mode, "prefix_beam") == 0) {
+        options.mode = DecodeMode::PrefixBeam;
+    }
+    options.beam  = env_int("TRANSCRIBE_KROKO_BEAM", 4, 1, 16);
+    options.nbest = env_int("TRANSCRIBE_KROKO_NBEST", 1, 1, 16);
+    options.boost = env_float("TRANSCRIBE_KROKO_BOOST_SCORE", 1.0F, 0.0F, 20.0F);
+
+    const char * phrases = std::getenv("TRANSCRIBE_KROKO_PHRASES");
+    if (phrases != nullptr && *phrases != '\0') {
+        std::vector<std::vector<int32_t>> encoded;
+        size_t                            begin = 0;
+        while (begin <= std::strlen(phrases)) {
+            size_t end = begin;
+            while (phrases[end] != '\0' && phrases[end] != '|') {
+                ++end;
+            }
+            const std::string    phrase(phrases + begin, end - begin);
+            std::vector<int32_t> ids;
+            if (!phrase.empty() && m.tok.encode(phrase, ids) == TRANSCRIBE_OK && !ids.empty()) {
+                encoded.push_back(std::move(ids));
+            }
+            if (phrases[end] == '\0') {
+                break;
+            }
+            begin = end + 1;
+        }
+        boost->build(encoded, options.boost);
+        options.phrases = boost;
+    }
+    return options;
+}
+
 transcribe_status run_one(transcribe_session *          ctx,
                           const float *                 pcm,
                           int                           n_samples,
@@ -432,9 +489,12 @@ transcribe_status run_one(transcribe_session *          ctx,
         debug::dump_host_f32("enc.out", enc.data(), enc.size(), shape, 2, "encoder");
         debug::dump_host_f32("enc.out_lens", &valid_frames, 1, scalar_shape, 1, "encoder");
     }
-    const int64_t decode_start = ggml_time_us();
-    auto          ids          = greedy_decode(*m, enc, frames, *s, dump);
-    s->t_decode_us             = ggml_time_us() - decode_start;
+    const int64_t           decode_start = ggml_time_us();
+    transcribe::PhraseBoost boost;
+    const auto              options = decode_options(*m, &boost);
+    auto                    result  = decode(*m, enc, frames, *s, options, dump);
+    auto                    ids     = std::move(result.tokens);
+    s->t_decode_us                  = ggml_time_us() - decode_start;
     if (s->was_aborted) {
         return TRANSCRIBE_ERR_ABORTED;
     }

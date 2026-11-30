@@ -117,6 +117,24 @@ The DGX GB10 warm-run smokes produced the exact CPU transcript on Vulkan
 Vulkan smoke also produced the exact transcript (about 35x). Metal is not
 runnable on the Linux DGX and still requires a macOS validation host.
 
+Decode modes (experimental, family-local):
+
+```bash
+TRANSCRIBE_KROKO_DECODE=modified_beam TRANSCRIBE_KROKO_BEAM=4 \
+  build/bin/transcribe-cli -m models/kroko-asr-xl-en-offline/kroko-asr-xl-en-offline-Q4_K_M.gguf \
+  samples/jfk.wav
+```
+
+`TRANSCRIBE_KROKO_DECODE` accepts `greedy` (default), `modified_beam`, and
+`prefix_beam`. `prefix_beam` currently shares `modified_beam`'s ranking and
+only deduplicates the retained alternatives. `TRANSCRIBE_KROKO_NBEST` selects
+how many alternatives are retained; `decode.nbest.txt` is written under
+`TRANSCRIBE_DUMP_DIR` when tensor dumping is enabled. Phrase boosting is
+experimental and accepts
+`TRANSCRIBE_KROKO_PHRASES` as `|`-separated text phrases plus
+`TRANSCRIBE_KROKO_BOOST_SCORE`. Beam and phrase modes are not yet covered by
+the full WER gate; greedy remains the validated default.
+
 Benchmarks:
 
 ```bash

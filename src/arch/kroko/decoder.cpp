@@ -1,13 +1,23 @@
-// arch/kroko/decoder.cpp - predictor/joiner forward and greedy RNN-T decode.
+// arch/kroko/decoder.cpp - predictor/joiner forward and RNN-T decode modes.
 #include "decoder.h"
 
 #include "transcribe-debug.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <map>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace transcribe::kroko {
 namespace {
+
+constexpr int kBlank   = 0;
+constexpr int kUnknown = 2;
 
 std::vector<float> predictor(const Model & m, int a, int b) {
     const Tensor &      emb                = m.w.at("pred.decoder.embedding.weight");
@@ -66,40 +76,238 @@ std::vector<float> joiner(const Model & m, const float * enc, const std::vector<
     return logits;
 }
 
-}  // namespace
+uint64_t state_key(int prev2, int prev) {
+    return (uint64_t(uint32_t(prev2 + 1)) << 32) | uint64_t(uint32_t(prev + 1));
+}
 
-std::vector<int> greedy_decode(const Model &              m,
-                               const std::vector<float> & enc,
-                               long long                  frames,
-                               Session &                  session,
-                               bool                       dump) {
-    std::vector<int> out;
-    constexpr int    blank   = 0;
-    constexpr int    unknown = 2;
-    int              prev2   = -1;
-    int              prev    = blank;
-    auto             dec     = predictor(m, prev2, prev);
+std::vector<float> log_softmax(const std::vector<float> & x) {
+    std::vector<float> out(x.size());
+    float              max = *std::max_element(x.begin(), x.end());
+    double             sum = 0.0;
+    for (float v : x) {
+        sum += std::exp(double(v - max));
+    }
+    const float offset = max + float(std::log(sum));
+    for (size_t i = 0; i < x.size(); ++i) {
+        out[i] = x[i] - offset;
+    }
+    return out;
+}
+
+float log_add(float a, float b) {
+    const float lowest = std::numeric_limits<float>::lowest();
+    if (a == lowest) {
+        return b;
+    }
+    if (b == lowest) {
+        return a;
+    }
+    const float hi = std::max(a, b);
+    const float lo = std::min(a, b);
+    return hi + float(std::log1p(std::exp(double(lo - hi))));
+}
+
+struct Hypothesis {
+    float              score       = std::numeric_limits<float>::lowest();
+    int                prev2       = -1;
+    int                prev        = kBlank;
+    int                boost_state = transcribe::PhraseBoost::root;
+    std::vector<int>   tokens;
+    std::vector<float> confidences;
+};
+
+void sort_hypotheses(std::vector<Hypothesis> & hyps, size_t keep) {
+    std::sort(hyps.begin(), hyps.end(), [](const Hypothesis & a, const Hypothesis & b) { return a.score > b.score; });
+    if (hyps.size() > keep) {
+        hyps.resize(keep);
+    }
+}
+
+DecodeResult as_result(const std::vector<Hypothesis> & hyps, int nbest) {
+    DecodeResult result;
+    if (hyps.empty()) {
+        return result;
+    }
+    std::vector<Hypothesis> ranked = hyps;
+    std::sort(ranked.begin(), ranked.end(),
+              [](const Hypothesis & a, const Hypothesis & b) { return a.score > b.score; });
+    result.tokens      = ranked.front().tokens;
+    result.confidences = ranked.front().confidences;
+    const size_t limit = std::min<size_t>(size_t(std::max(1, nbest)), ranked.size());
+    for (size_t i = 0; i < limit; ++i) {
+        result.nbest.push_back(ranked[i].tokens);
+    }
+    return result;
+}
+
+void dump_nbest(const DecodeResult & result) {
+    const char * dir = std::getenv("TRANSCRIBE_DUMP_DIR");
+    if (dir == nullptr || *dir == '\0' || result.nbest.empty()) {
+        return;
+    }
+    char path[512];
+    std::snprintf(path, sizeof(path), "%s/decode.nbest.txt", dir);
+    FILE * f = std::fopen(path, "wb");
+    if (f == nullptr) {
+        return;
+    }
+    for (size_t h = 0; h < result.nbest.size(); ++h) {
+        std::fprintf(f, "hyp %zu:", h);
+        for (int id : result.nbest[h]) {
+            std::fprintf(f, " %d", id);
+        }
+        std::fprintf(f, "\n");
+    }
+    for (float c : result.confidences) {
+        std::fprintf(f, "conf %.6f\n", std::exp(double(c)));
+    }
+    std::fclose(f);
+}
+
+DecodeResult decode_greedy(const Model &              m,
+                           const std::vector<float> & enc,
+                           long long                  frames,
+                           Session &                  session,
+                           const DecodeOptions &      options,
+                           bool                       dump) {
+    Hypothesis         hyp;
+    std::vector<float> dec = predictor(m, hyp.prev2, hyp.prev);
+    std::vector<float> boosted;
     for (long long f = 0; f < frames; ++f) {
         if (session.poll_abort()) {
             return {};
         }
-        const float * ef     = enc.data() + f * (size_t) m.hp.encoder_out_dim;
-        const auto    logits = joiner(m, ef, dec);
+        const float * ef     = enc.data() + f * size_t(m.hp.encoder_out_dim);
+        auto          logits = joiner(m, ef, dec);
         if (f == 0 && dump) {
             const long long pred_shape[]   = { m.hp.joiner_dim };
             const long long joiner_shape[] = { m.hp.vocab_size };
             debug::dump_host_f32("pred.out", dec.data(), dec.size(), pred_shape, 1, "decoder");
             debug::dump_host_f32("joiner.logits", logits.data(), logits.size(), joiner_shape, 1, "decoder");
         }
-        const int tok = int(std::max_element(logits.begin(), logits.end()) - logits.begin());
-        if (tok != blank && tok != unknown) {
-            out.push_back(tok);
-            prev2 = prev;
-            prev  = tok;
-            dec   = predictor(m, prev2, prev);
+        if (options.phrases != nullptr && !options.phrases->empty()) {
+            boosted = logits;
+            options.phrases->apply(hyp.boost_state, boosted.data(), int(boosted.size()), kBlank);
+            logits.swap(boosted);
+        }
+        const auto probs = log_softmax(logits);
+        const int  tok   = int(std::max_element(probs.begin(), probs.end()) - probs.begin());
+        hyp.score        = log_add(hyp.score, probs[size_t(tok)]);
+        if (tok != kBlank && tok != kUnknown) {
+            hyp.tokens.push_back(tok);
+            hyp.confidences.push_back(probs[size_t(tok)]);
+            if (options.phrases != nullptr && !options.phrases->empty()) {
+                hyp.boost_state = options.phrases->next(hyp.boost_state, tok);
+            }
+            hyp.prev2 = hyp.prev;
+            hyp.prev  = tok;
+            dec       = predictor(m, hyp.prev2, hyp.prev);
         }
     }
-    return out;
+    std::vector<Hypothesis> hyps;
+    hyps.push_back(std::move(hyp));
+    return as_result(hyps, options.nbest);
+}
+
+std::vector<Hypothesis> expand(const Model &                                      m,
+                               const float *                                      ef,
+                               const std::vector<Hypothesis> &                    hyps,
+                               const DecodeOptions &                              options,
+                               std::unordered_map<uint64_t, std::vector<float>> & cache) {
+    std::vector<Hypothesis> next;
+    next.reserve(hyps.size() * 2);
+    for (const Hypothesis & h : hyps) {
+        const uint64_t key = state_key(h.prev2, h.prev);
+        auto           it  = cache.find(key);
+        if (it == cache.end()) {
+            const auto dec = predictor(m, h.prev2, h.prev);
+            it             = cache.emplace(key, log_softmax(joiner(m, ef, dec))).first;
+        }
+        const auto & probs = it->second;
+        Hypothesis   blank = h;
+        blank.score        = log_add(blank.score, probs[size_t(kBlank)]);
+        next.push_back(std::move(blank));
+        for (int tok = 1; tok < int(probs.size()); ++tok) {
+            if (tok == kUnknown) {
+                continue;
+            }
+            Hypothesis cand  = h;
+            float      delta = probs[size_t(tok)];
+            if (options.phrases != nullptr && !options.phrases->empty()) {
+                delta += options.phrases->delta(h.boost_state, tok);
+                cand.boost_state = options.phrases->next(h.boost_state, tok);
+            }
+            cand.score = log_add(cand.score, delta);
+            cand.tokens.push_back(tok);
+            cand.confidences.push_back(delta);
+            cand.prev2 = h.prev;
+            cand.prev  = tok;
+            next.push_back(std::move(cand));
+        }
+    }
+    return next;
+}
+
+DecodeResult decode_modified_beam(const Model &              m,
+                                  const std::vector<float> & enc,
+                                  long long                  frames,
+                                  Session &                  session,
+                                  const DecodeOptions &      options) {
+    std::vector<Hypothesis> hyps(1);
+    for (long long f = 0; f < frames; ++f) {
+        if (session.poll_abort()) {
+            return {};
+        }
+        const float *                                    ef = enc.data() + f * size_t(m.hp.encoder_out_dim);
+        std::unordered_map<uint64_t, std::vector<float>> cache;
+        auto                                             next = expand(m, ef, hyps, options, cache);
+        sort_hypotheses(next, size_t(std::max(1, options.beam)));
+        hyps.swap(next);
+    }
+    return as_result(hyps, options.nbest);
+}
+
+DecodeResult decode_prefix_beam(const Model &              m,
+                                const std::vector<float> & enc,
+                                long long                  frames,
+                                Session &                  session,
+                                const DecodeOptions &      options) {
+    DecodeResult                  result = decode_modified_beam(m, enc, frames, session, options);
+    std::vector<std::vector<int>> unique;
+    for (const auto & hyp : result.nbest) {
+        if (std::find(unique.begin(), unique.end(), hyp) == unique.end()) {
+            unique.push_back(hyp);
+        }
+    }
+    result.nbest.swap(unique);
+    return result;
+}
+
+}  // namespace
+
+DecodeResult decode(const Model &              m,
+                    const std::vector<float> & enc,
+                    long long                  frames,
+                    Session &                  session,
+                    const DecodeOptions &      options,
+                    bool                       dump) {
+    DecodeResult result;
+    switch (options.mode) {
+        case DecodeMode::ModifiedBeam:
+            result = decode_modified_beam(m, enc, frames, session, options);
+            break;
+        case DecodeMode::PrefixBeam:
+            result = decode_prefix_beam(m, enc, frames, session, options);
+            break;
+        case DecodeMode::Greedy:
+        default:
+            result = decode_greedy(m, enc, frames, session, options, dump);
+            break;
+    }
+    if (dump) {
+        dump_nbest(result);
+    }
+    return result;
 }
 
 }  // namespace transcribe::kroko
