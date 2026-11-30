@@ -1959,6 +1959,101 @@ TOY_TOKEN_TYPES = [
 ]
 
 
+def _kroko_gguf() -> bytes:
+    w = _ToyWeights(23)
+    w.uniform("enc.embed.conv.0.weight", [3, 3, 1, 2], 2)
+    w.uniform("enc.embed.conv.0.bias", [2], 2)
+    w.uniform("enc.embed.conv.4.weight", [3, 3, 2, 4], 8)
+    w.uniform("enc.embed.conv.4.bias", [4], 8)
+    w.uniform("enc.embed.conv.7.weight", [3, 3, 4, 8], 32)
+    w.uniform("enc.embed.conv.7.bias", [8], 32)
+    w.uniform("enc.embed.convnext.depthwise_conv.weight", [7, 7, 1, 8], 8)
+    w.uniform("enc.embed.convnext.depthwise_conv.bias", [8], 8)
+    w.uniform("enc.embed.convnext.pointwise_conv1.weight", [1, 1, 8, 16], 8)
+    w.uniform("enc.embed.convnext.pointwise_conv1.bias", [16], 8)
+    w.uniform("enc.embed.convnext.pointwise_conv2.weight", [1, 1, 16, 8], 16)
+    w.uniform("enc.embed.convnext.pointwise_conv2.bias", [8], 16)
+    w.uniform("enc.embed.out.weight", [16, 4], 16)
+    w.uniform("enc.embed.out.bias", [4], 16)
+    w.uniform("enc.embed.out_norm.bias", [4], 4)
+    w.add("enc.embed.out_norm.log_scale", [1], [0.0])
+
+    p = "enc.s0l0."
+    w.uniform(p + "self_attn_weights.in_proj.weight", [4, 6], 4)
+    w.uniform(p + "self_attn_weights.in_proj.bias", [6], 4)
+    w.uniform(p + "self_attn_weights.linear_pos.weight", [4, 2], 4)
+    w.uniform(p + "nonlin_attention.in_proj.weight", [4, 9], 4)
+    w.uniform(p + "nonlin_attention.in_proj.bias", [9], 4)
+    w.uniform(p + "nonlin_attention.out_proj.weight", [3, 4], 3)
+    w.uniform(p + "nonlin_attention.out_proj.bias", [4], 3)
+    for block in (1, 2):
+        b = p + f"self_attn{block}."
+        w.uniform(b + "in_proj.weight", [4, 4], 4)
+        w.uniform(b + "in_proj.bias", [4], 4)
+        w.uniform(b + "out_proj.weight", [4, 4], 4)
+        w.uniform(b + "out_proj.bias", [4], 4)
+        c = p + f"conv_module{block}."
+        w.uniform(c + "in_proj.weight", [4, 8], 4)
+        w.uniform(c + "in_proj.bias", [8], 4)
+        w.uniform(c + "out_proj.weight", [4, 4], 4)
+        w.uniform(c + "out_proj.bias", [4], 4)
+        w.uniform(c + "depthwise_conv.weight", [3, 1, 4], 3)
+        w.uniform(c + "depthwise_conv.bias", [4], 3)
+    for block in (1, 2, 3):
+        f = p + f"feed_forward{block}."
+        w.uniform(f + "in_proj.weight", [4, 8], 4)
+        w.uniform(f + "in_proj.bias", [8], 4)
+        w.uniform(f + "out_proj.weight", [8, 4], 8)
+        w.uniform(f + "out_proj.bias", [4], 8)
+    w.uniform(p + "norm.bias", [4], 4)
+    w.add(p + "norm.log_scale", [1], [0.0])
+    w.ones(p + "bypass.bypass_scale", 4)
+    w.ones(p + "bypass_mid.bypass_scale", 4)
+    w.add("enc.out_downsample.weights", [2], [0.5, 0.5])
+    w.uniform("enc.proj.weight", [4, 4], 4)
+    w.uniform("enc.proj.bias", [4], 4)
+
+    w.uniform("pred.decoder.embedding.weight", [4, 8], 4)
+    w.uniform("pred.decoder.conv.weight", [2, 4, 4], 4)
+    w.uniform("pred.decoder_proj.weight", [4, 4], 4)
+    w.uniform("pred.decoder_proj.bias", [4], 4)
+    w.uniform("joint.output_linear.weight", [4, 8], 4)
+    w.uniform("joint.output_linear.bias", [8], 4)
+
+    tokens = ["<blank>", "<sos/eos>", "<unk>", "a", "b", "c", "d", "e"]
+    return _build_full_gguf(
+        GGUF_MAGIC,
+        [
+            _pack_kv_string("general.architecture", "kroko"),
+            _pack_kv_string("stt.variant", "kroko-asr-xl-en-offline-toy"),
+            _pack_kv_bool("stt.kroko.synthetic_fixture", True),
+            _pack_kv_int32("stt.kroko.n_stacks", 1),
+            _pack_kv_int32("stt.kroko.n_layers", 1),
+            _pack_kv_int32("stt.kroko.encoder_out_dim", 4),
+            _pack_kv_int32("stt.kroko.subsampling_factor", 4),
+            _pack_kv_int32("stt.kroko.predictor_context", 2),
+            _pack_kv_int32("stt.kroko.vocab_size", 8),
+            _pack_kv_int32("stt.kroko.joiner_dim", 4),
+            _pack_kv_array_int32("stt.kroko.encoder_dims", [4]),
+            _pack_kv_array_int32("stt.kroko.num_encoder_layers", [1]),
+            _pack_kv_array_int32("stt.kroko.cnn_module_kernels", [3]),
+            _pack_kv_array_string("general.languages", ["en"]),
+            _pack_kv_bool("stt.capability.translate", False),
+            _pack_kv_bool("stt.capability.lang_detect", False),
+            _pack_kv_bool("stt.capability.streaming", False),
+            _pack_kv_string("stt.capability.timestamps", "none"),
+            _pack_kv_string("tokenizer.ggml.model", "char"),
+            _pack_kv_array_string("tokenizer.ggml.tokens", tokens),
+            _pack_kv_array_int32("tokenizer.ggml.token_type", [1] * len(tokens)),
+            _pack_kv_uint32("tokenizer.ggml.bos_token_id", 1),
+            _pack_kv_uint32("tokenizer.ggml.eos_token_id", 1),
+            _pack_kv_uint32("tokenizer.ggml.unknown_token_id", 2),
+            _pack_kv_uint32("tokenizer.ggml.padding_token_id", 0),
+        ],
+        w.tensors,
+    )
+
+
 def emit_fixtures(out_dir: Path) -> None:
     # Recognized architecture; no tokenizer payload. The Parakeet handler
     # rejects this with TRANSCRIBE_ERR_GGUF in 2B because tokenizer load
@@ -1975,6 +2070,12 @@ def emit_fixtures(out_dir: Path) -> None:
             ),
         ),
     )
+
+    _write(out_dir / "arch_kroko.gguf", _build_header(
+        GGUF_MAGIC,
+        _string_kvs([("general.architecture", "kroko"), ("stt.variant", "kroko-asr-xl-en-offline")]),
+    ))
+    _write(out_dir / "arch_kroko_minimal.gguf", _kroko_gguf())
 
     # Recognized SenseVoice arch; no tokenizer / hparam payload. The
     # SenseVoice handler is reached, then rejects with

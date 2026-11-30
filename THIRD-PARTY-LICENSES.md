@@ -15,6 +15,13 @@ Prebuilt artifacts (the Swift xcframework, the native Python wheels, and the
 npm platform packages) carry these same texts alongside the binaries — see each
 binding's packaging for the bundled `LICENSE.ggml` / `LICENSE.miniz` / `LICENSE.silero_vad` files.
 
+The Kroko encoder, frontend and converter include portions adapted from
+[audio.cpp](https://github.com/0xShug0/audio.cpp), Copyright 2026 ShugoAI LLC.
+The adaptations use the pinned Kroko offline graph, transcribe.cpp tensor
+layouts, and the shared GGML CPU backend. The upstream Apache-2.0 notice and
+license are in [LICENSE.audio.cpp.txt](src/arch/kroko/LICENSE.audio.cpp.txt).
+The model weights have their own [license and attribution](docs/porting/families/kroko.md).
+
 Conversion-time tooling also includes `scripts/lib/phonon.py`, adapted from
 Fermion Research's Apache-2.0 container reader at
 `FermionResearch/Phonon-2@7e153e4054c0a10db6d47d6fff5c062d4c77c154`.

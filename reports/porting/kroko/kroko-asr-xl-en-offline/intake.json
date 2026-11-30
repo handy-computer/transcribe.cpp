@@ -1,0 +1,332 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "kroko",
+  "hf_repo": "Banafo/Kroko-ASR-XL-EN-Offline",
+  "hf_revision": "ed4e1293ec57ee878b493420f63d92fca5d4d998",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "config.json",
+      "status": "missing"
+    },
+    "preprocessor": {
+      "kind": "hf_file",
+      "path": "preprocessor_config.json|feature_extractor_config.json",
+      "status": "missing"
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "tokenizer_config.json",
+      "status": "missing"
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "missing"
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "generation_config.json",
+      "status": "missing"
+    },
+    "safetensors_metadata": {
+      "kind": "hf_api",
+      "path": "HfApi.get_safetensors_metadata",
+      "status": "missing",
+      "detail": "header-only floating dtype distribution; no tensor payloads downloaded"
+    },
+    "encoder.onnx": {
+      "kind": "hf_file",
+      "path": "Banafo/Kroko-ASR-XL-EN-Offline/encoder.onnx",
+      "status": "found",
+      "detail": "sha256=3e864308027e5ed5c37e02e00d428135dc77327f1c77d83d4e8c58c568527c36; metadata model_type=zipformer2, comment=non-streaming zipformer2, onnx.infer=onnxruntime.quant"
+    },
+    "decoder.onnx": {
+      "kind": "hf_file",
+      "path": "Banafo/Kroko-ASR-XL-EN-Offline/decoder.onnx",
+      "status": "found",
+      "detail": "sha256=5ae0ea55c5f1c1c721292d14e4927ba354fa523389f3a02c4f1c0ed809049f32; metadata context_size=2, vocab_size=1000"
+    },
+    "joiner.onnx": {
+      "kind": "hf_file",
+      "path": "Banafo/Kroko-ASR-XL-EN-Offline/joiner.onnx",
+      "status": "found",
+      "detail": "sha256=268ebdb431c1d82d3fa3a7166b7404524461ef7ed784a1c121b3a0c7665ba8d4; metadata joiner_dim=512"
+    },
+    "tokens.txt": {
+      "kind": "hf_file",
+      "path": "Banafo/Kroko-ASR-XL-EN-Offline/tokens.txt",
+      "status": "found",
+      "detail": "sha256=5dc1d3409f4092a5b896284c2f51c00b654241a1a93a126e0409c852eace8051; 1000 lines"
+    },
+    "LICENSE-2.1.txt": {
+      "kind": "hf_file",
+      "path": "Banafo/Kroko-ASR-XL-EN-Offline/LICENSE-2.1.txt",
+      "status": "found",
+      "detail": "sha256=955c9f8da4323e9c6b71fcc92a4e12448d3df7c88a25aa6bd523c4fce2ce87e4; Kroko Community Model License 2.1"
+    },
+    "reference_frontend": {
+      "kind": "reference_code",
+      "path": "audio.cpp src/community_models/kroko_asr/frontend.cpp",
+      "status": "found",
+      "detail": "Povey window, 16k/400/160/512, 80 mels, preemphasis 0.97, reflect pad, snip_edges=false"
+    },
+    "reference_converter": {
+      "kind": "reference_code",
+      "path": "audio.cpp tools/gguf/kroko_asr/kroko_asr_offline_convert.py",
+      "status": "found",
+      "detail": "Prior art only: dequantize MatMulInteger, derive dims from tensor shapes; its GGUF format and attribution string are not reused"
+    },
+    "model_card": {
+      "kind": "hf_file",
+      "path": "Banafo/Kroko-ASR-XL-EN-Offline/README.md",
+      "status": "found",
+      "detail": "Publisher WER table and license summary"
+    }
+  },
+  "variants": [
+    {
+      "name": "kroko-asr-xl-en-offline",
+      "memory_gb": 0.6,
+      "files": [
+        "encoder.onnx",
+        "decoder.onnx",
+        "joiner.onnx",
+        "tokens.txt",
+        "LICENSE-2.1.txt"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "model_type": "zipformer2",
+      "comment": "non-streaming zipformer2",
+      "onnx_infer": "onnxruntime.quant",
+      "encoder_input": [
+        "N",
+        "T",
+        80
+      ],
+      "encoder_output_dim": 512,
+      "num_encoder_stacks": 6,
+      "num_encoder_layers": [
+        2,
+        2,
+        4,
+        5,
+        4,
+        2
+      ],
+      "stack_channels": [
+        192,
+        256,
+        512,
+        768,
+        512,
+        256
+      ],
+      "encoder_layers_total": 19,
+      "predictor_context_size": 2,
+      "joiner_dim": 512,
+      "vocab_size": 1000,
+      "attention": "full/non-causal (offline)",
+      "encoder_weight_dtype": "int8 quantized MatMulInteger with float scale/zero_point",
+      "decoder_joiner_dtype": "float16",
+      "sample_rate": 16000,
+      "subsampling_factor": 4,
+      "external_data_files": 0
+    }
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "manual",
+    "evidence": "The original encoder uses dynamic INT8 projections and the original predictor and joiner use FP16. The first accuracy GGUF stores F32 weights and is compared against the ONNX F32 bridge.",
+    "details": {
+      "config_declared": null,
+      "header_distribution": {
+        "float32_initializers": 846,
+        "int8_quantized_initializers": 688,
+        "float16_decoder_joiner": 6
+      }
+    },
+    "expected_f32_tensors": []
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": null,
+    "normalization": "none",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "center": true,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": null
+  },
+  "tokenizer": {
+    "type": "other",
+    "vocab_size": 1000,
+    "special_tokens": {
+      "blank": 0,
+      "sos_eos": 1,
+      "unk": 2
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": "5dc1d3409f4092a5b896284c2f51c00b654241a1a93a126e0409c852eace8051"
+  },
+  "capabilities": {
+    "languages": [
+      "en"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "LibriSpeech Clean",
+      "language": "en",
+      "metric": "wer",
+      "score": 1.2962,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 TensorRT FP16 H200; context only"
+    },
+    {
+      "dataset": "LibriSpeech Other",
+      "language": "en",
+      "metric": "wer",
+      "score": 3.1018,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200; context only"
+    },
+    {
+      "dataset": "AMI-Cleaned",
+      "language": "en",
+      "metric": "wer",
+      "score": 7.6808,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200"
+    },
+    {
+      "dataset": "Earnings22-Cleaned-AA-chunked",
+      "language": "en",
+      "metric": "wer",
+      "score": 6.4497,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200"
+    },
+    {
+      "dataset": "GigaSpeech-Cleaned",
+      "language": "en",
+      "metric": "wer",
+      "score": 7.6063,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200"
+    },
+    {
+      "dataset": "SPGISpeech",
+      "language": "en",
+      "metric": "wer",
+      "score": 2.9853,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200"
+    },
+    {
+      "dataset": "URGENT24",
+      "language": "en",
+      "metric": "wer",
+      "score": 10.5635,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200"
+    },
+    {
+      "dataset": "Voice Arena Monsoon en-IN",
+      "language": "en",
+      "metric": "wer",
+      "score": 4.0803,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200"
+    },
+    {
+      "dataset": "VoxPopuli-AA-Cleaned",
+      "language": "en",
+      "metric": "wer",
+      "score": 2.4127,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher beam-6 H200"
+    },
+    {
+      "dataset": "Open ASR Leaderboard seven default sets (mean)",
+      "language": "en",
+      "metric": "wer",
+      "score": 5.9684,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher mean; context only"
+    },
+    {
+      "dataset": "Open ASR Leaderboard ten sets (mean)",
+      "language": "en",
+      "metric": "wer",
+      "score": 5.1262,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "publisher mean; context only"
+    }
+  ],
+  "reference_framework": "author_repo_sherpa_onnx",
+  "reference_rationale": "The published package is a sherpa-onnx transducer (encoder/decoder/joiner ONNX + tokens.txt). sherpa-onnx on the original pinned ONNX graphs is the authoritative transcript and WER reference. audio.cpp is prior art for conversion mechanics only; it is not the source of truth and its GGUF format and outdated attribution string are not reused. The F32 dequantization bridge used by the tensor oracle is measured against the original graph before C++ bring-up.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "No config.json/preprocessor_config.json: all frontend and architecture values derived from pinned ONNX metadata, graph IO, tensor shapes, and reference code.",
+    "Encoder weights are int8 MatMulInteger with per-tensor scale/zero_point; decoder/joiner are float16. Tensor oracle using a dequantized graph must measure drift against the original ONNX path and document the F32 bridge.",
+    "Non-streaming Zipformer2 export omits linear_pos weights used by the streaming converter pattern; head/query dimensions must be derived from self_attn in_proj bias shapes, not that pattern.",
+    "Full-attention encoder has unbounded sequence length; input limits, n_ctx behavior, and allocation failures need explicit contracts.",
+    "RNN-T emission-frame timestamps require short/boundary/long-clip tests and word-span bounds exposed through the ABI.",
+    "Decoder context_size=2 and joiner_dim=512 fix predictor/joiner shapes; verify token IDs against tokens.txt (1000 lines) and joiner width.",
+    "Publisher beam-6 TensorRT score is context only; first PR freezes greedy decode for oracle, C++ validation, and WER runner.",
+    "Kroko Community Model License 2.1: converted GGUFs are Model Materials; no public/private-HF/Modal upload, local/gated only, exact section 8.4 attribution and section 5.2 conversion notices required, and reviewer eligibility is section 4 dependent.",
+    "audio.cpp is Apache-2.0; adapted code must keep notices and mark modifications."
+  ],
+  "intake_gaps": [
+    {
+      "field": "config",
+      "reason": "Resolved from pinned ONNX metadata and graph IO; no config.json in package. Stage 2 must confirm tensor-shape-derived stack dims."
+    },
+    {
+      "field": "frontend",
+      "reason": "Resolved from audio.cpp reference frontend.cpp (Povey window not in schema enum; recorded as null with explicit evidence)."
+    },
+    {
+      "field": "dtype",
+      "reason": "Resolved manually from ONNX Runtime CPU dequantization behavior; first accuracy GGUF is F32."
+    },
+    {
+      "field": "capabilities.languages",
+      "reason": "Resolved from model card: English only."
+    },
+    {
+      "field": "capabilities",
+      "reason": "Resolved from model card and package: offline only, no translation/VAD/diarization. Word timestamps remain out of scope for this port; emission frames are covered by decode parity."
+    },
+    {
+      "field": "upstream_benchmarks",
+      "reason": "Resolved from publisher model card evaluation table; context only."
+    }
+  ]
+}

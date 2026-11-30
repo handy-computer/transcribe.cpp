@@ -579,6 +579,8 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_parakeet.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_sensevoice.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_funasr_nano.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_kroko.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_kroko_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_unknown.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/corrupt_magic.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal.gguf
@@ -845,6 +847,22 @@ if(TRANSCRIBE_UV)
 endif()
 
 # -----------------------------------------------------------------------------
+# Kroko synthetic dispatch and capability smoke
+# -----------------------------------------------------------------------------
+
+if(TRANSCRIBE_UV)
+    add_executable(transcribe_kroko_smoke kroko_smoke.cpp)
+    target_link_libraries(transcribe_kroko_smoke PRIVATE transcribe ggml)
+    target_include_directories(transcribe_kroko_smoke PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_compile_definitions(transcribe_kroko_smoke PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_kroko_smoke)
+    add_dependencies(transcribe_kroko_smoke fixtures)
+    add_test(NAME transcribe_kroko_smoke COMMAND transcribe_kroko_smoke)
+    set_tests_properties(transcribe_kroko_smoke PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# -----------------------------------------------------------------------------
 # ecapa_tdnn (LANGID role) fixture smoke
 # -----------------------------------------------------------------------------
 
@@ -967,6 +985,21 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
         COMMAND transcribe_granite5_ctc_e2e_smoke)
     set_tests_properties(transcribe_granite5_ctc_e2e_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
+
+    add_executable(transcribe_kroko_real_smoke kroko_real_smoke.cpp)
+    target_link_libraries(transcribe_kroko_real_smoke PRIVATE transcribe ggml)
+    target_include_directories(transcribe_kroko_real_smoke PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    transcribe_apply_warnings(transcribe_kroko_real_smoke)
+    add_test(NAME transcribe_kroko_real_smoke COMMAND transcribe_kroko_real_smoke)
+    set_tests_properties(transcribe_kroko_real_smoke PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(transcribe_kroko_e2e_smoke kroko_e2e_smoke.cpp)
+    target_link_libraries(transcribe_kroko_e2e_smoke PRIVATE transcribe transcribe-common-example)
+    target_compile_definitions(transcribe_kroko_e2e_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_kroko_e2e_smoke)
+    add_test(NAME transcribe_kroko_e2e_smoke COMMAND transcribe_kroko_e2e_smoke)
+    set_tests_properties(transcribe_kroko_e2e_smoke PROPERTIES SKIP_RETURN_CODE 77)
 
     # Real-model GigaAM workspace-retention regression.
     add_executable(transcribe_gigaam_workspace_release_smoke

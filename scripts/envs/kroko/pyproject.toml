@@ -1,0 +1,18 @@
+[project]
+name = "transcribe-kroko-env"
+version = "0.1.0"
+description = "Python env for Kroko ASR reference dumps and ONNX inspection"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "onnx>=1.17",
+    "onnxruntime>=1.20",
+    "kaldi-native-fbank>=1.22",
+    "soundfile>=0.12",
+    "huggingface-hub>=0.20",
+    "sherpa-onnx>=1.13",
+    "gguf>=0.10",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux'"]

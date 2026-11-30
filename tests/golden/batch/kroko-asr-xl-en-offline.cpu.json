@@ -1,0 +1,15 @@
+{
+  "model": "models/kroko-asr-xl-en-offline/kroko-asr-xl-en-offline-F32.gguf",
+  "backend": "cpu",
+  "language": null,
+  "texts": {
+    "samples/jfk.wav": "and so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+    "samples/fleurs-en.wav": "However, due to the slow communication channels, styles in the West could lag behind by twenty-five to thirty years.",
+    "samples/turn-complete-en.wav": "How do I change my plan?",
+    "samples/turn-incomplete-en.wav": "Please submit your expense reports before the end of the month, and",
+    "samples/turn-uncertain-en.wav": "of the historical period.",
+    "samples/turn-incomplete-en-long.wav": "I'm trying to I'm trying to dispute an incorrect item on my credit report that is negatively affecting my score, and I have all the necessary documentation to prove that the debt was.",
+    "samples/product-names.wav": "Welcome to Quirk, Quid, Quill Inc., where finance meets innovation. Explore diverse offerings, from the P three Quattro, a unique investment portfolio quadrant to the O three Omni, a platform for intricate derivative trading strategies. Delve into unconventional bond markets with our B three Bond X, and our, and experience non-standard equity trading with E three equity. Personalize your wealth management with W three, Wrap, Z, and anticipate market trends with the O Two Outlier, our forward-thinking financial forecasting tool. Explore venture Capital World with U three Unifund, or move your money with the M three Mover, our sophisticated monetary transfer module. At Quark Quid, Quill Inc., we turn complex finance into creative solutions. Join us in redefining financial services.",
+    "samples/silence.wav": "Thank you."
+  }
+}

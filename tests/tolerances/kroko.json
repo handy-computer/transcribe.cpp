@@ -1,0 +1,44 @@
+{
+  "_comment": [
+    "CPU F32 tensor gates use the ONNX Runtime F32 bridge of the pinned Kroko ONNX release, ed4e1293ec57ee878b493420f63d92fca5d4d998.",
+    "The bridge dequantizes the 344 encoder projections and promotes the FP16 predictor and joiner. The original Sherpa graph still governs exact transcript and WER acceptance.",
+    "The independent Kaldi frontend comparison observed max 0.002352 and mean 0.000005606 on JFK. Near the log floor, the float reference and double C++ FFT/filterbank accumulate differently. The max budget is 1.5 times the measured maximum, rounded up.",
+    "Observed JFK drift after F32 bring-up: enc.out max 7.153e-06 / mean 3.158e-07, pred.out max 2.384e-07 / mean 1.765e-08, joiner.logits max 3.815e-05 / mean 2.278e-05, and enc.out_lens exact.",
+    "Encoder, predictor and joiner budgets retain the provisional magnitude envelope and its attenuation through the stack; frame count is exact. Quantized GGUFs are accepted by CLI smoke and WER, not by tensor comparison."
+  ],
+  "frontend.fbank": {
+    "max_abs": 0.00353,
+    "mean_abs": 0.0001474229,
+    "_seen_in": [
+      "kroko"
+    ]
+  },
+  "enc.out": {
+    "max_abs": 0.0001817592,
+    "mean_abs": 1.81759e-05,
+    "_seen_in": [
+      "kroko"
+    ]
+  },
+  "enc.out_lens": {
+    "max_abs": 0.0,
+    "mean_abs": 0.0,
+    "_seen_in": [
+      "kroko"
+    ]
+  },
+  "pred.out": {
+    "max_abs": 0.0001231338,
+    "mean_abs": 1.23134e-05,
+    "_seen_in": [
+      "kroko"
+    ]
+  },
+  "joiner.logits": {
+    "max_abs": 0.0087938125,
+    "mean_abs": 0.0008793813,
+    "_seen_in": [
+      "kroko"
+    ]
+  }
+}
