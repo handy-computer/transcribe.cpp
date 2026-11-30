@@ -595,7 +595,10 @@ def _parakeet_tensor_descriptors(causal_pre_encode: bool = False) -> list[tuple[
 
             (f"enc.blocks.{i}.norm_conv.weight",       [d_model]),
             (f"enc.blocks.{i}.norm_conv.bias",         [d_model]),
-            (f"enc.blocks.{i}.conv.pointwise1.weight", [1, d_model, 2 * d_model]),
+            # pointwise1 is stored 2-D (the converter's new layout, #281);
+            # pointwise2 stays legacy 3-D so the loader's fallback branch is
+            # covered too. Both have identical memory order.
+            (f"enc.blocks.{i}.conv.pointwise1.weight", [d_model, 2 * d_model]),
             (f"enc.blocks.{i}.conv.depthwise.weight",  [k, 1, d_model]),
             (f"enc.blocks.{i}.conv.pointwise2.weight", [1, d_model, d_model]),
             (f"enc.blocks.{i}.conv.bn.weight",         [d_model]),

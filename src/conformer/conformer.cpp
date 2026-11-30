@@ -367,11 +367,18 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
     // conv_pad_mask no longer broadcasts and ggml aborts. Force the
     // batch-aware direct path at B > 1 regardless of backend policy or
     // TRANSCRIBE_CONV_NO_DIRECT_PW (correctness beats the perf override).
-    const bool direct_pw = policy.direct_pw || B > 1;
+    // 2-D pointwise weights (issue #281, squeezed [in, out]) have no
+    // kernel axis for the im2col path, so they also force direct.
+    // 3-D legacy is ne=[1, in, out]; 2-D is ne=[in, out, 1, ...]. The
+    // loader accepts each weight's layout independently, so either one
+    // being 2-D makes the im2col path invalid.
+    const bool pw1_is_2d = (b.conv_pw1_w == nullptr) || (b.conv_pw1_w->ne[2] == 1);
+    const bool pw2_is_2d = (b.conv_pw2_w == nullptr) || (b.conv_pw2_w->ne[2] == 1);
+    const bool direct_pw = policy.direct_pw || B > 1 || pw1_is_2d || pw2_is_2d;
 
     if (direct_pw) {
         // Pointwise conv 1 as direct mul_mat in [d_model, T, B] layout.
-        // Kernel ne=[1, d_model, 2*d_model] → reshape to [d_model, 2*d_model].
+        // 2-D [d_model, 2*d_model] or legacy [1, d_model, 2*d_model] → reshape.
         // Force F32 accumulation for F16 weights (see mul_mat_f32acc in
         // causal_lm.cpp for the CUDA COMPUTE_16F saturation rationale).
         {

@@ -76,14 +76,18 @@ per-preset bucket policy for every canonical tensor name.
 |----------|-----------------------------------------------------------------------|------------------------------------------------|
 | `Linear` | `ggml_mul_mat` operands: encoder FF, attention projections, predictor LSTM gates, joint projections, head | Block-quantized (Q4_K / Q5_K / Q6_K / Q8_0)    |
 | `Embed`  | Decoder token embedding (`dec.embed.token.weight`, `dec.token_embd.weight`) | Bumped to Q6_K in `_M` presets where shape-compatible, else `linear_fallback` |
-| `ConvPw` | 1×1 pointwise conv kernels in conformer blocks                        | F16 (im2col+matmul supports F16 matmul)        |
+| `ConvPw` | 1×1 pointwise conv kernels still stored 3-D (`[1, in, out]`; legacy layouts only) | F16 (im2col+matmul supports F16 matmul)        |
 | `Conv`   | Non-pointwise conv kernels: 2D pre-encode, depthwise                  | F32 or F16 (no quantized im2col in ggml)       |
 | `Norm`   | Biases, LayerNorm/BatchNorm/RMSNorm weights, per-head q_norm/k_norm, positional bias/encoding, frontend buffers | F32 (precision-sensitive, tiny) |
 
+Pointwise 1×1 convs converted to the 2-D `[in, out]` layout are ordinary
+`Linear` operands and quantize; only legacy 3-D pointwise tensors stay
+`ConvPw`/F16 because a 1-element row cannot be block-quantized.
 Classification rules live in `classify_tensor()` in
 `tools/transcribe-quantize/policy.cpp`. They are substring-based on the
 canonical tensor name (e.g. `norm_*`, `*.bias`, `*pointwise*.weight`,
-`*.q_norm.weight`, `*.ln_pre.weight`).
+`*.q_norm.weight`, `*.ln_pre.weight`), plus the `ne0 == 1` layout test
+that routes legacy pointwise tensors to `ConvPw`.
 
 ## Preset table
 

@@ -311,11 +311,11 @@ struct ParakeetBlock {
     // Convolution module: pointwise -> GLU -> depthwise -> BN -> activation -> pointwise.
     ggml_tensor * norm_conv_w = nullptr;  // [d_model]
     ggml_tensor * norm_conv_b = nullptr;  // [d_model]
-    ggml_tensor * conv_pw1_w  = nullptr;  // [2*d_model, d_model, 1]   conv1d k=1; 2x for GLU
+    ggml_tensor * conv_pw1_w  = nullptr;  // [d_model, 2*d_model] 2-D, or legacy [1, d_model, 2*d_model]; 2x for GLU
     ggml_tensor * conv_pw1_b  = nullptr;  // [2*d_model], nullable (use_bias)
     ggml_tensor * conv_dw_w   = nullptr;  // [d_model,   1,       k]   depthwise conv1d
     ggml_tensor * conv_dw_b   = nullptr;  // [d_model],   nullable (use_bias)
-    ggml_tensor * conv_pw2_w  = nullptr;  // [d_model,   d_model, 1]   conv1d k=1
+    ggml_tensor * conv_pw2_w  = nullptr;  // [d_model,   d_model] 2-D, or legacy [1, d_model, d_model]
     ggml_tensor * conv_pw2_b  = nullptr;  // [d_model],   nullable (use_bias)
     ggml_tensor * conv_bn_w   = nullptr;  // [d_model]   BN scale
     ggml_tensor * conv_bn_b   = nullptr;  // [d_model]   BN shift

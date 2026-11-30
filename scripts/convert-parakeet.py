@@ -26,7 +26,10 @@ Target format:
 Layout notes:
     NeMo ships pure PyTorch tensors, so Conv2d/Conv1d weights are
     already in the OIHW / [O, I_per_group, k] layouts the loader
-    expects — no transposes here.
+    expects — no transposes here. The one reshape is the conformer
+    1x1 pointwise pair: [out, in, 1] is squeezed to [out, in] so the
+    quantizer treats it as a linear layer (issue #281); memory order is
+    unchanged and the loader accepts the legacy 3-D layout too.
 
     PyTorch's LSTM stores per-layer weights as
     weight_ih_l{i} / weight_hh_l{i} and *two* bias vectors
@@ -2065,6 +2068,14 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
         if nemo_name not in sd_keys:
             raise KeyError(f"state_dict missing tensor: {nemo_name!r}")
         arr = tensor_to_fp32_numpy(sd[nemo_name])
+        # A 1x1 conv is a linear layer: [out, in, 1] and [out, in] have
+        # the same memory order. Store the conformer pointwise pair 2-D
+        # ([out, in]) so the quantizer classifies them as Linear instead
+        # of pinning 48 tensors per 0.6B model at F16 (issue #281). The
+        # loader accepts both the legacy 3-D and the new 2-D layout.
+        if ".conv.pointwise1.weight" in gguf_name or ".conv.pointwise2.weight" in gguf_name:
+            if arr.ndim == 3 and arr.shape[2] == 1:
+                arr = np.ascontiguousarray(arr.squeeze(axis=2))
         writer.add_tensor(gguf_name, arr)
         consumed.add(nemo_name)
         bytes_out += int(arr.nbytes)

@@ -74,11 +74,11 @@ struct BlockView {
     // Convolution module. Pointwise conv1 is 2*d_model for GLU.
     ggml_tensor * norm_conv_w         = nullptr;  // [d_model]
     ggml_tensor * norm_conv_b         = nullptr;  // [d_model]
-    ggml_tensor * conv_pw1_w          = nullptr;  // [1, d_model, 2*d_model]
+    ggml_tensor * conv_pw1_w          = nullptr;  // [1, d_model, 2*d_model] or 2-D [d_model, 2*d_model]
     ggml_tensor * conv_pw1_b          = nullptr;  // [2*d_model], nullable
     ggml_tensor * conv_dw_w           = nullptr;  // [k, 1, d_model]
     ggml_tensor * conv_dw_b           = nullptr;  // [d_model], nullable
-    ggml_tensor * conv_pw2_w          = nullptr;  // [1, d_model, d_model]
+    ggml_tensor * conv_pw2_w          = nullptr;  // [1, d_model, d_model] or 2-D [d_model, d_model]
     ggml_tensor * conv_pw2_b          = nullptr;  // [d_model], nullable
     // Post-depthwise normalisation. Exactly one pair is populated per block
     // per BlockParams::conv_norm_type: BatchNorm (conv_bn_fused_*, fused at

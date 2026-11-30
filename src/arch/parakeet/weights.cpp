@@ -859,6 +859,28 @@ constexpr const char * kTag = kFamilyTag;
         (slot) = _t;                                                                                             \
     } while (0)
 
+// Pointwise 1x1 convs: legacy GGUFs store [1, in, out] (Conv1d k=1),
+// new converters store squeezed 2-D [in, out] so the quantizer treats
+// them as Linear (issue #281). Accept both; the graph reshapes to 2-D
+// either way and the memory order is identical. Peek at the layout
+// first so find_tensor is called once and never logs a spurious
+// shape-mismatch for the layout that is not present.
+#define GET_PW(slot, name, in_dim, out_dim)                                                            \
+    do {                                                                                               \
+        const ggml_tensor * _raw = ggml_get_tensor(ctx_meta, (name));                                  \
+        ggml_tensor *       _t   = nullptr;                                                            \
+        if (_raw != nullptr && _raw->ne[0] == 1 && _raw->ne[2] == (out_dim)) {                         \
+            _t = transcribe::weights::find_tensor(ctx_meta, (name), { TRANSCRIBE_QUANT_CONV_TYPES },   \
+                                                  { 1, (in_dim), (out_dim) }, kTag);                   \
+        } else {                                                                                       \
+            _t = transcribe::weights::find_tensor(ctx_meta, (name), { TRANSCRIBE_QUANT_LINEAR_TYPES }, \
+                                                  { (in_dim), (out_dim) }, kTag);                      \
+        }                                                                                              \
+        if (_t == nullptr)                                                                             \
+            return TRANSCRIBE_ERR_GGUF;                                                                \
+        (slot) = _t;                                                                                   \
+    } while (0)
+
 }  // namespace
 
 transcribe_status build_parakeet_weights(ggml_context *          ctx_meta,
@@ -949,9 +971,9 @@ transcribe_status build_parakeet_weights(ggml_context *          ctx_meta,
         // back to d_model.
         GET_F32(b.norm_conv_w, lname("enc.blocks.%d.norm_conv.weight", i), d_model);
         GET_F32(b.norm_conv_b, lname("enc.blocks.%d.norm_conv.bias", i), d_model);
-        GET_CONV(b.conv_pw1_w, lname("enc.blocks.%d.conv.pointwise1.weight", i), 1, d_model, 2 * d_model);
+        GET_PW(b.conv_pw1_w, lname("enc.blocks.%d.conv.pointwise1.weight", i), d_model, 2 * d_model);
         GET_CONV(b.conv_dw_w, lname("enc.blocks.%d.conv.depthwise.weight", i), k, 1, d_model);
-        GET_CONV(b.conv_pw2_w, lname("enc.blocks.%d.conv.pointwise2.weight", i), 1, d_model, d_model);
+        GET_PW(b.conv_pw2_w, lname("enc.blocks.%d.conv.pointwise2.weight", i), d_model, d_model);
         GET_F32(b.conv_bn_w, lname("enc.blocks.%d.conv.bn.weight", i), d_model);
         GET_F32(b.conv_bn_b, lname("enc.blocks.%d.conv.bn.bias", i), d_model);
         if (hp.enc_conv_norm_type == ParakeetHParams::ConvNormType::BatchNorm) {
