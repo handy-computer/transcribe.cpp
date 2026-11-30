@@ -34,6 +34,16 @@ namespace transcribe::cohere {
 
 void apply_family_invariants(transcribe_model & model);
 
+// True when n_samples is past the single-pass greedy decode window
+// (issue #128): the encoder accepts ~400 s, but the decoder starts losing
+// content around 50 s. run() and run_batch() gate on this and return
+// TRANSCRIBE_ERR_INPUT_TOO_LONG instead of a silent partial transcript.
+bool single_pass_window_exceeded(const CohereHParams & hp, int64_t n_samples);
+
+// The advertised max_audio_ms: the smaller of the encoder pos-emb bound
+// and the single-pass window. 0 (unknown encoder bound) stays 0.
+int64_t published_max_audio_ms(int64_t encoder_max_ms);
+
 // KV cache for the autoregressive decoder. Flat 1D K/V tensors (whisper.cpp
 // pattern), per-layer slices via views. Self cache grows per step;
 // cross cache is computed once from encoder output, then reused.

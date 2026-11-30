@@ -94,8 +94,13 @@ still returns `TRANSCRIBE_OK`).
 Autoregressive families scale the decode budget with audio length, capped by
 the remaining decoder context. Lowering `n_ctx` can therefore make truncation
 more likely. For `canary` and `cohere`, input and output have separate encoder
-and decoder limits; `max_audio_ms` reports the encoder limit, not a recommended
-chunk size.
+and decoder limits. For `canary`, `max_audio_ms` reports the encoder limit, not
+a recommended chunk size. For `cohere_asr`, single-pass greedy decode
+additionally degrades past ~50 s (early EOS / repetition loop with
+`was_truncated() == false`, issue #128): inputs over ~50 s are rejected with
+`TRANSCRIBE_ERR_INPUT_TOO_LONG` until internal chunking lands - split into
+sub-45 s chunks and concatenate. `max_audio_ms` therefore reports the smaller
+of the encoder bound and the 50 s single-pass window.
 
 A greedy decode can also fall into repeating one phrase until the budget runs
 out. The greedy families (`canary`, `canary_qwen`, `cohere`, `funasr_nano`,
@@ -149,11 +154,17 @@ reports the model's default-context ceiling (`n_ctx == 0`); it is not re-derived
 for a session that narrows `n_ctx`. A session that lowers `n_ctx` may therefore
 reject audio shorter than the advertised `max_audio_ms`.
 
-Encoder-bound families are different. For cohere and canary, the input-audio
-limit is the encoder positional table, while `n_ctx` only bounds the decoder
-self-KV / output budget. In those families `transcribe_session_get_limits()`
-reports a smaller `effective_n_ctx` and `max_kv_bytes` when `n_ctx` is lowered,
-but `effective_max_audio_ms` stays pinned to the encoder input bound.
+Encoder-bound families are different. For canary, the input-audio limit is the
+encoder positional table, while `n_ctx` only bounds the decoder self-KV /
+output budget. `transcribe_session_get_limits()` reports a smaller
+`effective_n_ctx` and `max_kv_bytes` when `n_ctx` is lowered, but
+`effective_max_audio_ms` stays pinned to the encoder input bound.
+
+`cohere_asr` is also encoder-bound, but its single-pass decoder window is
+smaller: `max_audio_ms` reports the smaller of the encoder table and the 50 s
+single-pass ceiling (see above), so preflight matches what `transcribe_run`
+actually accepts. The encoder table still gates input once internal chunking
+lands.
 
 **Chunked / unbounded families (bucket 1) ignore `n_ctx` entirely.** whisper,
 parakeet, and voxtral_realtime have no lowerable context ceiling, so a non-zero

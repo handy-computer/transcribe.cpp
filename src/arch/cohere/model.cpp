@@ -224,6 +224,32 @@ CohereModel::~CohereModel() {
     plan.primary_kind = transcribe::BackendKind::Unknown;
 }
 
+// Longest input a single-pass greedy decode handles without losing content.
+// The encoder accepts up to ~400 s (enc_pos_emb_max_len), but past ~50 s
+// the decoder degrades: early EOS on GPU, repetition loop on CPU, and a
+// partial transcript with was_truncated() false (issue #128). The hosted
+// reference chunks internally at well under this; until chunking lands
+// here, over-window input is refused loudly instead of silently answered.
+constexpr double k_single_pass_max_s = 50.0;
+
+// True when n_samples exceeds the single-pass decode window. Exposed via
+// cohere.h so the window unit test can pin the boundary; run() and
+// run_batch() gate on it.
+bool single_pass_window_exceeded(const CohereHParams & hp, int64_t n_samples) {
+    if (hp.fe_sample_rate <= 0 || n_samples <= 0) {
+        return false;
+    }
+    return static_cast<double>(n_samples) > k_single_pass_max_s * static_cast<double>(hp.fe_sample_rate);
+}
+
+int64_t published_max_audio_ms(int64_t encoder_max_ms) {
+    if (encoder_max_ms <= 0) {
+        return encoder_max_ms;
+    }
+    const int64_t single_pass_ms = static_cast<int64_t>(k_single_pass_max_s * 1000.0);
+    return std::min(encoder_max_ms, single_pass_ms);
+}
+
 namespace {
 
 constexpr float kBnEps = 1e-5f;
@@ -482,20 +508,21 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    // Publish the input-length ceiling now that the encoder pos-emb span
-    // and frontend rate are known (the encoder is the binding INPUT limit).
-    m->caps.max_audio_ms = cohere_max_audio_ms(m->hparams);
+    // Publish the usable input ceiling: the smaller of the encoder pos-emb
+    // span and the single-pass decoder window (#128). Once internal chunking
+    // lands, the encoder bound can become the advertised limit again.
+    m->caps.max_audio_ms = published_max_audio_ms(cohere_max_audio_ms(m->hparams));
 
     // Basis for the session-level limits query (transcribe_session_get_limits).
     // The LimitsBasis is a single context cap, filled from the DECODER side
     // (dec_max_seq) so effective_n_ctx and max_kv_bytes are exact. Its derived
     // effective_max_audio_ms therefore keys off the decoder ceiling and will
-    // NOT match caps.max_audio_ms (the encoder input bound) — for cohere the
-    // decoder context bounds the OUTPUT transcript, so that figure is advisory.
+    // NOT match caps.max_audio_ms — for cohere the decoder context bounds the
+    // OUTPUT transcript, so that figure is advisory.
     if (m->hparams.dec_max_seq > 0 && m->hparams.enc_subsampling_factor > 0 && m->hparams.fe_hop_length > 0 &&
         m->hparams.fe_sample_rate > 0) {
         m->limits.has_context_cap        = true;
-        // Audio bound is the encoder table (caps.max_audio_ms), not the
+        // Audio bound is the published ceiling (caps.max_audio_ms), not the
         // decoder context, so effective_max_audio_ms must not shrink with n_ctx.
         m->limits.audio_from_caps        = true;
         m->limits.model_max_ctx          = m->hparams.dec_max_seq;
@@ -669,6 +696,24 @@ transcribe_status run(transcribe_session *          session,
 
     transcribe::debug::init();
 
+    // ----- Single-pass decoder window (issue #128) -----
+    // The encoder accepts up to ~400 s (pos-emb bound below), but the
+    // decoder was trained on short clips: past ~50 s single-pass greedy
+    // decode degenerates (early EOS on GPU, repetition loop on CPU) and
+    // returns a partial transcript with was_truncated() false. Refuse
+    // loudly with INPUT_TOO_LONG before paying for the mel pass and point
+    // callers at sub-45 s chunking (the hosted reference chunks internally)
+    // until internal chunking lands.
+    if (single_pass_window_exceeded(cm->hparams, n_samples)) {
+        const double dur_s = static_cast<double>(n_samples) / static_cast<double>(cm->hparams.fe_sample_rate);
+        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                            "cohere run: input too long for single-pass decode — %.1f s exceeds the "
+                            "~%.0f s decoder window. Split into sub-45 s chunks and concatenate. "
+                            "See issue #128.",
+                            dur_s, k_single_pass_max_s);
+        return TRANSCRIBE_ERR_INPUT_TOO_LONG;
+    }
+
     // ----- Mel front-end -------------------------------------------
     if (!cm->mel.has_value()) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "cohere run: model has no MelFrontend (load skipped?)");
@@ -694,9 +739,9 @@ transcribe_status run(transcribe_session *          session,
     if (cm->hparams.enc_pos_emb_max_len > 0) {
         const int t_enc_pred = cohere_predict_t_enc(mel_n_frames, cm->hparams.enc_subsampling_factor);
         if (t_enc_pred > cm->hparams.enc_pos_emb_max_len) {
-            const double max_s = static_cast<double>(cm->caps.max_audio_ms) / 1000.0;
+            const double max_s = static_cast<double>(cohere_max_audio_ms(cm->hparams)) / 1000.0;
             transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                                "cohere run: input too long — %d encoder frames exceed the %d "
+                                "cohere run: input too long - %d encoder frames exceed the %d "
                                 "the model supports (~%.0f s max). See "
                                 "transcribe_capabilities.max_audio_ms.",
                                 t_enc_pred, cm->hparams.enc_pos_emb_max_len, max_s);
@@ -1516,6 +1561,24 @@ transcribe_status run_batch(transcribe_session *          session,
     }
     const int prompt_len = static_cast<int>(prompt_ids.size());
 
+    // Gate before the mel pass (#128): an over-window utterance is rejected
+    // without paying for its mel, and the rest of the batch still decodes.
+    std::vector<transcribe_status> reject_status(n, TRANSCRIBE_ERR_INVALID_ARG);
+    for (int b = 0; b < n; ++b) {
+        if (pcm[b] == nullptr || n_samples[b] <= 0) {
+            continue;
+        }
+        if (single_pass_window_exceeded(cm->hparams, n_samples[b])) {
+            const double dur_s = static_cast<double>(n_samples[b]) / static_cast<double>(cm->hparams.fe_sample_rate);
+            transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                                "cohere run_batch: utterance %d too long for single-pass decode — %.1f s "
+                                "exceeds the ~%.0f s decoder window. Split into sub-45 s chunks. "
+                                "See issue #128.",
+                                b, dur_s, k_single_pass_max_s);
+            reject_status[b] = TRANSCRIBE_ERR_INPUT_TOO_LONG;
+        }
+    }
+
     // ----- Pass 0: parallel mel -----
     std::vector<char>               valid(n, 0);
     std::vector<std::vector<float>> mel_bufs(n);
@@ -1527,7 +1590,7 @@ transcribe_status run_batch(transcribe_session *          session,
     int64_t       mel_us = 0, enc_us = 0;
     const int64_t t_mel0 = ggml_time_us();
     transcribe::parallel_for_all(n, n_threads, [&](int b) {
-        if (pcm[b] == nullptr || n_samples[b] <= 0) {
+        if (pcm[b] == nullptr || n_samples[b] <= 0 || reject_status[b] != TRANSCRIBE_ERR_INVALID_ARG) {
             return true;
         }
         int nm = 0, nf = 0;
@@ -1545,7 +1608,6 @@ transcribe_status run_batch(transcribe_session *          session,
     // Per-utterance input-length gate (same enc_pos_emb_max_len limit as
     // run()). An over-length utterance is marked invalid with INPUT_TOO_LONG
     // so the rest of the batch still decodes.
-    std::vector<transcribe_status>  reject_status(n, TRANSCRIBE_ERR_INVALID_ARG);
     std::vector<std::vector<float>> enc_hosts(n);
     std::vector<int>                T_enc(n, 0);
     int                             T_enc_max = 0;
@@ -1559,9 +1621,9 @@ transcribe_status run_batch(transcribe_session *          session,
         if (cm->hparams.enc_pos_emb_max_len > 0) {
             const int t_enc_pred = cohere_predict_t_enc(mel_nf[b], cm->hparams.enc_subsampling_factor);
             if (t_enc_pred > cm->hparams.enc_pos_emb_max_len) {
-                const double max_s = static_cast<double>(cm->caps.max_audio_ms) / 1000.0;
+                const double max_s = static_cast<double>(cohere_max_audio_ms(cm->hparams)) / 1000.0;
                 transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                                    "cohere run_batch: utterance %d too long — %d encoder frames "
+                                    "cohere run_batch: utterance %d too long - %d encoder frames "
                                     "exceed the %d the model supports (~%.0f s max). See "
                                     "transcribe_capabilities.max_audio_ms.",
                                     b, t_enc_pred, cm->hparams.enc_pos_emb_max_len, max_s);
