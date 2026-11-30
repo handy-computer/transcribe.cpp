@@ -126,14 +126,23 @@ TRANSCRIBE_KROKO_DECODE=modified_beam TRANSCRIBE_KROKO_BEAM=4 \
 ```
 
 `TRANSCRIBE_KROKO_DECODE` accepts `greedy` (default), `modified_beam`, and
-`prefix_beam`. `prefix_beam` currently shares `modified_beam`'s ranking and
-only deduplicates the retained alternatives. `TRANSCRIBE_KROKO_NBEST` selects
-how many alternatives are retained; `decode.nbest.txt` is written under
-`TRANSCRIBE_DUMP_DIR` when tensor dumping is enabled. Phrase boosting is
-experimental and accepts
+`prefix_beam`. Both beam modes accumulate additive log probabilities, merge
+paths that reduce to the same token sequence with log-sum-exp, and rank by
+score divided by the hypothesis length (including the two context slots),
+matching upstream modified beam search. `modified_beam` prunes to the beam
+width before merging; `prefix_beam` merges before pruning.
+`TRANSCRIBE_KROKO_NBEST` selects how many alternatives are retained;
+`decode.nbest.txt` is written under `TRANSCRIBE_DUMP_DIR` when tensor dumping
+is enabled. Phrase boosting accepts
 `TRANSCRIBE_KROKO_PHRASES` as `|`-separated text phrases plus
-`TRANSCRIBE_KROKO_BOOST_SCORE`. Beam and phrase modes are not yet covered by
-the full WER gate; greedy remains the validated default.
+`TRANSCRIBE_KROKO_BOOST_SCORE`.
+
+The full LibriSpeech test-clean sweep is run for every decode mode and every
+preset; greedy remains the validated default and the reference-dtype gate is
+measured on greedy. Beam and phrase modes are family-local env-var features:
+the WER runner stamps its batch recipe as `greedy+default-fallback`
+unconditionally, so their sweep results are experimental evidence rather than
+publishable catalog cells.
 
 Benchmarks:
 

@@ -123,6 +123,37 @@ void sort_hypotheses(std::vector<Hypothesis> & hyps, size_t keep) {
     }
 }
 
+// RNN-T paths that reduce to the same token sequence are one hypothesis;
+// combine their log probabilities with log-sum-exp, as the upstream
+// modified-beam-search decoder does.
+void merge_hypotheses(std::vector<Hypothesis> & hyps) {
+    std::map<std::vector<int>, Hypothesis> merged;
+    for (auto & h : hyps) {
+        auto it = merged.find(h.tokens);
+        if (it == merged.end()) {
+            merged.emplace(h.tokens, std::move(h));
+            continue;
+        }
+        Hypothesis & kept = it->second;
+        if (h.score > kept.score) {
+            kept.confidences = std::move(h.confidences);
+        }
+        kept.score = log_add(kept.score, h.score);
+    }
+    hyps.clear();
+    hyps.reserve(merged.size());
+    for (auto & entry : merged) {
+        hyps.push_back(std::move(entry.second));
+    }
+}
+
+// The upstream decoder ranks by log_prob divided by the hypothesis length,
+// where length counts the two initial context slots as well as the tokens.
+float normalized_score(const Hypothesis & h) {
+    const size_t length = std::max<size_t>(1, h.tokens.size() + 2);
+    return h.score / float(length);
+}
+
 DecodeResult as_result(const std::vector<Hypothesis> & hyps, int nbest) {
     DecodeResult result;
     if (hyps.empty()) {
@@ -130,7 +161,7 @@ DecodeResult as_result(const std::vector<Hypothesis> & hyps, int nbest) {
     }
     std::vector<Hypothesis> ranked = hyps;
     std::sort(ranked.begin(), ranked.end(),
-              [](const Hypothesis & a, const Hypothesis & b) { return a.score > b.score; });
+              [](const Hypothesis & a, const Hypothesis & b) { return normalized_score(a) > normalized_score(b); });
     result.tokens      = ranked.front().tokens;
     result.confidences = ranked.front().confidences;
     const size_t limit = std::min<size_t>(size_t(std::max(1, nbest)), ranked.size());
@@ -225,7 +256,7 @@ std::vector<Hypothesis> expand(const Model &                                    
         }
         const auto & probs = it->second;
         Hypothesis   blank = h;
-        blank.score        = log_add(blank.score, probs[size_t(kBlank)]);
+        blank.score += probs[size_t(kBlank)];
         next.push_back(std::move(blank));
         for (int tok = 1; tok < int(probs.size()); ++tok) {
             if (tok == kUnknown) {
@@ -237,7 +268,7 @@ std::vector<Hypothesis> expand(const Model &                                    
                 delta += options.phrases->delta(h.boost_state, tok);
                 cand.boost_state = options.phrases->next(h.boost_state, tok);
             }
-            cand.score = log_add(cand.score, delta);
+            cand.score += delta;
             cand.tokens.push_back(tok);
             cand.confidences.push_back(delta);
             cand.prev2 = h.prev;
@@ -254,6 +285,7 @@ DecodeResult decode_modified_beam(const Model &              m,
                                   Session &                  session,
                                   const DecodeOptions &      options) {
     std::vector<Hypothesis> hyps(1);
+    hyps.front().score = 0.0F;
     for (long long f = 0; f < frames; ++f) {
         if (session.poll_abort()) {
             return {};
@@ -261,6 +293,8 @@ DecodeResult decode_modified_beam(const Model &              m,
         const float *                                    ef = enc.data() + f * size_t(m.hp.encoder_out_dim);
         std::unordered_map<uint64_t, std::vector<float>> cache;
         auto                                             next = expand(m, ef, hyps, options, cache);
+        sort_hypotheses(next, size_t(std::max(1, options.beam)));
+        merge_hypotheses(next);
         sort_hypotheses(next, size_t(std::max(1, options.beam)));
         hyps.swap(next);
     }
@@ -272,15 +306,22 @@ DecodeResult decode_prefix_beam(const Model &              m,
                                 long long                  frames,
                                 Session &                  session,
                                 const DecodeOptions &      options) {
-    DecodeResult                  result = decode_modified_beam(m, enc, frames, session, options);
-    std::vector<std::vector<int>> unique;
-    for (const auto & hyp : result.nbest) {
-        if (std::find(unique.begin(), unique.end(), hyp) == unique.end()) {
-            unique.push_back(hyp);
+    // Prefix beam merges paths that share a token sequence before pruning;
+    // modified beam prunes first and merges the survivors.
+    std::vector<Hypothesis> hyps(1);
+    hyps.front().score = 0.0F;
+    for (long long f = 0; f < frames; ++f) {
+        if (session.poll_abort()) {
+            return {};
         }
+        const float *                                    ef = enc.data() + f * size_t(m.hp.encoder_out_dim);
+        std::unordered_map<uint64_t, std::vector<float>> cache;
+        auto                                             next = expand(m, ef, hyps, options, cache);
+        merge_hypotheses(next);
+        sort_hypotheses(next, size_t(std::max(1, options.beam)));
+        hyps.swap(next);
     }
-    result.nbest.swap(unique);
-    return result;
+    return as_result(hyps, options.nbest);
 }
 
 }  // namespace
