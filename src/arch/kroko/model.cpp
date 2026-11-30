@@ -389,6 +389,19 @@ transcribe_status init_context(transcribe_model *                model,
     return TRANSCRIBE_OK;
 }
 
+enum class DecodeMode {
+    Greedy,
+    ModifiedBeam,
+    PrefixBeam,
+};
+
+struct DecodeConfig {
+    DecodeMode                      mode    = DecodeMode::Greedy;
+    int                             beam    = 4;
+    int                             nbest   = 1;
+    const transcribe::PhraseBoost * phrases = nullptr;
+};
+
 int env_int(const char * name, int fallback, int low, int high) {
     const char * value = std::getenv(name);
     if (value == nullptr || *value == '\0') {
@@ -407,17 +420,17 @@ float env_float(const char * name, float fallback, float low, float high) {
     return std::min(high, std::max(low, parsed));
 }
 
-DecodeOptions decode_options(const Model & m, transcribe::PhraseBoost * boost) {
-    DecodeOptions options;
-    const char *  mode = std::getenv("TRANSCRIBE_KROKO_DECODE");
+DecodeConfig decode_options(const Model & m, transcribe::PhraseBoost * boost) {
+    DecodeConfig config;
+    const char * mode = std::getenv("TRANSCRIBE_KROKO_DECODE");
     if (mode != nullptr && std::strcmp(mode, "modified_beam") == 0) {
-        options.mode = DecodeMode::ModifiedBeam;
+        config.mode = DecodeMode::ModifiedBeam;
     } else if (mode != nullptr && std::strcmp(mode, "prefix_beam") == 0) {
-        options.mode = DecodeMode::PrefixBeam;
+        config.mode = DecodeMode::PrefixBeam;
     }
-    options.beam  = env_int("TRANSCRIBE_KROKO_BEAM", 4, 1, 16);
-    options.nbest = env_int("TRANSCRIBE_KROKO_NBEST", 1, 1, 16);
-    options.boost = env_float("TRANSCRIBE_KROKO_BOOST_SCORE", 1.0F, 0.0F, 20.0F);
+    config.beam       = env_int("TRANSCRIBE_KROKO_BEAM", 4, 1, 16);
+    config.nbest      = env_int("TRANSCRIBE_KROKO_NBEST", 1, 1, 16);
+    const float score = env_float("TRANSCRIBE_KROKO_BOOST_SCORE", 1.0F, 0.0F, 20.0F);
 
     const char * phrases = std::getenv("TRANSCRIBE_KROKO_PHRASES");
     if (phrases != nullptr && *phrases != '\0') {
@@ -438,10 +451,10 @@ DecodeOptions decode_options(const Model & m, transcribe::PhraseBoost * boost) {
             }
             begin = end + 1;
         }
-        boost->build(encoded, options.boost);
-        options.phrases = boost;
+        boost->build(encoded, score);
+        config.phrases = boost;
     }
-    return options;
+    return config;
 }
 
 transcribe_status run_one(transcribe_session *          ctx,
@@ -491,13 +504,32 @@ transcribe_status run_one(transcribe_session *          ctx,
     }
     const int64_t           decode_start = ggml_time_us();
     transcribe::PhraseBoost boost;
-    const auto              options = decode_options(*m, &boost);
-    auto                    result  = decode(*m, enc, frames, *s, options, dump);
-    auto                    ids     = std::move(result.tokens);
-    s->t_decode_us                  = ggml_time_us() - decode_start;
+    const auto              config = decode_options(*m, &boost);
+    DecodeResult            result;
+    transcribe_status       st = TRANSCRIBE_OK;
+    switch (config.mode) {
+        case DecodeMode::ModifiedBeam:
+            st = decode_rnnt_modified_beam(*m, enc.data(), int(frames), m->hp.encoder_out_dim, config.beam,
+                                           config.nbest, *s, result, config.phrases, dump);
+            break;
+        case DecodeMode::PrefixBeam:
+            st = decode_rnnt_prefix_beam(*m, enc.data(), int(frames), m->hp.encoder_out_dim, config.beam, config.nbest,
+                                         *s, result, config.phrases, dump);
+            break;
+        case DecodeMode::Greedy:
+        default:
+            st = decode_rnnt_greedy(*m, enc.data(), int(frames), m->hp.encoder_out_dim, *s, result, config.phrases,
+                                    dump);
+            break;
+    }
+    s->t_decode_us = ggml_time_us() - decode_start;
+    if (st != TRANSCRIBE_OK) {
+        return st;
+    }
     if (s->was_aborted) {
         return TRANSCRIBE_ERR_ABORTED;
     }
+    auto        ids  = std::move(result.tokens);
     std::string text = m->tok.decode(ids.data(), int(ids.size()));
     for (size_t i = 0; i + 2 < text.size();) {
         if (text[i] == char(0xE2) && text[i + 1] == char(0x96) && text[i + 2] == char(0x81)) {

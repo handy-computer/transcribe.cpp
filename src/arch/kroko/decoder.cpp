@@ -154,21 +154,20 @@ float normalized_score(const Hypothesis & h) {
     return h.score / float(length);
 }
 
-DecodeResult as_result(const std::vector<Hypothesis> & hyps, int nbest) {
-    DecodeResult result;
+void as_result(const std::vector<Hypothesis> & hyps, int nbest, DecodeResult & out) {
+    out = {};
     if (hyps.empty()) {
-        return result;
+        return;
     }
     std::vector<Hypothesis> ranked = hyps;
     std::sort(ranked.begin(), ranked.end(),
               [](const Hypothesis & a, const Hypothesis & b) { return normalized_score(a) > normalized_score(b); });
-    result.tokens      = ranked.front().tokens;
-    result.confidences = ranked.front().confidences;
+    out.tokens         = ranked.front().tokens;
+    out.confidences    = ranked.front().confidences;
     const size_t limit = std::min<size_t>(size_t(std::max(1, nbest)), ranked.size());
     for (size_t i = 0; i < limit; ++i) {
-        result.nbest.push_back(ranked[i].tokens);
+        out.nbest.push_back(ranked[i].tokens);
     }
-    return result;
 }
 
 void dump_nbest(const DecodeResult & result) {
@@ -195,20 +194,27 @@ void dump_nbest(const DecodeResult & result) {
     std::fclose(f);
 }
 
-DecodeResult decode_greedy(const Model &              m,
-                           const std::vector<float> & enc,
-                           long long                  frames,
-                           Session &                  session,
-                           const DecodeOptions &      options,
-                           bool                       dump) {
+}  // namespace
+
+transcribe_status decode_rnnt_greedy(const Model &                   m,
+                                     const float *                   enc_out,
+                                     int                             T_enc,
+                                     int                             d_enc,
+                                     Session &                       session,
+                                     DecodeResult &                  out,
+                                     const transcribe::PhraseBoost * boost,
+                                     bool                            dump) {
+    if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0 || d_enc != m.hp.encoder_out_dim) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
     Hypothesis         hyp;
     std::vector<float> dec = predictor(m, hyp.prev2, hyp.prev);
     std::vector<float> boosted;
-    for (long long f = 0; f < frames; ++f) {
+    for (int f = 0; f < T_enc; ++f) {
         if (session.poll_abort()) {
-            return {};
+            return TRANSCRIBE_ERR_ABORTED;
         }
-        const float * ef     = enc.data() + f * size_t(m.hp.encoder_out_dim);
+        const float * ef     = enc_out + size_t(f) * size_t(d_enc);
         auto          logits = joiner(m, ef, dec);
         if (f == 0 && dump) {
             const long long pred_shape[]   = { m.hp.joiner_dim };
@@ -216,9 +222,9 @@ DecodeResult decode_greedy(const Model &              m,
             debug::dump_host_f32("pred.out", dec.data(), dec.size(), pred_shape, 1, "decoder");
             debug::dump_host_f32("joiner.logits", logits.data(), logits.size(), joiner_shape, 1, "decoder");
         }
-        if (options.phrases != nullptr && !options.phrases->empty()) {
+        if (boost != nullptr && !boost->empty()) {
             boosted = logits;
-            options.phrases->apply(hyp.boost_state, boosted.data(), int(boosted.size()), kBlank);
+            boost->apply(hyp.boost_state, boosted.data(), int(boosted.size()), kBlank);
             logits.swap(boosted);
         }
         const auto probs = log_softmax(logits);
@@ -227,8 +233,8 @@ DecodeResult decode_greedy(const Model &              m,
         if (tok != kBlank && tok != kUnknown) {
             hyp.tokens.push_back(tok);
             hyp.confidences.push_back(probs[size_t(tok)]);
-            if (options.phrases != nullptr && !options.phrases->empty()) {
-                hyp.boost_state = options.phrases->next(hyp.boost_state, tok);
+            if (boost != nullptr && !boost->empty()) {
+                hyp.boost_state = boost->next(hyp.boost_state, tok);
             }
             hyp.prev2 = hyp.prev;
             hyp.prev  = tok;
@@ -237,13 +243,19 @@ DecodeResult decode_greedy(const Model &              m,
     }
     std::vector<Hypothesis> hyps;
     hyps.push_back(std::move(hyp));
-    return as_result(hyps, options.nbest);
+    as_result(hyps, 1, out);
+    if (dump) {
+        dump_nbest(out);
+    }
+    return TRANSCRIBE_OK;
 }
+
+namespace {
 
 std::vector<Hypothesis> expand(const Model &                                      m,
                                const float *                                      ef,
                                const std::vector<Hypothesis> &                    hyps,
-                               const DecodeOptions &                              options,
+                               const transcribe::PhraseBoost *                    boost,
                                std::unordered_map<uint64_t, std::vector<float>> & cache) {
     std::vector<Hypothesis> next;
     next.reserve(hyps.size() * 2);
@@ -264,9 +276,9 @@ std::vector<Hypothesis> expand(const Model &                                    
             }
             Hypothesis cand  = h;
             float      delta = probs[size_t(tok)];
-            if (options.phrases != nullptr && !options.phrases->empty()) {
-                delta += options.phrases->delta(h.boost_state, tok);
-                cand.boost_state = options.phrases->next(h.boost_state, tok);
+            if (boost != nullptr && !boost->empty()) {
+                delta += boost->delta(h.boost_state, tok);
+                cand.boost_state = boost->next(h.boost_state, tok);
             }
             cand.score += delta;
             cand.tokens.push_back(tok);
@@ -279,76 +291,73 @@ std::vector<Hypothesis> expand(const Model &                                    
     return next;
 }
 
-DecodeResult decode_modified_beam(const Model &              m,
-                                  const std::vector<float> & enc,
-                                  long long                  frames,
-                                  Session &                  session,
-                                  const DecodeOptions &      options) {
+transcribe_status decode_beam(const Model &                   m,
+                              const float *                   enc_out,
+                              int                             T_enc,
+                              int                             d_enc,
+                              int                             beam,
+                              int                             nbest,
+                              Session &                       session,
+                              DecodeResult &                  out,
+                              const transcribe::PhraseBoost * boost,
+                              bool                            dump,
+                              bool                            merge_first) {
+    if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0 || d_enc != m.hp.encoder_out_dim) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
     std::vector<Hypothesis> hyps(1);
     hyps.front().score = 0.0F;
-    for (long long f = 0; f < frames; ++f) {
+    const size_t keep  = size_t(std::max(1, beam));
+    for (int f = 0; f < T_enc; ++f) {
         if (session.poll_abort()) {
-            return {};
+            return TRANSCRIBE_ERR_ABORTED;
         }
-        const float *                                    ef = enc.data() + f * size_t(m.hp.encoder_out_dim);
+        const float *                                    ef = enc_out + size_t(f) * size_t(d_enc);
         std::unordered_map<uint64_t, std::vector<float>> cache;
-        auto                                             next = expand(m, ef, hyps, options, cache);
-        sort_hypotheses(next, size_t(std::max(1, options.beam)));
-        merge_hypotheses(next);
-        sort_hypotheses(next, size_t(std::max(1, options.beam)));
+        auto                                             next = expand(m, ef, hyps, boost, cache);
+        if (merge_first) {
+            merge_hypotheses(next);
+            sort_hypotheses(next, keep);
+        } else {
+            sort_hypotheses(next, keep);
+            merge_hypotheses(next);
+            sort_hypotheses(next, keep);
+        }
         hyps.swap(next);
     }
-    return as_result(hyps, options.nbest);
-}
-
-DecodeResult decode_prefix_beam(const Model &              m,
-                                const std::vector<float> & enc,
-                                long long                  frames,
-                                Session &                  session,
-                                const DecodeOptions &      options) {
-    // Prefix beam merges paths that share a token sequence before pruning;
-    // modified beam prunes first and merges the survivors.
-    std::vector<Hypothesis> hyps(1);
-    hyps.front().score = 0.0F;
-    for (long long f = 0; f < frames; ++f) {
-        if (session.poll_abort()) {
-            return {};
-        }
-        const float *                                    ef = enc.data() + f * size_t(m.hp.encoder_out_dim);
-        std::unordered_map<uint64_t, std::vector<float>> cache;
-        auto                                             next = expand(m, ef, hyps, options, cache);
-        merge_hypotheses(next);
-        sort_hypotheses(next, size_t(std::max(1, options.beam)));
-        hyps.swap(next);
+    as_result(hyps, nbest, out);
+    if (dump) {
+        dump_nbest(out);
     }
-    return as_result(hyps, options.nbest);
+    return TRANSCRIBE_OK;
 }
 
 }  // namespace
 
-DecodeResult decode(const Model &              m,
-                    const std::vector<float> & enc,
-                    long long                  frames,
-                    Session &                  session,
-                    const DecodeOptions &      options,
-                    bool                       dump) {
-    DecodeResult result;
-    switch (options.mode) {
-        case DecodeMode::ModifiedBeam:
-            result = decode_modified_beam(m, enc, frames, session, options);
-            break;
-        case DecodeMode::PrefixBeam:
-            result = decode_prefix_beam(m, enc, frames, session, options);
-            break;
-        case DecodeMode::Greedy:
-        default:
-            result = decode_greedy(m, enc, frames, session, options, dump);
-            break;
-    }
-    if (dump) {
-        dump_nbest(result);
-    }
-    return result;
+transcribe_status decode_rnnt_modified_beam(const Model &                   m,
+                                            const float *                   enc_out,
+                                            int                             T_enc,
+                                            int                             d_enc,
+                                            int                             beam,
+                                            int                             nbest,
+                                            Session &                       session,
+                                            DecodeResult &                  out,
+                                            const transcribe::PhraseBoost * boost,
+                                            bool                            dump) {
+    return decode_beam(m, enc_out, T_enc, d_enc, beam, nbest, session, out, boost, dump, false);
+}
+
+transcribe_status decode_rnnt_prefix_beam(const Model &                   m,
+                                          const float *                   enc_out,
+                                          int                             T_enc,
+                                          int                             d_enc,
+                                          int                             beam,
+                                          int                             nbest,
+                                          Session &                       session,
+                                          DecodeResult &                  out,
+                                          const transcribe::PhraseBoost * boost,
+                                          bool                            dump) {
+    return decode_beam(m, enc_out, T_enc, d_enc, beam, nbest, session, out, boost, dump, true);
 }
 
 }  // namespace transcribe::kroko
