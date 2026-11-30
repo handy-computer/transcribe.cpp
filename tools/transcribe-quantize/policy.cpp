@@ -69,7 +69,7 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
     // and predictor/joiner run directly on F32 host buffers. Keep those
     // tensors dense across every preset; quantizing them would either break
     // the host readers or save only a negligible number of bytes.
-    if (starts_with(name, "enc.") && (ends_with(name, ".norm.log_scale") || ends_with(name, ".bypass_scale") ||
+    if (starts_with(name, "enc.") && (ends_with(name, "norm.log_scale") || ends_with(name, ".bypass_scale") ||
                                       contains(name, "downsample.weights"))) {
         return Bucket::Norm;
     }

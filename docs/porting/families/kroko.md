@@ -1,6 +1,6 @@
 # Kroko (Kroko-ASR-XL-EN-Offline)
 
-Status: CPU F32 parity passed; standard local quant matrix passed smoke and full WER
+Status: CPU F32 parity passed; standard local quant matrix passed smoke and full WER; CPU_ACCEL, Vulkan and CUDA backend smokes passed
 
 ## Identity
 
@@ -26,13 +26,15 @@ the measured drift and both transcripts to the validation directory in
 bridge.json. Sherpa on the original graphs supplies the validation
 transcript and full-split WER reference.
 
-The CPU implementation memory-maps F32 and quantized weights. Encoder
-projections use GGML matrix multiplication with the tensor's stored dtype;
-host-side convolution, normalization, bypass and predictor/joiner tensors
-stay F32 across every preset. The remaining encoder operations and greedy
-decoding run on the host. `AUTO` resolves to strict CPU for this family;
-`CPU_ACCEL` and GPU backend requests return `TRANSCRIBE_ERR_BACKEND`.
-It accepts inputs from 85 ms through 60 seconds
+The strict CPU implementation remains the numerical reference and memory-maps
+F32 and quantized weights. Encoder projections use GGML matrix multiplication
+with the tensor's stored dtype; host-side convolution, normalization, bypass,
+downsampler and predictor/joiner tensors stay F32 across every preset.
+`CPU_ACCEL` and GPU requests use a separate GGML graph for the encoder while
+the predictor and joiner remain on the host. `AUTO` resolves to strict CPU.
+CPU_ACCEL, Vulkan, CUDA, and explicit ROCm requests follow the graph path;
+Vulkan and CUDA smokes pass with the exact JFK transcript. Metal and ROCm
+remain hardware-pending where no such device is available. It accepts inputs from 85 ms through 60 seconds
 at 16 kHz. At 60 seconds, the highest-rate stack's four attention score
 matrices occupy about 137 MiB per utterance. Shorter clips return
 TRANSCRIBE_ERR_INPUT_TOO_SHORT. Longer clips return
@@ -40,6 +42,9 @@ TRANSCRIBE_ERR_INPUT_TOO_LONG. The fixed two-token predictor ignores
 the session n_ctx setting.
 
 ## Commands
+
+The reference/conversion environment is currently pinned to Linux. Runtime
+support and the C++ smoke tests remain cross-platform.
 
 Reference run:
 
@@ -66,7 +71,7 @@ uv run --project scripts/envs/kroko scripts/convert-kroko.py \
   --revision ed4e1293ec57ee878b493420f63d92fca5d4d998
 ```
 
-Local quant matrix:
+Local quant matrix (run only after the F32 validation gate below passes):
 
 ```bash
 cmake --build build --target transcribe-quantize
@@ -89,7 +94,28 @@ TRANSCRIBE_KROKO_GGUF="$PWD/models/kroko-asr-xl-en-offline/kroko-asr-xl-en-offli
   ctest --test-dir build -R 'kroko.*smoke' --output-on-failure
 TRANSCRIBE_KROKO_GGUF="$PWD/models/kroko-asr-xl-en-offline/kroko-asr-xl-en-offline-Q4_K_M.gguf" \
   ctest --test-dir build -R '^transcribe_kroko_(real|e2e)_smoke$' --output-on-failure
+TRANSCRIBE_KROKO_GGUF="$PWD/models/kroko-asr-xl-en-offline/kroko-asr-xl-en-offline-Q4_K_M.gguf" \
+  TRANSCRIBE_KROKO_GPU_BACKEND=vulkan \
+  ctest --test-dir build-vulkan -R '^transcribe_kroko_e2e_smoke$' --output-on-failure
 ```
+
+`TRANSCRIBE_KROKO_GPU_BACKEND` also accepts `cuda`, `rocm`, and `metal` when
+that backend is available in the selected build.
+
+Backend smoke (build the matching backend first):
+
+```bash
+for backend in cpu cpu_accel vulkan cuda; do
+  build/bin/transcribe-cli \
+    -m models/kroko-asr-xl-en-offline/kroko-asr-xl-en-offline-Q4_K_M.gguf \
+    --backend "$backend" --threads 8 samples/jfk.wav
+done
+```
+
+The DGX GB10 warm-run smokes produced the exact CPU transcript on Vulkan
+(about 33x realtime on JFK) and CUDA (about 8x). The Windows Radeon RX 5500M
+Vulkan smoke also produced the exact transcript (about 35x). Metal is not
+runnable on the Linux DGX and still requires a macOS validation host.
 
 Benchmarks:
 

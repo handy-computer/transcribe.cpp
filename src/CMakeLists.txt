@@ -154,6 +154,7 @@ add_library(transcribe
     arch/kroko/capabilities.cpp
     arch/kroko/frontend.cpp
     arch/kroko/encoder.cpp
+    arch/kroko/encoder_graph.cpp
     arch/kroko/decoder.cpp
     arch/medasr/capabilities.cpp
     arch/medasr/weights.cpp

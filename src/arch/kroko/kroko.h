@@ -34,8 +34,10 @@ struct Tensor {
     const float *          values = nullptr;
     size_t                 count  = 0;
     ggml_type              type   = GGML_TYPE_F32;
+    ggml_tensor *          tensor = nullptr;
+    std::vector<float>     host;
 
-    const float & operator[](size_t index) const { return values[index]; }
+    const float & operator[](size_t index) const { return host.empty() ? values[index] : host[index]; }
 
     size_t size() const { return count; }
 };

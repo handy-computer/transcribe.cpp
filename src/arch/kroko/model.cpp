@@ -15,6 +15,7 @@
 #include "transcribe-weights-util.h"
 
 #include <algorithm>
+#include <cstring>
 #include <initializer_list>
 #include <memory>
 
@@ -80,10 +81,12 @@ bool contains(const std::string & value, const char * part) {
 }
 
 // Kroko runs convolution, normalization and the predictor/joiner directly on
-// host F32 buffers. Only encoder projections are safe to leave block-quantized
-// for ggml_mul_mat. Keep this list in sync with the quantizer policy.
+// host F32 buffers. The backend encoder graph also reads positional and
+// downsampling constants on the host. Keep this list in sync with the quantizer
+// policy; only encoder projections are safe to leave block-quantized for
+// ggml_mul_mat.
 bool requires_host_f32(const std::string & name) {
-    if (ends_with(name, ".bias") || ends_with(name, ".norm.log_scale") || ends_with(name, ".bypass_scale") ||
+    if (ends_with(name, ".bias") || ends_with(name, "norm.log_scale") || ends_with(name, ".bypass_scale") ||
         contains(name, "downsample.weights") || ends_with(name, ".depthwise_conv.weight") || contains(name, ".conv.") ||
         name == "pred.decoder.embedding.weight" || name == "pred.decoder.conv.weight" ||
         name == "pred.decoder_proj.weight" || name == "joint.output_linear.weight") {
@@ -239,8 +242,10 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
         return TRANSCRIBE_ERR_GGUF;
     }
     for (auto * t = ggml_get_first_tensor(model.ctx_meta); t != nullptr; t = ggml_get_next_tensor(model.ctx_meta, t)) {
-        const std::string name = ggml_get_name(t);
-        if (requires_host_f32(name) ? t->type != GGML_TYPE_F32 : !is_quant_linear_type(t->type)) {
+        const std::string name       = ggml_get_name(t);
+        const bool        needs_host = requires_host_f32(name);
+        const bool        f16_norm   = ends_with(name, "norm.log_scale") && t->type == GGML_TYPE_F16;
+        if (needs_host ? t->type != GGML_TYPE_F32 && !f16_norm : !is_quant_linear_type(t->type)) {
             return TRANSCRIBE_ERR_GGUF;
         }
         Tensor tensor;
@@ -252,8 +257,14 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
     if (!validate_weights(model)) {
         return TRANSCRIBE_ERR_GGUF;
     }
-    const transcribe_device_t device = params == nullptr ? nullptr : params->device;
-    if (auto st = load_common::init_backends(TRANSCRIBE_BACKEND_CPU, device, kTag, model.plan); st != TRANSCRIBE_OK) {
+    transcribe_device_t        device        = params != nullptr ? params->device : nullptr;
+    transcribe_backend_request requested     = params != nullptr ? params->backend : TRANSCRIBE_BACKEND_AUTO;
+    int                        requested_raw = TRANSCRIBE_BACKEND_AUTO;
+    std::memcpy(&requested_raw, &requested, sizeof(requested_raw));
+    if (requested_raw == TRANSCRIBE_BACKEND_AUTO && device == nullptr) {
+        requested = TRANSCRIBE_BACKEND_CPU;
+    }
+    if (auto st = load_common::init_backends(requested, device, kTag, model.plan); st != TRANSCRIBE_OK) {
         return st;
     }
     if (auto st = load_common::load_weights(loader.path(), data.get(), model.ctx_meta, model.plan, params, kTag,
@@ -262,19 +273,30 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
         return st;
     }
     for (auto & entry : model.w) {
-        const auto * tensor = ggml_get_tensor(model.ctx_meta, entry.first.c_str());
-        entry.second.values = static_cast<const float *>(tensor->data);
+        auto * tensor         = ggml_get_tensor(model.ctx_meta, entry.first.c_str());
+        entry.second.tensor   = tensor;
+        entry.second.values   = static_cast<const float *>(tensor->data);
+        const bool needs_host = requires_host_f32(entry.first) || ends_with(entry.first, ".linear_pos.weight");
+        if (!needs_host) {
+            continue;
+        }
+        std::vector<uint8_t> raw(ggml_nbytes(tensor));
+        ggml_backend_tensor_get(tensor, raw.data(), 0, raw.size());
+        entry.second.host.resize(entry.second.count);
+        if (tensor->type == GGML_TYPE_F32) {
+            std::memcpy(entry.second.host.data(), raw.data(), raw.size());
+        } else {
+            const auto * traits = ggml_get_type_traits(tensor->type);
+            if (traits == nullptr || traits->to_float == nullptr) {
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            traits->to_float(raw.data(), entry.second.host.data(), entry.second.count);
+        }
     }
     return TRANSCRIBE_OK;
 }
 
 transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    // Kroko's host-side encoder and decoder path is strict CPU. AUTO may
-    // select this CPU-only family, but CPU_ACCEL and GPU requests must fail
-    // explicitly rather than silently running a different compute path.
-    if (params != nullptr && params->backend != TRANSCRIBE_BACKEND_AUTO && params->backend != TRANSCRIBE_BACKEND_CPU) {
-        return TRANSCRIBE_ERR_BACKEND;
-    }
     const int64_t load_start = ggml_time_us();
     auto          m          = std::make_unique<Model>();
     m->arch                  = &arch;

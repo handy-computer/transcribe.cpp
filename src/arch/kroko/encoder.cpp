@@ -5,9 +5,11 @@
 
 #include "encoder.h"
 
+#include "encoder_graph.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "ggml.h"
+#include "position.h"
 #include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
 
@@ -204,27 +206,6 @@ void softmax_rows(std::vector<float> & x, long long rows, long long cols) {
             row[c] = float(double(row[c]) / s);
         }
     }
-}
-
-std::vector<float> relative_position(long long seq, long long pos_dim) {
-    constexpr float    pi  = 3.14159265358979323846F;
-    const long long    len = 2 * seq - 1;
-    std::vector<float> out(size_t(len * pos_dim), 0.0F);
-    const float        compression  = std::sqrt(float(pos_dim));
-    const float        length_scale = float(pos_dim) / (2.0F * pi);
-    for (long long row = 0; row < len; ++row) {
-        float x          = float(row - (seq - 1));
-        float sign       = x < 0 ? -1.0F : (x > 0 ? 1.0F : 0.0F);
-        float compressed = compression * sign * (std::log(std::fabs(x) + compression) - std::log(compression));
-        float angle      = std::atan(compressed / length_scale);
-        for (long long d = 0; d < pos_dim / 2; ++d) {
-            float f                                = float(d + 1);
-            out[size_t(row * pos_dim + 2 * d)]     = std::cos(angle * f);
-            out[size_t(row * pos_dim + 2 * d + 1)] = std::sin(angle * f);
-        }
-        out[size_t(row * pos_dim + pos_dim - 1)] = 1.0F;
-    }
-    return out;
 }
 
 void relative_attention(const Model &              m,
@@ -607,6 +588,9 @@ std::vector<float> encode(const Model &              m,
                           int64_t &                  out_frames,
                           Session &                  session,
                           int                        threads) {
+    if (m.plan.requested == TRANSCRIBE_BACKEND_CPU_ACCEL || m.plan.primary_kind != BackendKind::Cpu) {
+        return encode_graph(m, fbank, out_frames, session, threads);
+    }
     long long T = 0;
     Projector projector(ggml_backend_get_device(m.plan.primary), threads);
     auto      cur = encoder_embed(m, fbank, T, projector);

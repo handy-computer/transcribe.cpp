@@ -146,3 +146,37 @@ Generated local GGUF SHA-256 values:
 - Confirmed no model binaries, credentials or generated report bundles are in
   the push set. Remaining human gates are intake/license signoff, quant WER
   disposition, and PR submission.
+
+## Backend graph support (2026-11-30)
+
+The strict CPU path remains the reference. `CPU_ACCEL`, Vulkan and CUDA now
+load backend-resident encoder weights and execute the encoder as a GGML graph;
+the predictor and joiner stay on host F32 buffers. Host copies cover the
+convolution, normalization, bypass, downsampler, positional and predictor
+weights. The embed `out_norm.log_scale` name is explicitly included in the
+host-F32 rule, and existing F16 copies are dequantized at load. The quantizer
+policy now keeps that scalar F32 in future artifacts.
+
+Differential layer dumps localized and fixed the remaining graph issues:
+embed flatten order, depthwise 1D weight layout, self/nonlinear attention
+joins, and stack upsampling order. After cleanup, every encoder layer matched
+the CPU Q4_K_M path with correlation at least 0.9998; final layer MAE ranged
+from 0.014 to 0.034. The JFK transcript matched exactly.
+
+Backend evidence:
+
+- Windows Radeon RX 5500M, Vulkan: exact JFK transcript, about 35x realtime.
+- DGX NVIDIA GB10, Vulkan 1.4.312 / driver 580.159.03: exact JFK transcript,
+  about 33x realtime after pipeline warmup.
+- DGX NVIDIA GB10, CUDA 13.0 / compute capability 12.1: exact JFK transcript,
+  about 8x realtime.
+- CPU and CPU_ACCEL on both hosts: exact JFK transcript.
+- Kroko synthetic, real and e2e tests: 3/3 passed in both DGX build-vulkan
+  and build-cuda.
+- Full DGX build-vulkan CTest: 99/99 passed; unconfigured real-model tests
+  skipped.
+- DGX ASAN/UBSAN Kroko smokes, including the CPU_ACCEL graph e2e: 3/3 passed.
+
+Metal shares the graph path but was not hardware-validated; the Linux DGX
+cannot provide a Metal runtime. No model binary was uploaded. The temporary
+Windows Q4_K_M copy used for local Vulkan debugging was removed after testing.

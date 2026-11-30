@@ -22,6 +22,26 @@ bool abort_run(void *) {
     return true;
 }
 
+bool parse_gpu_backend(const char * name, transcribe_backend_request * out) {
+    if (std::strcmp(name, "vulkan") == 0) {
+        *out = TRANSCRIBE_BACKEND_VULKAN;
+        return true;
+    }
+    if (std::strcmp(name, "cuda") == 0) {
+        *out = TRANSCRIBE_BACKEND_CUDA;
+        return true;
+    }
+    if (std::strcmp(name, "metal") == 0) {
+        *out = TRANSCRIBE_BACKEND_METAL;
+        return true;
+    }
+    if (std::strcmp(name, "rocm") == 0) {
+        *out = TRANSCRIBE_BACKEND_ROCM;
+        return true;
+    }
+    return false;
+}
+
 constexpr const char * expected =
     "and so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.";
 
@@ -43,11 +63,11 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    load_params.backend            = TRANSCRIBE_BACKEND_CPU_ACCEL;
-    transcribe_model * accel_model = nullptr;
-    bool ok = check(transcribe_model_load_file(path, &load_params, &accel_model) == TRANSCRIBE_ERR_BACKEND &&
-                        accel_model == nullptr,
-                    "CPU_ACCEL rejected explicitly");
+    load_params.backend             = TRANSCRIBE_BACKEND_CPU_ACCEL;
+    transcribe_model * accel_model  = nullptr;
+    const auto         accel_status = transcribe_model_load_file(path, &load_params, &accel_model);
+    const std::unique_ptr<transcribe_model, decltype(&transcribe_model_free)> accel(accel_model, transcribe_model_free);
+    bool ok = check(accel_status == TRANSCRIBE_OK && accel != nullptr, "CPU_ACCEL load");
 
     transcribe_capabilities caps;
     transcribe_capabilities_init(&caps);
@@ -79,6 +99,38 @@ int main() {
                     std::strcmp(transcribe_full_text(session.get()), expected) == 0 &&
                     transcribe_n_tokens(session.get()) > 0,
                 "exact JFK transcript and token IDs");
+
+    transcribe_session * accel_created     = nullptr;
+    const auto           accel_initialized = transcribe_session_init(accel.get(), &session_params, &accel_created);
+    std::unique_ptr<transcribe_session, decltype(&transcribe_session_free)> accel_session(accel_created,
+                                                                                          transcribe_session_free);
+    ok &= check(accel_initialized == TRANSCRIBE_OK && accel_session != nullptr, "CPU_ACCEL session") &&
+          check(transcribe_run(accel_session.get(), pcm.data(), frames, &params) == TRANSCRIBE_OK &&
+                    std::strcmp(transcribe_full_text(accel_session.get()), expected) == 0,
+                "CPU_ACCEL exact JFK transcript");
+
+    const char * gpu_name = std::getenv("TRANSCRIBE_KROKO_GPU_BACKEND");
+    if (gpu_name != nullptr && *gpu_name != '\0') {
+        transcribe_backend_request gpu_backend = TRANSCRIBE_BACKEND_AUTO;
+        if (!check(parse_gpu_backend(gpu_name, &gpu_backend), "GPU backend name")) {
+            return EXIT_FAILURE;
+        }
+        load_params.backend           = gpu_backend;
+        transcribe_model * gpu_model  = nullptr;
+        const auto         gpu_status = transcribe_model_load_file(path, &load_params, &gpu_model);
+        const std::unique_ptr<transcribe_model, decltype(&transcribe_model_free)> gpu(gpu_model, transcribe_model_free);
+        ok &= check(gpu_status == TRANSCRIBE_OK && gpu_model != nullptr, "GPU model load");
+        if (gpu_model != nullptr) {
+            transcribe_session * gpu_created     = nullptr;
+            const auto           gpu_initialized = transcribe_session_init(gpu.get(), &session_params, &gpu_created);
+            std::unique_ptr<transcribe_session, decltype(&transcribe_session_free)> gpu_session(
+                gpu_created, transcribe_session_free);
+            ok &= check(gpu_initialized == TRANSCRIBE_OK && gpu_session != nullptr, "GPU session") &&
+                  check(transcribe_run(gpu_session.get(), pcm.data(), frames, &params) == TRANSCRIBE_OK &&
+                            std::strcmp(transcribe_full_text(gpu_session.get()), expected) == 0,
+                        "GPU exact JFK transcript");
+        }
+    }
 
     transcribe_timings timings;
     transcribe_timings_init(&timings);
