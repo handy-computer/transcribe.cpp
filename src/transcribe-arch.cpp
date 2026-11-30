@@ -87,6 +87,10 @@ namespace medasr {
 extern const Arch arch;
 }
 
+namespace kroko {
+extern const Arch arch;
+}
+
 namespace sortformer {
 extern const Arch arch;
 }
@@ -117,7 +121,7 @@ const Arch * find_arch(const char * name) {
         &voxtral_realtime::arch, &canary_qwen::arch, &whisper::arch,    &moonshine::arch,    &moonshine_streaming::arch,
         &sensevoice::arch,       &funasr_nano::arch, &gigaam::arch,     &granite::arch,      &granite_nar::arch,
         &medasr::arch,           &moss::arch,        &sortformer::arch, &granite5_ctc::arch, &ecapa_tdnn::arch,
-        &silero_vad::arch,       &smart_turn::arch,  &sava::arch,
+        &silero_vad::arch,       &smart_turn::arch,  &sava::arch,       &kroko::arch,
     };
     constexpr size_t k_n = sizeof(k_archs) / sizeof(k_archs[0]);
 

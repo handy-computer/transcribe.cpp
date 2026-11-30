@@ -150,6 +150,12 @@ add_library(transcribe
     arch/granite_nar/projector.cpp
     arch/granite_nar/decoder.cpp
     arch/medasr/model.cpp
+    arch/kroko/model.cpp
+    arch/kroko/capabilities.cpp
+    arch/kroko/frontend.cpp
+    arch/kroko/encoder.cpp
+    arch/kroko/encoder_graph.cpp
+    arch/kroko/decoder.cpp
     arch/medasr/capabilities.cpp
     arch/medasr/weights.cpp
     arch/medasr/encoder.cpp

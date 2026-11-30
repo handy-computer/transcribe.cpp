@@ -159,6 +159,11 @@ can keep them above the base type:
 Parakeet does not have a tied embedding. `pred.embed.weight` is a
 small predictor-only embedding and rides the `Linear` bucket.
 
+Kroko keeps frontend/depthwise convolutions, BiasNorm and bypass scalars,
+downsamplers, and the host predictor/joiner weights in F32. Its encoder
+projections use the normal `Linear` bucket and therefore retain their
+stored quant dtype for GGML matrix multiplication.
+
 Each family override lives as an explicit name check in
 `classify_tensor()`, **not** generalized into a `"*embed*" → bump`
 rule. Generalizing invites false-positive bumps on Parakeet's predictor

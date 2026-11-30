@@ -1,0 +1,57 @@
+{
+  "schema": "transcribe-golden-manifest-v1",
+  "family": "kroko",
+  "variant": "kroko-asr-xl-en-offline",
+  "source_model": {
+    "hf_repo": "Banafo/Kroko-ASR-XL-EN-Offline",
+    "hf_revision": "ed4e1293ec57ee878b493420f63d92fca5d4d998"
+  },
+  "expected_dtype": "float32",
+  "dtype_source": "manual",
+  "reference": {
+    "kind": "sherpa_onnx",
+    "source": "https://github.com/k2-fsa/sherpa-onnx",
+    "revision": "2.0.3",
+    "entrypoint": "scripts/dump_reference_kroko_sherpa.py",
+    "instrumented_entrypoint": "scripts/dump_reference_kroko_onnx.py",
+    "notes": "Sherpa on the original ONNX graphs supplies transcript and WER. The ONNX Runtime F32 bridge supplies tensor targets and measures drift against the original graphs."
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "win_length": 400,
+    "window": "povey",
+    "normalization": "none",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "center": true,
+    "padding_mode": "reflect",
+    "low_freq": 20.0,
+    "high_freq": 7600.0
+  },
+  "tokenizer_summary": {
+    "type": "other",
+    "vocab_size": 1000,
+    "special_tokens": {
+      "blank": 0,
+      "sos_eos": 1,
+      "unk": 2
+    }
+  },
+  "capabilities": {
+    "languages": [
+      "en"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "tolerance_file": "tests/tolerances/kroko.json",
+  "cases": [
+    "jfk"
+  ]
+}

@@ -404,6 +404,20 @@ def cmd_ref(args: argparse.Namespace) -> int:
             shutil.rmtree(out_dir)
         out_dir.mkdir(parents=True)
 
+        if args.family == "kroko":
+            # The released ONNX graphs supply tensor targets. Sherpa's
+            # production frontend and decoder supply the transcript.
+            model_dir = Path(args.model) if args.model else repo / "models" / variant
+            revision = manifest["source_model"]["hf_revision"]
+            shared_args = ["--model-dir", str(model_dir), "--audio", str(audio), "--out", str(out_dir)]
+            uv = ["uv", "run", "--project", str(env_dir)]
+            tensor_script = repo / reference["instrumented_entrypoint"]
+            run_cmd(uv + [str(tensor_script), "--revision", revision] + shared_args,
+                    repo, f"ref tensors [{args.family}/{variant}/{case_name}]")
+            run_cmd(uv + [str(dump_script), "--threads", "1", "--revision", revision, "decode"] + shared_args,
+                    repo, f"ref decode [{args.family}/{variant}/{case_name}]")
+            continue
+
         base_args = [
             "uv", "run", "--project", str(env_dir),
             str(dump_script),

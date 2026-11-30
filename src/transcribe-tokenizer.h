@@ -17,9 +17,8 @@
 //   - id <-> piece lookup; find() is O(1) via a hash built at load.
 //   - decode(): SentencePiece flavors substitute U+2581 ("▁") with ASCII
 //     space; "gpt2" inverts the byte-level mapping to recover UTF-8 bytes.
-//   - encode(): UTF-8 text -> token ids ("gpt2" only; others return
-//     NOT_IMPLEMENTED). Runs the pretokenizer, byte-level encodes each
-//     pretoken, then greedily applies BPE merges in rank order.
+//   - encode(): UTF-8 text -> token ids ("gpt2" with BPE merges,
+//     raw-bytes, and one-codepoint-per-token char models).
 
 #pragma once
 

@@ -28,6 +28,7 @@ cp "${REPO_ROOT}/LICENSE" "${XCFRAMEWORK}/LICENSE"
 cp "${REPO_ROOT}/ggml/LICENSE" "${XCFRAMEWORK}/LICENSE.ggml"
 cp "${REPO_ROOT}/src/third_party/miniz/LICENSE" "${XCFRAMEWORK}/LICENSE.miniz"
 cp "${REPO_ROOT}/src/third_party/silero_vad/LICENSE" "${XCFRAMEWORK}/LICENSE.silero_vad"
+cp "${REPO_ROOT}/src/arch/kroko/LICENSE.audio.cpp.txt" "${XCFRAMEWORK}/LICENSE.audio.cpp.txt"
 
 # Deterministic zip from the output dir (store the path as
 # "TranscribeCpp.xcframework/..." so SwiftPM unpacks it correctly).

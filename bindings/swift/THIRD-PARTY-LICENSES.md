@@ -2,7 +2,9 @@
 
 The prebuilt native artifact (`TranscribeCpp.xcframework`) statically links the
 following third-party code. Their license texts travel inside the xcframework
-(`LICENSE.ggml`, `LICENSE.miniz`, `LICENSE.silero_vad`) and are reproduced here.
+(`LICENSE.ggml`, `LICENSE.miniz`, `LICENSE.silero_vad`, `LICENSE.audio.cpp.txt`).
+The latter covers the audio.cpp portions adapted for the Kroko encoder and
+frontend (Copyright 2026 ShugoAI LLC, Apache-2.0).
 
 ## ggml
 

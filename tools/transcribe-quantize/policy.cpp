@@ -63,6 +63,24 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
         return Bucket::Embed;
     }
 
+    // --- Kroko host-side tensors ---
+    // The Zipformer encoder uses ggml_mul_mat for its projections, but the
+    // frontend convolutions, depthwise convolutions, BiasNorm/bypass scalars,
+    // and predictor/joiner run directly on F32 host buffers. Keep those
+    // tensors dense across every preset; quantizing them would either break
+    // the host readers or save only a negligible number of bytes.
+    if (starts_with(name, "enc.") && (ends_with(name, "norm.log_scale") || ends_with(name, ".bypass_scale") ||
+                                      contains(name, "downsample.weights"))) {
+        return Bucket::Norm;
+    }
+    if (starts_with(name, "enc.") && ends_with(name, ".depthwise_conv.weight")) {
+        return Bucket::Conv;
+    }
+    if (name == "pred.decoder.embedding.weight" || name == "pred.decoder.conv.weight" ||
+        name == "pred.decoder_proj.weight" || name == "joint.output_linear.weight") {
+        return Bucket::Norm;
+    }
+
     // --- Generic rules (apply to every family) ---
 
     // Biases of every kind — short and precision-sensitive.

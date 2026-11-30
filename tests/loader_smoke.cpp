@@ -76,7 +76,7 @@ bool file_exists(const std::string & path) {
 bool fixtures_present() {
     static const char * const required[] = {
         "arch_parakeet.gguf", "arch_sensevoice.gguf", "arch_funasr_nano.gguf",
-        "arch_unknown.gguf",  "corrupt_magic.gguf",
+        "arch_kroko.gguf",    "arch_unknown.gguf",    "corrupt_magic.gguf",
     };
     bool ok = true;
     for (const char * name : required) {
@@ -192,6 +192,7 @@ int main() {
     // bad GGUF" from "unknown architecture".
     check_load("arch_sensevoice.gguf", TRANSCRIBE_ERR_GGUF);
     check_load("arch_funasr_nano.gguf", TRANSCRIBE_ERR_GGUF);
+    check_load("arch_kroko.gguf", TRANSCRIBE_ERR_GGUF);
     check_load("arch_unknown.gguf", TRANSCRIBE_ERR_UNSUPPORTED_ARCH);
     check_load("corrupt_magic.gguf", TRANSCRIBE_ERR_GGUF);
 

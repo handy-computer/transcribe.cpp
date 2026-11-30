@@ -150,6 +150,9 @@ bool Tokenizer::has_encoder() const {
     if (decode_mode_ == DecodeMode::RawBytes && !tokens_.empty()) {
         return true;
     }
+    if (model_ == "char" && !tokens_.empty()) {
+        return true;
+    }
     return false;
 }
 
@@ -620,6 +623,18 @@ transcribe_status Tokenizer::encode_sentencepiece_bpe(const std::string &    tex
 
 transcribe_status Tokenizer::encode(const std::string & text, std::vector<int32_t> & out_ids) const {
     out_ids.clear();
+
+    if (model_ == "char") {
+        if (tokens_.empty()) {
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        for (uint32_t cpt : unicode::cpts_from_utf8(text)) {
+            const std::string piece = unicode::cpt_to_utf8(cpt);
+            const auto        it    = piece_to_id_.find(piece);
+            out_ids.push_back(it == piece_to_id_.end() ? unk_id_ : it->second);
+        }
+        return TRANSCRIBE_OK;
+    }
 
     // Raw-bytes mode: tiktoken-style encoder, no merge table needed.
     // Set by load_decode_only_raw_bytes for whisper.cpp .bin files.
