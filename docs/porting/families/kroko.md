@@ -196,20 +196,25 @@ bit at batch sizes 2, 4 and 8 with the parallel path active.
 
 On all 2,620 LibriSpeech test-clean utterances, the original Sherpa
 package measured 1.67% WER and C++ F32 measured 1.68%, passing the
-+0.01-point ref-dtype gate. The shipped local quant matrix measured:
++0.01-point ref-dtype gate. A full sweep was run for every decode mode and
+every preset:
 
-| Preset | WER | Size |
-| --- | ---: | ---: |
-| F16 | 1.81% | 287 MiB |
-| Q8_0 | 1.82% | 157 MiB |
-| Q6_K | 1.83% | 128 MiB |
-| Q5_K_M | 1.84% | 112 MiB |
-| Q4_K_M | 1.84% | 97 MiB |
+| Preset | greedy | modified_beam | prefix_beam |
+| --- | ---: | ---: | ---: |
+| F32 | 1.68% | 1.68% | 1.70% |
+| F16 | 1.68% | 1.68% | 1.70% |
+| Q8_0 | 1.68% | 1.68% | 1.69% |
+| Q6_K | 1.68% | 1.69% | 1.68% |
+| Q5_K_M | 1.68% | 1.68% | 1.69% |
+| Q4_K_M | 1.68% | 1.68% | 1.67% |
 
-Every run decoded all 2,620 utterances without errors. The matrix matches
-the repository's standard quant types. Q6_K and Q5_K_M were slower than
-Q8_0/Q4_K_M on the validated CPU path, but remain available for consistency
-with other model families. See the
+Every run decoded all 2,620 utterances without errors. Greedy is the
+validated default and the reference-dtype gate is measured on greedy; the
+beam cells are family-local experimental evidence, since the WER runner
+stamps `greedy+default-fallback` in its batch recipe regardless of the
+runtime mode. The matrix matches the repository's standard quant types.
+Q6_K and Q5_K_M were slower than Q8_0/Q4_K_M on the validated CPU path, but
+remain available for consistency with other model families. See the
 [porting log](../../../reports/porting/kroko/kroko-asr-xl-en-offline/_porting-log.md)
 for measurements. The generated WER summary is stored locally at
 `reports/wer/kroko-asr-xl-en-offline.librispeech-test-clean.summary.md`.
@@ -219,5 +224,5 @@ for measurements. The generated WER summary is stored locally at
 - GGUFs for this family are **local/gated only**. No public or private HF upload, no Modal upload, and no GGUF download links in the PR. Reviewers download the pinned source through Banafo's official gate under their own recorded acceptance and convert locally.
 - Every distributed copy must carry unmodified `LICENSE-2.1.txt`, copyright notices, covered release, official repository and acceptance links, plus the §5.2 conversion notice. User-facing docs must carry the exact §8.4 credit: `Speech recognition by Kroko.ai` with a link to https://kroko.ai.
 - §4 eligibility (Group Revenue below US$1M or a separate agreement) is unresolved for downstream commercial use; non-production evaluation on DGX is covered by §4.6.
-- Decode mode for this port is frozen to greedy across oracle, C++ validation, and WER runner. Beam-6 publisher numbers are context only.
+- Decode mode is frozen to greedy across oracle, C++ validation, and the reference-dtype WER gate. The three runtime modes are family-local env-var features with full sweep evidence above.
 - The default synthetic smoke uses an explicit `stt.kroko.synthetic_fixture` toy GGUF. It is load-only; inference returns `TRANSCRIBE_ERR_NOT_IMPLEMENTED`. Real GGUFs never set this flag.

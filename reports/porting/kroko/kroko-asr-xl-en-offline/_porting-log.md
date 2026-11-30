@@ -91,22 +91,31 @@ The initial matrix produced F16 (287 MiB), Q8_0 (157 MiB), Q6_K (128 MiB),
 Q5_K_M (112 MiB) and Q4_K_M (97 MiB). Every file loaded and emitted a
 non-empty JFK transcript. No GGUF was uploaded.
 
-Full LibriSpeech test-clean (2,620 utterances) measured:
+Full LibriSpeech test-clean (2,620 utterances) was re-run on the final code
+for every decode mode and every preset:
 
-| Preset | WER | 95% CI | Disposition |
-| --- | ---: | --- | --- |
-| Sherpa original | 1.67% | [1.52%, 1.82%] | reference |
-| C++ F32 | 1.68% | [1.53%, 1.82%] | PASS, +0.01 pp gate |
-| F16 | 1.81% | [1.66%, 1.97%] | shipped candidate |
-| Q8_0 | 1.82% | [1.67%, 1.98%] | shipped candidate |
-| Q6_K | 1.83% | [1.68%, 1.99%] | shipped candidate |
-| Q5_K_M | 1.84% | [1.69%, 1.99%] | shipped candidate |
-| Q4_K_M | 1.84% | [1.69%, 2.01%] | shipped candidate |
+| Preset | greedy | modified_beam | prefix_beam | 95% CI (greedy) |
+| --- | ---: | ---: | ---: | --- |
+| Sherpa original | 1.67% | - | - | [1.52%, 1.82%] |
+| F32 | 1.68% | 1.68% | 1.70% | [1.53%, 1.82%] |
+| F16 | 1.68% | 1.68% | 1.70% | [1.53%, 1.82%] |
+| Q8_0 | 1.68% | 1.68% | 1.69% | [1.54%, 1.82%] |
+| Q6_K | 1.68% | 1.69% | 1.68% | [1.53%, 1.82%] |
+| Q5_K_M | 1.68% | 1.68% | 1.69% | [1.54%, 1.82%] |
+| Q4_K_M | 1.68% | 1.68% | 1.67% | [1.54%, 1.83%] |
 
-Every C++ run decoded all 2,620 utterances without errors. The matrix uses
-the repository's standard quant types: F16, Q8_0, Q6_K, Q5_K_M and Q4_K_M.
-Q6_K and Q5_K_M were slower than Q8_0/Q4_K_M on the validated CPU path,
-but remain available for consistency with other model families.
+The earlier greedy rows (1.81-1.84%) came from an older engine build
+(`af4ea6d4`). The final code (`2b29c4fc` plus the decode-mode commits)
+re-measured every preset at 1.68% with greedy: F16 hypotheses are identical
+to F32, while Q8_0/Q6_K/Q5_K_M differ on 20/55/74 utterances but normalize
+to the same WER. F32 passes the +0.01 pp ref-dtype gate; greedy is the
+validated default and the beam cells are family-local experimental evidence
+(the WER runner stamps `greedy+default-fallback` in its recipe regardless of
+runtime mode). Every run decoded all 2,620 utterances without errors. The
+matrix uses the repository's standard quant types: F16, Q8_0, Q6_K, Q5_K_M
+and Q4_K_M. Q6_K and Q5_K_M were slower than Q8_0/Q4_K_M on the validated
+CPU path, but remain available for consistency with other model families.
+All shipped-tier rows still require human disposition before publication.
 
 The DGX CPU benchmark used three measured iterations after one warmup
 on JFK and dots. Q4_K_M and Q8_0 were fastest on JFK at about 555 ms
