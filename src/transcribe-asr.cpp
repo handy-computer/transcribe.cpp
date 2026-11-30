@@ -467,6 +467,28 @@ static bool starts_with_bytes(const std::string & s, const std::string & prefix)
     return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
 }
 
+// Collapse runs of ASCII spaces to a single space. Parakeet's full_text is
+// whitespace-normalized (runs collapsed, trimmed) while the per-token
+// concatenation is not: a lone-space token followed by a space-prefixed
+// token yields a double space the normalized text never contains, freezing
+// the commit boundary (issue #215). Comparing the collapsed form lets the
+// boundary keep moving; the caller takes the longer of the raw and
+// collapsed matches.
+static std::string collapse_space_runs(const std::string & raw) {
+    std::string collapsed;
+    collapsed.reserve(raw.size());
+    bool prev_space = false;
+    for (char ch : raw) {
+        const bool is_space = (ch == ' ');
+        if (is_space && prev_space) {
+            continue;
+        }
+        collapsed.push_back(ch);
+        prev_space = is_space;
+    }
+    return collapsed;
+}
+
 static size_t token_prefix_raw_bytes(const transcribe_session * session, int n_tokens) {
     if (session == nullptr || n_tokens <= 0 || session->tokens.empty()) {
         return 0;
@@ -477,17 +499,44 @@ static size_t token_prefix_raw_bytes(const transcribe_session * session, int n_t
     for (int i = 0; i < capped; ++i) {
         prefix += session->tokens[static_cast<size_t>(i)].text;
     }
+    size_t best = 0;
     if (starts_with_bytes(session->full_text, prefix)) {
-        return prefix.size();
-    }
-    if (!prefix.empty() && prefix.front() == ' ' && (session->full_text.empty() || session->full_text.front() != ' ')) {
+        best = prefix.size();
+    } else if (!prefix.empty() && prefix.front() == ' ' &&
+               (session->full_text.empty() || session->full_text.front() != ' ')) {
         const std::string normalized_prefix = prefix.substr(1);
         if (starts_with_bytes(session->full_text, normalized_prefix)) {
-            return normalized_prefix.size();
+            best = normalized_prefix.size();
+        } else {
+            best = common_prefix_bytes(session->full_text, normalized_prefix);
         }
-        return common_prefix_bytes(session->full_text, normalized_prefix);
+    } else {
+        best = common_prefix_bytes(session->full_text, prefix);
     }
-    return common_prefix_bytes(session->full_text, prefix);
+    // Collapsed-space match: handles lone-space tokens whose raw
+    // concatenation contains double spaces absent from normalized
+    // full_text. The match length is already in normalized bytes (the
+    // same space as full_text), so it can be compared directly; keep the
+    // longer of the raw and collapsed matches.
+    const std::string collapsed      = collapse_space_runs(prefix);
+    // full_text is already normalized (leading/trailing trimmed), so skip
+    // leading spaces in the collapsed prefix before comparing.
+    size_t            skip_collapsed = 0;
+    while (skip_collapsed < collapsed.size() && collapsed[skip_collapsed] == ' ' &&
+           (session->full_text.empty() || session->full_text.front() != ' ')) {
+        ++skip_collapsed;
+    }
+    const std::string collapsed_tail  = collapsed.substr(skip_collapsed);
+    const size_t      collapsed_match = starts_with_bytes(session->full_text, collapsed_tail) ?
+                                            collapsed_tail.size() :
+                                            common_prefix_bytes(session->full_text, collapsed_tail);
+    // collapsed_match is already an offset into full_text: the leading
+    // spaces skipped above are not part of full_text, so they must not be
+    // added back (that would commit one byte of the next word).
+    if (collapsed_match > best) {
+        best = utf8_floor_boundary(session->full_text, collapsed_match);
+    }
+    return best;
 }
 
 static size_t family_candidate_raw_prefix_bytes(const transcribe_session * session) {
