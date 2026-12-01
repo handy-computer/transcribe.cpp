@@ -291,11 +291,25 @@ ggml_tensor * zap_causal_time_pad(ggml_context * ctx, ggml_tensor * x, int64_t p
     return ggml_concat(ctx, z, x, /*dim=*/1);
 }
 
+// Frontend 2D conv. The direct CONV_2D op skips im2col's KW*KH-fold copy of the
+// activation and the transpose back from the matmul layout; on Metal (M1) the
+// frontend drops from ~20 ms to ~7 ms for 11 s of audio (CPU: neutral).
+// Quantized kernels (direct CONV_2D takes F32/F16 only) and backends that
+// prefer im2col (conf::detect_direct_pw) keep im2col.
+ggml_tensor *
+zap_conv_2d(ggml_context * ctx, ggml_tensor * w, ggml_tensor * x, int s0, int s1, int p0, int p1, bool direct) {
+    if (direct && (w->type == GGML_TYPE_F32 || w->type == GGML_TYPE_F16)) {
+        return ggml_conv_2d_direct(ctx, w, x, s0, s1, p0, p1, 1, 1);
+    }
+    return conf::conv_2d_f32(ctx, w, x, s0, s1, p0, p1, 1, 1);
+}
+
 // ZapformerFrontend: mel_in [T_mel, F=64, 1] -> [d_model, T_enc, 1].
 ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
                                        const ZapformerFrontendWeights & fe,
                                        ggml_tensor *                    mel_in,
-                                       bool                             causal) {
+                                       bool                             causal,
+                                       bool                             direct_conv) {
     const int64_t T_mel = mel_in->ne[0];
     const int64_t F     = mel_in->ne[1];
     const int64_t B     = mel_in->ne[2];
@@ -304,7 +318,10 @@ ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
     ggml_tensor * x = ggml_cont(ctx, ggml_permute(ctx, mel_in, 1, 0, 2, 3));
     x               = ggml_reshape_4d(ctx, x, F, T_mel, 1, B);
 
-    // Conv1: stride=1, causal pad (W:1,1; H:2,0) or symmetric (1,1).
+    // Conv1: stride=1, causal pad (W:1,1; H:2,0) or symmetric (1,1). Stays on
+    // im2col: Metal's direct CONV_2D stages operands in half, and on the raw
+    // log-mel input that triples the frontend drift (enc.subsample.out mean
+    // abs 9e-5 -> 3e-4 vs the F32 reference) for ~3 ms.
     if (causal) {
         x = zap_causal_time_pad(ctx, x, 2);
         x = conf::conv_2d_f32(ctx, fe.conv0_w, x, /*s0=*/1, /*s1=*/1, /*p0=*/1, /*p1=*/0, 1, 1);
@@ -314,11 +331,11 @@ ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
     x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv0_b));
 
     // Conv2: stride=2, pad=(pH=1, pW=0) -> p0=0 (W/freq), p1=1 (H/time).
-    x = conf::conv_2d_f32(ctx, fe.conv1_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, 1, 1);
+    x = zap_conv_2d(ctx, fe.conv1_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, direct_conv);
     x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv1_b));
 
     // Conv3: stride=2, pad=(pH=1, pW=0).
-    x = conf::conv_2d_f32(ctx, fe.conv2_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, 1, 1);
+    x = zap_conv_2d(ctx, fe.conv2_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, direct_conv);
     x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv2_b));
 
     // ZapformerConvNeXt: residual + pw2(silu(pw1(dw(x)))).
@@ -327,14 +344,14 @@ ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
         ggml_tensor * y   = x;
         if (causal) {
             y = zap_causal_time_pad(ctx, y, 2);
-            y = conf::conv_2d_dw_f32(ctx, fe.cn_dw_w, y, 1, 1, /*p0=*/1, /*p1=*/0, 1, 1);
+            y = conf::conv_2d_dw_direct_f32(ctx, fe.cn_dw_w, y, 1, 1, /*p0=*/1, /*p1=*/0, 1, 1);
         } else {
-            y = conf::conv_2d_dw_f32(ctx, fe.cn_dw_w, y, 1, 1, 3, 3, 1, 1);
+            y = conf::conv_2d_dw_direct_f32(ctx, fe.cn_dw_w, y, 1, 1, 3, 3, 1, 1);
         }
         y = conf::add_conv_bias(ctx, y, fe.cn_dw_b);
-        y = conf::conv_2d_f32(ctx, fe.cn_pw1_w, y, 1, 1, 0, 0, 1, 1);
+        y = zap_conv_2d(ctx, fe.cn_pw1_w, y, 1, 1, 0, 0, direct_conv);
         y = ggml_silu(ctx, conf::add_conv_bias(ctx, y, fe.cn_pw1_b));
-        y = conf::conv_2d_f32(ctx, fe.cn_pw2_w, y, 1, 1, 0, 0, 1, 1);
+        y = zap_conv_2d(ctx, fe.cn_pw2_w, y, 1, 1, 0, 0, direct_conv);
         y = conf::add_conv_bias(ctx, y, fe.cn_pw2_b);
         x = ggml_add(ctx, res, y);
     }
@@ -356,7 +373,8 @@ ggml_tensor * build_zapformer_attn(ggml_context *                ctx,
                                    const ZapformerStageHParams & shp,
                                    float                         rope_base,
                                    bool                          use_flash,
-                                   ggml_tensor *                 attn_mask) {
+                                   ggml_tensor *                 attn_mask,
+                                   ggml_tensor *                 attn_mask_f16) {
     const int     H     = shp.n_heads;
     const int     qdim  = shp.qdim;
     const int     vdim  = shp.vdim;
@@ -368,35 +386,41 @@ ggml_tensor * build_zapformer_attn(ggml_context *                ctx,
 
     ggml_tensor * qk_norm = zap_rms_norm(ctx, x_qk, lw.attn_in_norm_w);
     ggml_tensor * qk      = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_qk_in_w, qk_norm), lw.attn_qk_in_b);
-    ggml_tensor * q       = ggml_cont(ctx, ggml_view_3d(ctx, qk, dq, T_s, B, qk->nb[1], qk->nb[2], 0));
-    ggml_tensor * k       = ggml_cont(ctx, ggml_view_3d(ctx, qk, dq, T_s, B, qk->nb[1], qk->nb[2], dq * qk->nb[0]));
 
+    // q and k are strided [qdim, H, T_s, B] views into qk; rope writes
+    // contiguous outputs, so no copy is needed before it.
     // Standard interleaved RoPE (GGML_ROPE_TYPE_NORMAL = 0) on [qdim, H, T_s, B].
-    q = ggml_reshape_4d(ctx, q, qdim, H, T_s, B);
-    k = ggml_reshape_4d(ctx, k, qdim, H, T_s, B);
+    ggml_tensor * q = ggml_view_4d(ctx, qk, qdim, H, T_s, B, qdim * qk->nb[0], qk->nb[1], qk->nb[2], 0);
+    ggml_tensor * k = ggml_view_4d(ctx, qk, qdim, H, T_s, B, qdim * qk->nb[0], qk->nb[1], qk->nb[2], dq * qk->nb[0]);
     q = ggml_rope_ext(ctx, q, positions, nullptr, qdim, GGML_ROPE_TYPE_NORMAL, 0, rope_base, 1.0f, 0.0f, 1.0f, 32.0f,
                       1.0f);
     k = ggml_rope_ext(ctx, k, positions, nullptr, qdim, GGML_ROPE_TYPE_NORMAL, 0, rope_base, 1.0f, 0.0f, 1.0f, 32.0f,
                       1.0f);
 
+    // v, gate_in and gate_out are row-strided views into vg; the gating ops
+    // read them in place.
     ggml_tensor * vg    = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_vg_in_w, x_vg), lw.attn_vg_in_b);
-    ggml_tensor * v_raw = ggml_cont(ctx, ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 0));
-    ggml_tensor * g_in  = ggml_cont(ctx, ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], dv * vg->nb[0]));
-    ggml_tensor * g_out = ggml_cont(ctx, ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 2 * dv * vg->nb[0]));
+    ggml_tensor * v_raw = ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 0);
+    ggml_tensor * g_in  = ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], dv * vg->nb[0]);
+    ggml_tensor * g_out = ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 2 * dv * vg->nb[0]);
 
     ggml_tensor * v = ggml_mul(ctx, v_raw, ggml_sigmoid(ctx, g_in));
     v               = ggml_reshape_4d(ctx, v, vdim, H, T_s, B);
 
-    // Permute to [head_dim, T_s, H, B] for SDPA.
-    q = ggml_cont(ctx, ggml_permute(ctx, q, 0, 2, 1, 3));
-    k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
-    v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
-
-    const bool    flash = use_flash && (attn_mask == nullptr) && (qdim == vdim);
+    // Flash attention reads permuted q/k/v views directly and takes the
+    // odd-length key mask as an F16 [T_s, T_s] input.
+    const bool    flash = use_flash && (attn_mask == nullptr || attn_mask_f16 != nullptr) && (qdim == vdim);
     ggml_tensor * o     = nullptr;
     if (flash) {
-        o = ggml_flash_attn_ext(ctx, q, k, v, nullptr, scale, 0.0f, 0.0f);
+        q = ggml_permute(ctx, q, 0, 2, 1, 3);
+        k = ggml_permute(ctx, k, 0, 2, 1, 3);
+        v = ggml_permute(ctx, v, 0, 2, 1, 3);
+        o = ggml_flash_attn_ext(ctx, q, k, v, attn_mask != nullptr ? attn_mask_f16 : nullptr, scale, 0.0f, 0.0f);
     } else {
+        // Permute to [head_dim, T_s, H, B] for SDPA.
+        q                = ggml_cont(ctx, ggml_permute(ctx, q, 0, 2, 1, 3));
+        k                = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
+        v                = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
         ggml_tensor * kq = ggml_mul_mat(ctx, k, q);  // [T_s, T_s, H, B]
         if (attn_mask != nullptr) {
             kq = ggml_add(ctx, kq, attn_mask);
@@ -424,26 +448,39 @@ ggml_tensor * build_zapformer_conv(ggml_context *                ctx,
     const int64_t B   = x->ne[2];
 
     ggml_tensor * cg   = ggml_add(ctx, ggml_mul_mat(ctx, lw.conv_in_w, x), lw.conv_in_b);
-    ggml_tensor * cx   = ggml_cont(ctx, ggml_view_3d(ctx, cg, D, T_s, B, cg->nb[1], cg->nb[2], 0));
-    ggml_tensor * gate = ggml_cont(ctx, ggml_view_3d(ctx, cg, D, T_s, B, cg->nb[1], cg->nb[2], D * cg->nb[0]));
+    ggml_tensor * cx   = ggml_view_3d(ctx, cg, D, T_s, B, cg->nb[1], cg->nb[2], 0);
+    ggml_tensor * gate = ggml_view_3d(ctx, cg, D, T_s, B, cg->nb[1], cg->nb[2], D * cg->nb[0]);
 
-    if (valid_mask != nullptr) {
-        cx = ggml_mul(ctx, cx, valid_mask);
+    // The mask multiply already writes a contiguous [D, T_s, B] copy.
+    cx = (valid_mask != nullptr) ? ggml_mul(ctx, cx, valid_mask) : ggml_cont(ctx, cx);
+
+    // Everything below stays in the channel-innermost [D, T_s, B] layout: no
+    // transposes and no im2col.
+    // Global mean over valid frames: average over all T_s frames (padded
+    // frames are zero) rescaled by T_s / T_valid.
+    const float   t_valid = static_cast<float>(T_valid > 0 ? T_valid : 1);
+    ggml_tensor * mean    = ggml_pool_2d(ctx, ggml_reshape_4d(ctx, cx, D, T_s, B, 1), GGML_OP_POOL_AVG, 1,
+                                         static_cast<int>(T_s), 1, static_cast<int>(T_s), 0, 0);
+    mean                  = ggml_scale(ctx, mean, static_cast<float>(T_s) / t_valid);
+    mean                  = ggml_reshape_3d(ctx, mean, D, 1, B);
+    mean                  = ggml_mul(ctx, mean, lw.conv_weighted_mean_w);
+
+    // Depthwise 1D conv with symmetric padding (kernel-1)/2, as a direct
+    // depthwise 2D conv on the channel-contiguous (CWHN) layout: the input is
+    // [D, T_s] viewed as W=T_s, H=1, C=D and the output keeps that layout. The
+    // CPU CWHN kernel also wants the [K, D] weight channel-innermost; the
+    // transpose is a [K, D] copy (tiny).
+    ggml_tensor * knl = lw.conv_dw_w;
+    if (knl->type != GGML_TYPE_F32) {
+        knl = ggml_cast(ctx, knl, GGML_TYPE_F32);
     }
-
-    // Transpose [D, T_s, B] -> [T_s, D, B] for both global mean and 1D depthwise conv.
-    ggml_tensor * cx_t = ggml_cont(ctx, ggml_permute(ctx, cx, 1, 0, 2, 3));
-
-    // Global mean over valid frames: sum_rows([T_s, D, B]) -> [1, D, B] / T_valid.
-    ggml_tensor * mean = ggml_sum_rows(ctx, cx_t);
-    mean               = ggml_scale(ctx, mean, 1.0f / static_cast<float>(T_valid > 0 ? T_valid : 1));
-    mean               = ggml_reshape_3d(ctx, mean, D, 1, B);
-    mean               = ggml_mul(ctx, mean, lw.conv_weighted_mean_w);
-
-    // Depthwise 1D conv with symmetric padding (kernel-1)/2.
-    ggml_tensor * y = conf::conv_1d_dw_f32(ctx, lw.conv_dw_w, cx_t, /*stride=*/1, /*padding=*/(kernel - 1) / 2, 1);
-    y               = ggml_add(ctx, y, ggml_reshape_3d(ctx, lw.conv_dw_b, 1, D, 1));
-    y               = ggml_cont(ctx, ggml_permute(ctx, y, 1, 0, 2, 3));  // [D, T_s, B]
+    knl              = ggml_cont(ctx, ggml_transpose(ctx, ggml_reshape_2d(ctx, knl, kernel, D)));  // ne [D, K]
+    knl              = ggml_permute(ctx, ggml_reshape_4d(ctx, knl, D, 1, 1, kernel), 3, 1, 2, 0);  // ne [K, 1, 1, D]
+    ggml_tensor * xw = ggml_permute(ctx, ggml_reshape_4d(ctx, cx, D, T_s, 1, B), 2, 0, 1, 3);      // ne [T_s, 1, D, B]
+    ggml_tensor * yw = ggml_conv_2d_dw_direct(ctx, knl, xw, /*s0=*/1, /*s1=*/1, /*p0=*/(kernel - 1) / 2, /*p1=*/0,
+                                              /*d0=*/1, /*d1=*/1);
+    ggml_tensor * y  = ggml_reshape_3d(ctx, ggml_permute(ctx, yw, 1, 2, 0, 3), D, T_s, B);
+    y                = ggml_add(ctx, y, lw.conv_dw_b);
 
     // ActivationAndLinear: linear(silu((y + mean) * sigmoid(gate))).
     y = ggml_add(ctx, y, mean);
@@ -462,12 +499,14 @@ ggml_tensor * build_zapformer_layer(ggml_context *                ctx,
                                     bool                          use_flash,
                                     ggml_tensor *                 valid_mask,
                                     ggml_tensor *                 attn_mask,
+                                    ggml_tensor *                 attn_mask_f16,
                                     int64_t                       T_valid) {
     ggml_tensor * residual = x;
     ggml_tensor * qk       = x;
 
     x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b));
-    x = ggml_add(ctx, x, build_zapformer_attn(ctx, qk, x, positions, lw, shp, rope_base, use_flash, attn_mask));
+    x = ggml_add(ctx, x,
+                 build_zapformer_attn(ctx, qk, x, positions, lw, shp, rope_base, use_flash, attn_mask, attn_mask_f16));
     if (shp.conv_kernel > 0) {
         x = ggml_add(ctx, x, build_zapformer_conv(ctx, x, lw, shp.conv_kernel, valid_mask, T_valid));
         x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b));
@@ -490,7 +529,8 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
     ggml_set_name(eb.mel_in, "mel.in");
     ggml_set_input(eb.mel_in);
 
-    ggml_tensor * x = build_zapformer_frontend(ctx, w.zapformer.frontend, eb.mel_in, hp.zap_causal_frontend);
+    ggml_tensor * x = build_zapformer_frontend(ctx, w.zapformer.frontend, eb.mel_in, hp.zap_causal_frontend,
+                                               conf::detect_direct_pw(backend_name));
     ggml_set_name(x, "enc.subsample.out");
     eb.dumps.pre_encode_out = x;
     transcribe::debug::mark_tensor_for_dump(x);
@@ -527,6 +567,13 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
 
     const bool use_flash = (backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos);
 
+    // Flash attention takes the odd-length key mask as F16 [T_pad, T_pad];
+    // build it once and share it across the full-rate stages.
+    ggml_tensor * attn_mask_f16 = nullptr;
+    if (use_flash && eb.zap_attn_mask_in != nullptr) {
+        attn_mask_f16 = ggml_cast(ctx, ggml_repeat_4d(ctx, eb.zap_attn_mask_in, T_pad, T_pad, 1, 1), GGML_TYPE_F16);
+    }
+
     for (size_t s = 0; s < hp.zap_stages.size(); ++s) {
         const auto &  shp = hp.zap_stages[s];
         const auto &  sw  = w.zapformer.stages[s];
@@ -543,6 +590,7 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
         ggml_tensor * pos_s       = (ds == 1) ? positions : ggml_view_1d(ctx, positions, T_s, 0);
         ggml_tensor * valid_s     = (ds == 1) ? eb.zap_valid_mask_in : nullptr;
         ggml_tensor * attn_mask_s = (ds == 1) ? eb.zap_attn_mask_in : nullptr;
+        ggml_tensor * attn_f16_s  = (ds == 1) ? attn_mask_f16 : nullptr;
         const int64_t T_valid_s   = (ds == 1) ? T_orig : T_s;
 
         ggml_tensor * stack_res = x;
@@ -552,7 +600,7 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
 
         for (int l = 0; l < shp.n_layers; ++l) {
             x      = build_zapformer_layer(ctx, x, pos_s, sw.layers[l], shp, hp.zap_rope_base, use_flash, valid_s,
-                                           attn_mask_s, T_valid_s);
+                                           attn_mask_s, attn_f16_s, T_valid_s);
             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
         }
 
