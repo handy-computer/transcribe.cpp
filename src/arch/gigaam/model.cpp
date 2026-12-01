@@ -23,6 +23,7 @@
 #include "weights.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -308,6 +309,44 @@ WindowPlan plan_windows(int T) {
     return p;
 }
 
+// Keeps one host core busy while a GPU backend computes the encoder graph.
+// The calling thread otherwise sleeps in the backend's synchronize for the
+// whole encode, macOS clocks its core down (or moves it to an efficiency
+// core), and the host work right after it (RNN-T decode, next call's mel)
+// runs 2-6x slower until the clock ramps back up: measured on M1, decode of
+// 11 s of audio 25-30 ms instead of 5 ms. TRANSCRIBE_GIGAAM_NO_KEEP_WARM=1
+// disables it (one core spins for the length of the GPU encode).
+class HostKeepWarm {
+  public:
+    explicit HostKeepWarm(bool enable) {
+        if (!enable) {
+            return;
+        }
+        try {
+            thread_ = std::thread([this] {
+                while (!stop_.load(std::memory_order_relaxed)) {
+                }
+            });
+        } catch (...) {
+            // No thread: run without it.
+        }
+    }
+
+    ~HostKeepWarm() {
+        stop_.store(true, std::memory_order_relaxed);
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    HostKeepWarm(const HostKeepWarm &)             = delete;
+    HostKeepWarm & operator=(const HostKeepWarm &) = delete;
+
+  private:
+    std::atomic<bool> stop_{ false };
+    std::thread       thread_;
+};
+
 // Encode one contiguous mel slice (channel-major [n_mels, n_frames]) and
 // copy the pre-transpose encoder output (T-major [T_enc * D]) to `out`.
 // Rebuilds the graph each call; the scheduler is reused, so its allocator
@@ -368,9 +407,15 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
     }
 
     const int64_t t_enc_start = ggml_time_us();
-    if (ggml_backend_sched_graph_compute(gc->sched, eb.graph) != GGML_STATUS_SUCCESS) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: graph_compute failed");
-        return TRANSCRIBE_ERR_BACKEND;
+    {
+        const transcribe::BackendKind kind = gm->plan.primary_kind;
+        const bool   on_gpu = kind != transcribe::BackendKind::Cpu && kind != transcribe::BackendKind::Accel &&
+                              kind != transcribe::BackendKind::Unknown;
+        HostKeepWarm keep_warm(on_gpu && !transcribe::env::flag("TRANSCRIBE_GIGAAM_NO_KEEP_WARM"));
+        if (ggml_backend_sched_graph_compute(gc->sched, eb.graph) != GGML_STATUS_SUCCESS) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: graph_compute failed");
+            return TRANSCRIBE_ERR_BACKEND;
+        }
     }
     gc->t_encode_us = ggml_time_us() - t_enc_start;
 
