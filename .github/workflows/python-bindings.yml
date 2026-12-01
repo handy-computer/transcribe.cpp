@@ -29,6 +29,9 @@ on:
       - "scripts/convert-gigaam.py"
       - "scripts/dump_reference_gigaam_author.py"
       - "scripts/test_convert_gigaam.py"
+      - "scripts/convert-gigaam-v4.py"
+      - "scripts/dump_reference_gigaam_v4_hf.py"
+      - "scripts/test_gigaam_v4.py"
       - "tests/**"
       - "ggml/**"
       - "CMakeLists.txt"
@@ -44,6 +47,9 @@ on:
       - "scripts/convert-gigaam.py"
       - "scripts/dump_reference_gigaam_author.py"
       - "scripts/test_convert_gigaam.py"
+      - "scripts/convert-gigaam-v4.py"
+      - "scripts/dump_reference_gigaam_v4_hf.py"
+      - "scripts/test_gigaam_v4.py"
       - "tests/**"
       - "ggml/**"
       - "CMakeLists.txt"
@@ -94,6 +100,8 @@ jobs:
         run: uv run scripts/lib/test_gigaam_hf.py
       - name: GigaAM converter profiles
         run: uv run scripts/test_convert_gigaam.py
+      - name: GigaAM-v4 source pin, converter and dumper
+        run: uv run scripts/test_gigaam_v4.py
 
   python-shared:
     runs-on: blacksmith-2vcpu-ubuntu-2404

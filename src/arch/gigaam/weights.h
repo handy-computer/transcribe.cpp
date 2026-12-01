@@ -79,9 +79,13 @@ struct GigaamHParams {
     bool                               zap_causal_frontend = true;
     int32_t                            zap_fe_channels[3]  = { 16, 32, 64 };
     std::vector<ZapformerStageHParams> zap_stages;
-    float                              zap_out_norm_scale = 0.2f;
-    float                              zap_out_norm_eps   = 0.1f;
-    float                              zap_rope_base      = 10000.0f;
+    float                              zap_out_norm_scale   = 0.2f;
+    float                              zap_out_norm_eps     = 0.1f;
+    float                              zap_rope_base        = 10000.0f;
+    // Largest stage downsampling factor, set by the loader once it has checked
+    // every factor is 1 or this value. Frames are padded to a multiple of it
+    // and long-form windows start on a multiple of it. 1 for Conformer.
+    int32_t                            zap_max_downsampling = 1;
 
     // RNN-T predictor + joint (HeadKind::RNNT only).
     int32_t     pred_hidden     = 0;
@@ -259,7 +263,7 @@ struct ZapformerLayerWeights {
 };
 
 struct ZapformerStageWeights {
-    ggml_tensor *                      proj_w     = nullptr;  // [ds * d_model, dim] (scale baked)
+    ggml_tensor *                      proj_w = nullptr;  // [ds * d_model, dim], times OrthogonalLinear weight_scale
     ggml_tensor *                      proj_out_w = nullptr;  // [dim, ds * d_model] (transposed)
     std::vector<ZapformerLayerWeights> layers;
 };

@@ -13,6 +13,12 @@ A fifth variant, `gigaam-multilingual-large-ctc`, comes from
 transcribes five languages, and is not published yet; see
 [GigaAM Multilingual Large CTC](#gigaam-multilingual-large-ctc).
 
+A sixth, `gigaam-v4-e2e-rnnt`, comes from
+[`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4): Russian and
+English, cased and punctuated, with a new encoder (Zapformer). No GGUF is
+published under `handy-computer` yet; see
+[GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt).
+
 For the architecture deep-dive, validation contract, and porting notes,
 see the family doc at
 [`docs/porting/families/gigaam.md`](../porting/families/gigaam.md).
@@ -31,6 +37,11 @@ see the family doc at
   output is normalized for downstream ASR scoring pipelines that expect
   this convention. Higher raw WER than the e2e variants because errors
   on case/punctuation are no longer absorbed by tokenization.
+- **Cased + punctuated Russian and English.** `gigaam-v4-e2e-rnnt` —
+  GigaAM-v4's Zapformer encoder with the v3 RNN-T head shape; lower WER on
+  FLEURS Russian than `gigaam-v3-e2e-rnnt` (4.4% vs 5.4% at Q8_0). No
+  pre-built GGUF; convert it yourself, see
+  [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt).
 - **Russian, English, Kazakh, Kyrgyz, or Uzbek.**
   `gigaam-multilingual-large-ctc` — lowercase charwise output with no
   punctuation. No pre-built GGUF; convert it yourself, see
@@ -99,6 +110,42 @@ with `run: unsupported language`. On the clips checked with Metal, Q5_K_M
 and larger quantizations match the reference transcript; Q4_K_M changes one
 letter on one Kazakh clip.
 
+## GigaAM-v4 E2E RNN-T
+
+`gigaam-v4-e2e-rnnt` is the `e2e` head of
+[`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4). It
+transcribes Russian and English into cased, punctuated text. GigaAM-v4
+replaces the v3 Conformer with a Zapformer encoder (three stages of 4, 11
+and 4 layers, the middle one at half the frame rate); the RNN-T head and
+the mel frontend have the v3 shape. The checkpoint's second head, `raw`
+(lowercase, no punctuation), converts with `--head raw` but has not been
+validated.
+
+The variant is not in the table above: no GGUF is published under
+`handy-computer`. Conversion, numerical validation at F32 and the FLEURS
+WER gate pass; the [family doc](../porting/families/gigaam.md#gigaam-v4-e2e-rnnt)
+has the validation results and WER.
+
+Convert, quantize, and run:
+
+```bash
+uv run --project scripts/envs/gigaam-v4 \
+  scripts/convert-gigaam-v4.py ai-sage/GigaAM-v4
+
+build/bin/transcribe-quantize \
+  models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-F32.gguf \
+  models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-Q8_0.gguf \
+  --quant Q8_0
+
+build/bin/transcribe-cli \
+  -m models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-Q8_0.gguf \
+  samples/ru.wav
+```
+
+The converter downloads the files it reads at the commit pinned in
+`scripts/lib/gigaam_v4_hf.py` and writes a 956 MB (956411456 bytes) F32
+GGUF. It also accepts a local directory holding that commit's files.
+
 ## Input limits
 
 GigaAM is trained for utterances up to about **25 seconds**. Longer audio is
@@ -106,6 +153,10 @@ encoded in overlapping windows of at most 25 s, and the encoder frames are
 stitched into one sequence for a single greedy decode. There is no practical
 length limit, and the encoder workspace does not grow with input length. Audio
 up to 25 s is encoded in one pass. See the [input-length contract](../input-limits.md).
+
+`gigaam-v4-e2e-rnnt` uses the same windows, each starting on an even
+encoder frame so its half-rate stage groups the same frame pairs as one
+pass over the whole clip would.
 
 The runtime applies the same 25 s window to `gigaam-multilingual-large-ctc`.
 The port records no training length for this variant, and no clip longer
@@ -145,4 +196,5 @@ runtime contract.
 
 `gigaam-multilingual-large-ctc` has the same capabilities and gaps, except
 that it transcribes the five languages listed in
-[its section](#gigaam-multilingual-large-ctc).
+[its section](#gigaam-multilingual-large-ctc). `gigaam-v4-e2e-rnnt` has
+them too, and transcribes Russian and English.

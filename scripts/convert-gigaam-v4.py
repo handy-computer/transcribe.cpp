@@ -76,6 +76,86 @@ def extract_sp_tokenizer(sp_path: Path, blank_piece: str = "<blank>") -> dict:
     }
 
 
+# Every argument ZapformerEncoder.__init__ in modeling_gigaam.py takes, with
+# its default there. A config key outside this set is one the reference
+# would reject or that a newer module reads, so the converter refuses it.
+ZAPFORMER_DEFAULTS = {
+    "in_channels": 64,
+    "frontend_channels": "8,32,128",
+    "downsampling_factor": "1,2,4,2",
+    "embed_dim": None,
+    "encoder_dim": "320,512,768,512",
+    "num_encoder_layers": "6,8,14,8",
+    "query_head_dim": None,
+    "value_head_dim": "96,96,96,96",
+    "num_heads": "4,4,4,4",
+    "feedforward_multiple": "4,4,3,4",
+    "conv_params": "31,31,15,31",
+    "causal": False,
+    "causal_frontend": False,
+    "chunk_size": -1,
+    "window_size": (-1, -1),
+    "chunk_window": (-1, -1),
+    "max_seq_len": 10000,
+    "dropout": 0.1,
+    "dual_mode": False,
+    "activation": "swish",
+}
+
+
+def check_supported_config(cfg: dict) -> None:
+    """Refuse a config the offline Zapformer graph does not implement.
+
+    The graph is full-context SiLU Zapformer with the causal frontend, no
+    language conditioning, d_model equal to the first stage dim, each stage
+    at downsampling 1 or the largest factor, and one query head dim. Each
+    value is the effective one: the config's, or ZapformerEncoder's default
+    when the config leaves it out. Raises ValueError naming the key.
+    """
+    enc = cfg["encoder"]
+    unknown = sorted(k for k in enc if k != "_target_" and k not in ZAPFORMER_DEFAULTS)
+    if unknown:
+        raise ValueError(f"cfg.encoder has keys ZapformerEncoder does not take: {', '.join(unknown)}")
+
+    def eff(key):
+        return enc.get(key, ZAPFORMER_DEFAULTS[key])
+
+    def refuse(key, value, why):
+        raise ValueError(f"cfg.encoder.{key} is {value!r}; {why}")
+
+    if str(eff("activation")).lower() != "silu":
+        refuse("activation", eff("activation"), "only SiLU is implemented (the reference default is swish)")
+    if eff("causal_frontend") is not True:
+        refuse("causal_frontend", eff("causal_frontend"),
+               "only the causal frontend is validated (the reference default is false)")
+    # Offline inference is full-context when dual_mode resets chunking, or
+    # when the encoder is not causal; a causal single-mode encoder attends
+    # within chunks.
+    if not eff("dual_mode") and eff("causal"):
+        refuse("causal", eff("causal"), "a causal encoder without dual_mode attends within chunks, which the "
+               "offline graph does not implement")
+    dims = parse_int_list(eff("encoder_dim"))
+    if eff("embed_dim") not in (None, dims[0]):
+        refuse("embed_dim", eff("embed_dim"), f"the graph needs d_model equal to the first encoder_dim ({dims[0]})")
+    if dims[-1] != dims[0]:
+        refuse("encoder_dim", eff("encoder_dim"),
+               f"the converter needs the last stage dim ({dims[-1]}) to equal the first ({dims[0]}, d_model)")
+    ds = parse_int_list(eff("downsampling_factor"))
+    if any(d not in (1, max(ds)) for d in ds):
+        refuse("downsampling_factor", eff("downsampling_factor"),
+               f"each stage must use 1 or the largest factor ({max(ds)}); the graph masks the padded tail only "
+               "at those rates")
+    heads = parse_int_list(eff("num_heads"))
+    qdims = (parse_int_list(eff("query_head_dim")) if eff("query_head_dim") is not None
+             else [d // h for d, h in zip(dims, heads)])
+    if len(set(qdims)) != 1:
+        refuse("query_head_dim", eff("query_head_dim"), "the graph uses one RoPE table, so every stage needs "
+               "the same query head dim")
+    if cfg.get("language_conditioning"):
+        raise ValueError("cfg.language_conditioning is set; language-conditioned Zapformer (FiLM, late fusion) "
+                         "is not implemented")
+
+
 def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     cfg_path = model_dir / "config.json"
     st_path = model_dir / "model.safetensors"
@@ -87,15 +167,19 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     head_cfg = cfg["heads"][head]
     dec_cfg = cfg["decodings"][head]
 
+    check_supported_config(cfg)
+
     tok_path = model_dir / dec_cfg["model_path"]
     tok = extract_sp_tokenizer(tok_path)
 
     sd = load_file(str(st_path))
     sd_keys = set(sd.keys())
+    consumed: set[str] = set()
 
     def get_f32(key: str) -> np.ndarray:
         if key not in sd:
             raise KeyError(f"missing tensor {key!r}")
+        consumed.add(key)
         return np.ascontiguousarray(sd[key].astype(np.float32))
 
     # Encoder structure
@@ -103,20 +187,16 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     stage_layers = parse_int_list(enc_cfg["num_encoder_layers"])
     stage_dims = parse_int_list(enc_cfg["encoder_dim"])
     stage_heads = parse_int_list(enc_cfg["num_heads"])
-    stage_qdim = parse_int_list(enc_cfg["query_head_dim"])
+    stage_qdim = (parse_int_list(enc_cfg["query_head_dim"]) if enc_cfg.get("query_head_dim") is not None
+                  else [d // h for d, h in zip(parse_int_list(enc_cfg["encoder_dim"]), stage_heads)])
     stage_vdim = parse_int_list(enc_cfg["value_head_dim"])
     stage_ff_mult = parse_int_list(enc_cfg["feedforward_multiple"])
     stage_conv_kernel = parse_int_list(enc_cfg["conv_params"])
     stage_downsampling = parse_int_list(enc_cfg["downsampling_factor"])
-    causal_frontend = bool(enc_cfg.get("causal_frontend", True))
-    activation = str(enc_cfg.get("activation", "SiLU")).lower()
-    if activation != "silu":
-        raise ValueError(f"unsupported Zapformer activation {activation!r} (only SiLU implemented)")
+    causal_frontend = True  # check_supported_config refuses anything else
 
-    feat_in = int(enc_cfg["in_channels"])
+    feat_in = int(enc_cfg.get("in_channels", ZAPFORMER_DEFAULTS["in_channels"]))
     d_model = stage_dims[0]
-    if stage_dims[-1] != d_model:
-        raise ValueError(f"expected final stage dim {stage_dims[-1]} == {d_model}")
 
     # RNN-T head hparams
     pred_cfg = head_cfg["decoder"]
@@ -128,7 +208,8 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     joint_n_classes = int(joint_cfg["num_classes"])
     if len(tok["tokens"]) != pred_vocab or tok["blank_id"] != pred_vocab - 1:
         raise ValueError(
-            f"tokenizer size {len(tok['tokens'])} / blank {tok['blank_id']} != pred_vocab {pred_vocab}"
+            f"{tok_path.name} gives {len(tok['tokens'])} tokens (blank id {tok['blank_id']}), but "
+            f"cfg.heads.{head}.decoder.num_classes is {pred_vocab}; the tokenizer and the RNN-T head must agree"
         )
 
     # Preprocessor hparams
@@ -142,7 +223,7 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     mel_norm_raw = pre_cfg.get("mel_norm")
     fe_mel_norm = mel_scale if mel_norm_raw is None else f"{mel_scale}+{mel_norm_raw}"
 
-    # Stage scalar/small-vector parameters stored as KVs (avoids quantizer edge cases)
+    # Stage scales and the output RmsNorm scale and eps go to KVs, which quantization never rounds
     n_stages = len(stage_layers)
     stage_input_scales: list[float] = []
     stage_residual_scales: list[list[float]] = []
@@ -358,6 +439,19 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     add(f"{hpfx}.joint.pred.bias", "joint.pred.bias")
     add(f"{hpfx}.joint.joint_net.1.weight", "joint.out.weight")
     add(f"{hpfx}.joint.joint_net.1.bias", "joint.out.bias")
+
+    # Every checkpoint tensor is either written above or known to be unused:
+    # the RoPE tables (rebuilt at load, see fill_zapformer_rope_tables) and
+    # the head not selected. Anything else is a module the graph would drop.
+    left = sorted(
+        k for k in sd_keys - consumed
+        if "rope_bank" not in k and not (k.startswith("model.heads.") and not k.startswith(f"model.heads.{head}."))
+    )
+    if left:
+        raise ValueError(
+            f"{len(left)} checkpoint tensors are not converted, e.g. {', '.join(left[:5])}; the checkpoint has "
+            "modules the Zapformer graph does not implement"
+        )
 
     print(f"Added {n_added} tensors ({bytes_out / (1024 * 1024):.1f} MB)")
     writer.write_header_to_file()

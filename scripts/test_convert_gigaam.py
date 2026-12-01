@@ -67,17 +67,6 @@ class VariantProfilesTest(unittest.TestCase):
         self.assertEqual(profiles, manifests)
 
 
-class GigaamV4PinTest(unittest.TestCase):
-    def test_the_v4_manifest_names_the_pinned_repo_and_commit(self):
-        from lib.gigaam_v4_hf import REPO_ID, REVISION
-
-        m = json.loads((_GOLDEN / "gigaam-v4-e2e-rnnt.manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(
-            (m["source_model"]["hf_repo"], m["source_model"]["hf_revision"], m["reference"]["revision"]),
-            (REPO_ID, REVISION, REVISION),
-        )
-
-
 class MainTest(unittest.TestCase):
     def run_main(self, model: str, slug: str) -> tuple[int, str, list]:
         """Run main() with convert() replaced, and return the exit code,

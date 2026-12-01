@@ -794,6 +794,243 @@ def _granite5_ctc_tensors() -> list[Tensor]:
 
 
 # ---------------------------------------------------------------------------
+# Toy GigaAM-v4 (Zapformer encoder + RNN-T head) hparams + tensor catalog
+# ---------------------------------------------------------------------------
+#
+# Mirrors the KV block and tensor table scripts/convert-gigaam-v4.py writes,
+# at toy dims: three stages at downsampling 1, 2, 1 (1 or the largest factor,
+# as read_gigaam_hparams requires), one qdim for every stage, conv kernels
+# 3, 0 (no conv module) and 3. Pinned by transcribe_gigaam_smoke, which also
+# loads one mutant per stage-geometry rejection in read_gigaam_hparams; each
+# mutant differs from this dict in one field (see GIGAAM_V4_MUTANTS).
+
+GIGAAM_V4_HP = {
+    "d_model":           8,
+    "feat_in":           8,
+    "causal_frontend":   True,
+    "frontend_channels": [2, 4, 4],
+    "stage_layers":      [1, 1, 1],
+    "stage_dims":        [8, 12, 8],
+    "stage_heads":       [2, 2, 2],
+    "stage_qdim":        [4, 4, 4],
+    "stage_vdim":        [4, 6, 4],
+    "stage_ff_mult":     [2, 2, 2],
+    "stage_conv_kernel": [3, 0, 3],
+    "stage_downsampling": [1, 2, 1],
+    "encoder_type":      "zapformer",
+    "pred_hidden":       4,
+    "pred_n_layers":     1,
+    # The converter appends <blank> to the SentencePiece vocab, so
+    # num_classes == vocab size and blank == the last id (TOY_VOCAB[15]).
+    "vocab":             16,
+    "joint_hidden":      4,
+    "fe_num_mels":       8,
+    "fe_sample_rate":    16000,
+    "fe_n_fft":          64,
+    "fe_win_length":     64,
+    "fe_hop_length":     32,
+}
+
+
+def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[bytes]:
+    """stt.gigaam.* / stt.frontend.* KV block. `short_array`, when given,
+    names a stage_* array emitted one entry short."""
+    n_stages = len(hp["stage_layers"])
+
+    def arr(key: str) -> list:
+        v = list(hp[key])
+        return v[:-1] if key == short_array else v
+
+    kvs = [
+        _pack_kv_string("stt.gigaam.head_kind", "rnnt"),
+        _pack_kv_string("stt.gigaam.encoder.type", hp["encoder_type"]),
+        _pack_kv_uint32("stt.gigaam.encoder.n_layers", sum(hp["stage_layers"])),
+        _pack_kv_uint32("stt.gigaam.encoder.d_model", hp["d_model"]),
+        _pack_kv_uint32("stt.gigaam.encoder.feat_in", hp["feat_in"]),
+        _pack_kv_uint32("stt.gigaam.encoder.subsampling_factor", 4),
+        _pack_kv_bool("stt.gigaam.encoder.causal_frontend", hp["causal_frontend"]),
+        _pack_kv_array_int32("stt.gigaam.encoder.frontend_channels", hp["frontend_channels"]),
+    ]
+    for key in ("stage_layers", "stage_dims", "stage_heads", "stage_qdim", "stage_vdim",
+                "stage_ff_mult", "stage_conv_kernel", "stage_downsampling"):
+        kvs.append(_pack_kv_array_int32(f"stt.gigaam.encoder.{key}", arr(key)))
+    kvs.append(_pack_kv_array_float32("stt.gigaam.encoder.stage_input_scales", [1.0] * n_stages))
+    for s in range(n_stages):
+        kvs.append(_pack_kv_array_float32(
+            f"stt.gigaam.encoder.stage_{s}.residual_scales",
+            [1.0] + [0.5] * hp["stage_layers"][s]))
+    kvs += [
+        _pack_kv_float32("stt.gigaam.encoder.out_norm.scale", 0.2),
+        _pack_kv_float32("stt.gigaam.encoder.out_norm.eps", 0.1),
+        _pack_kv_float32("stt.gigaam.encoder.rope_base", 10000.0),
+        _pack_kv_uint32("stt.gigaam.predictor.hidden", hp["pred_hidden"]),
+        _pack_kv_uint32("stt.gigaam.predictor.n_layers", hp["pred_n_layers"]),
+        _pack_kv_uint32("stt.gigaam.predictor.vocab", hp["vocab"]),
+        _pack_kv_uint32("stt.gigaam.joint.hidden", hp["joint_hidden"]),
+        _pack_kv_uint32("stt.gigaam.joint.num_classes", hp["vocab"]),
+        _pack_kv_string("stt.gigaam.joint.activation", "relu"),
+        _pack_kv_string("stt.frontend.type", "mel"),
+        _pack_kv_uint32("stt.frontend.num_mels", hp["fe_num_mels"]),
+        _pack_kv_uint32("stt.frontend.sample_rate", hp["fe_sample_rate"]),
+        _pack_kv_uint32("stt.frontend.n_fft", hp["fe_n_fft"]),
+        _pack_kv_uint32("stt.frontend.win_length", hp["fe_win_length"]),
+        _pack_kv_uint32("stt.frontend.hop_length", hp["fe_hop_length"]),
+        _pack_kv_string("stt.frontend.window", "hann_periodic"),
+        _pack_kv_string("stt.frontend.normalize", "none"),
+        _pack_kv_float32("stt.frontend.dither", 0.0),
+        _pack_kv_float32("stt.frontend.pre_emphasis", 0.0),
+        _pack_kv_float32("stt.frontend.f_min", 0.0),
+        _pack_kv_float32("stt.frontend.f_max", 8000.0),
+        _pack_kv_bool("stt.frontend.center", False),
+        _pack_kv_string("stt.frontend.mel_norm", "htk"),
+        _pack_kv_float32("stt.frontend.log_clamp_min", 1e-9),
+        _pack_kv_float32("stt.frontend.log_clamp_max", 1e9),
+    ]
+    return kvs
+
+
+def _gigaam_v4_tensor_descriptors(hp: dict) -> list[tuple[str, list[int]]]:
+    """Tensor table in the converter's order, as ggml ne (reversed numpy
+    shape): a linear weight is [in, out], a conv2d weight [kw, kh, in, out]."""
+    d = hp["d_model"]
+    c0, c1, c2 = hp["frontend_channels"]
+    cn_k = 3 if hp["causal_frontend"] else 7
+    f_out = (((hp["feat_in"] - 1) // 2) - 1) // 2
+    out: list[tuple[str, list[int]]] = [
+        ("frontend.mel_filterbank", [hp["fe_n_fft"] // 2 + 1, hp["fe_num_mels"]]),
+        ("frontend.window", [hp["fe_win_length"]]),
+        ("enc.frontend.conv.0.weight", [3, 3, 1, c0]),
+        ("enc.frontend.conv.0.bias", [c0]),
+        ("enc.frontend.conv.1.weight", [3, 3, c0, c1]),
+        ("enc.frontend.conv.1.bias", [c1]),
+        ("enc.frontend.conv.2.weight", [3, 3, c1, c2]),
+        ("enc.frontend.conv.2.bias", [c2]),
+        ("enc.frontend.convnext.conv.dw.weight", [cn_k, cn_k, 1, c2]),
+        ("enc.frontend.convnext.conv.dw.bias", [c2]),
+        ("enc.frontend.convnext.conv.pw1.weight", [1, 1, c2, 3 * c2]),
+        ("enc.frontend.convnext.conv.pw1.bias", [3 * c2]),
+        ("enc.frontend.convnext.conv.pw2.weight", [1, 1, 3 * c2, c2]),
+        ("enc.frontend.convnext.conv.pw2.bias", [c2]),
+        ("enc.frontend.out.weight", [c2 * f_out, d]),
+        ("enc.frontend.out.bias", [d]),
+    ]
+    for s in range(len(hp["stage_layers"])):
+        in_dim = hp["stage_downsampling"][s] * d
+        sd = hp["stage_dims"][s]
+        dff = sd * hp["stage_ff_mult"][s]
+        dq = hp["stage_heads"][s] * hp["stage_qdim"][s]
+        dv = hp["stage_heads"][s] * hp["stage_vdim"][s]
+        k = hp["stage_conv_kernel"][s]
+        p = f"enc.stages.{s}"
+        out += [
+            (f"{p}.proj.weight", [in_dim, sd]),
+            (f"{p}.proj_out.weight", [sd, in_dim]),
+        ]
+        for l in range(hp["stage_layers"][s]):
+            lp = f"{p}.layers.{l}"
+            out += [
+                (f"{lp}.ff1.in.weight", [sd, dff]),
+                (f"{lp}.ff1.in.bias", [dff]),
+                (f"{lp}.ff1.out.weight", [dff, sd]),
+                (f"{lp}.ff1.out.bias", [sd]),
+                (f"{lp}.attn.in_norm.weight", [sd]),
+                (f"{lp}.attn.qk_in.weight", [sd, 2 * dq]),
+                (f"{lp}.attn.qk_in.bias", [2 * dq]),
+                (f"{lp}.attn.vg_in.weight", [sd, 3 * dv]),
+                (f"{lp}.attn.vg_in.bias", [3 * dv]),
+                (f"{lp}.attn.out.weight", [dv, sd]),
+                (f"{lp}.attn.out.bias", [sd]),
+            ]
+            if k > 0:
+                out += [
+                    (f"{lp}.conv_in.weight", [sd, 2 * sd]),
+                    (f"{lp}.conv_in.bias", [2 * sd]),
+                    (f"{lp}.conv.dw.weight", [k, 1, sd]),
+                    (f"{lp}.conv.dw.bias", [sd]),
+                    (f"{lp}.conv.weighted_mean.weight", [sd]),
+                    (f"{lp}.conv_out.weight", [sd, sd]),
+                    (f"{lp}.conv_out.bias", [sd]),
+                    (f"{lp}.ff2.in.weight", [sd, dff]),
+                    (f"{lp}.ff2.in.bias", [dff]),
+                    (f"{lp}.ff2.out.weight", [dff, sd]),
+                    (f"{lp}.ff2.out.bias", [sd]),
+                ]
+            out.append((f"{lp}.out_norm.weight", [sd]))
+    ph = hp["pred_hidden"]
+    jh = hp["joint_hidden"]
+    out.append(("pred.embed.weight", [ph, hp["vocab"]]))
+    for i in range(hp["pred_n_layers"]):
+        out += [
+            (f"pred.lstm.{i}.Wx", [ph, 4 * ph]),
+            (f"pred.lstm.{i}.Wh", [ph, 4 * ph]),
+            (f"pred.lstm.{i}.bias", [4 * ph]),
+        ]
+    out += [
+        ("joint.enc.weight", [d, jh]),
+        ("joint.enc.bias", [jh]),
+        ("joint.pred.weight", [ph, jh]),
+        ("joint.pred.bias", [jh]),
+        ("joint.out.weight", [jh, hp["vocab"]]),
+        ("joint.out.bias", [hp["vocab"]]),
+    ]
+    return out
+
+
+def _gigaam_v4_tensors(hp: dict) -> list[Tensor]:
+    # Small values keep the toy graph finite if a test runs it: element j
+    # of tensor i is 0.01 * ((i + j) % 7 - 3).
+    tensors: list[Tensor] = []
+    for idx, (name, ne) in enumerate(_gigaam_v4_tensor_descriptors(hp)):
+        n_elem = 1
+        for dim in ne:
+            n_elem *= dim
+        values = [0.01 * ((idx + j) % 7 - 3) for j in range(n_elem)]
+        tensors.append(Tensor(name, ne, GGML_TYPE_F32, _f32_bytes(values)))
+    return tensors
+
+
+def _with_stage(hp: dict, key: str, stage: int, value: int) -> dict:
+    out = {**hp, key: list(hp[key])}
+    out[key][stage] = value
+    return out
+
+
+# One mutant per stage-geometry rejection in read_gigaam_hparams. Each entry
+# is (file suffix, hparams, stage array emitted one entry short). The KV check
+# fails before tensors are bound; tensors follow the mutated hparams where
+# that gives a well-formed table, else the valid ones.
+GIGAAM_V4_MUTANTS: list[tuple[str, dict, str | None]] = [
+    ("odd_qdim", _with_stage(GIGAAM_V4_HP, "stage_qdim", 1, 3), None),
+    ("even_conv_kernel", _with_stage(GIGAAM_V4_HP, "stage_conv_kernel", 2, 4), None),
+    ("zero_downsampling", _with_stage(GIGAAM_V4_HP, "stage_downsampling", 1, 0), None),
+    # 1, 2, 4: the 2 is neither 1 nor the largest factor.
+    ("intermediate_downsampling", _with_stage(GIGAAM_V4_HP, "stage_downsampling", 2, 4), None),
+    ("mixed_qdim", _with_stage(GIGAAM_V4_HP, "stage_qdim", 2, 6), None),
+    ("symmetric_frontend", {**GIGAAM_V4_HP, "causal_frontend": False}, None),
+    ("short_stage_array", GIGAAM_V4_HP, "stage_dims"),
+    ("squeezeformer", {**GIGAAM_V4_HP, "encoder_type": "squeezeformer"}, None),
+]
+
+
+def _gigaam_v4_gguf(hp: dict, tokenizer_kv: list[bytes], short_array: str | None = None) -> bytes:
+    tensor_hp = hp if min(hp["stage_downsampling"]) > 0 else GIGAAM_V4_HP
+    return _build_full_gguf(
+        GGUF_MAGIC,
+        [
+            _pack_kv_string("general.architecture", "gigaam"),
+            _pack_kv_string("stt.variant", "gigaam-v4-toy-rnnt"),
+            _pack_kv_bool("stt.capability.translate", False),
+            _pack_kv_bool("stt.capability.lang_detect", False),
+            _pack_kv_bool("stt.capability.streaming", False),
+            _pack_kv_array_string("general.languages", ["ru", "en"]),
+            *tokenizer_kv,
+            *_gigaam_v4_hparams_kv(hp, short_array),
+        ],
+        _gigaam_v4_tensors(tensor_hp),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Toy cohere hparams + tensor catalog
 # ---------------------------------------------------------------------------
 #
@@ -2237,6 +2474,24 @@ def emit_fixtures(out_dir: Path) -> None:
             _granite5_ctc_tensors(),
         ),
     )
+
+    # GigaAM-v4 (Zapformer + RNN-T) minimal fixture plus one mutant per
+    # stage-geometry rejection; transcribe_gigaam_smoke loads them all.
+    gigaam_v4_tokenizer_kv = [
+        _pack_kv_string("tokenizer.ggml.model", "bpe"),
+        _pack_kv_array_string("tokenizer.ggml.tokens", TOY_VOCAB),
+        _pack_kv_array_float32("tokenizer.ggml.scores", TOY_SCORES),
+        _pack_kv_array_int32("tokenizer.ggml.token_type", TOY_TOKEN_TYPES),
+        _pack_kv_uint32("tokenizer.ggml.unknown_token_id", 0),
+        _pack_kv_uint32("tokenizer.ggml.bos_token_id", 1),
+        _pack_kv_uint32("tokenizer.ggml.eos_token_id", 2),
+        _pack_kv_uint32("tokenizer.ggml.blank_token_id", 15),
+    ]
+    _write(out_dir / "arch_gigaam_v4_minimal.gguf",
+           _gigaam_v4_gguf(GIGAAM_V4_HP, gigaam_v4_tokenizer_kv))
+    for suffix, hp, short_array in GIGAAM_V4_MUTANTS:
+        _write(out_dir / f"arch_gigaam_v4_bad_{suffix}.gguf",
+               _gigaam_v4_gguf(hp, gigaam_v4_tokenizer_kv, short_array))
 
     # Cohere ASR minimal fixture. Uses the Cohere tokenizer model
     # name "bpe" (vs Parakeet's "unigram"); same toy vocabulary

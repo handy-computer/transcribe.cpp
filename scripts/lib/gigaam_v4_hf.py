@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -53,24 +52,14 @@ def check_revision(revision: str | None) -> None:
 
 
 def snapshot_dir(revision: str | None = None) -> Path:
-    """Download (or reuse) the pinned snapshot and return its directory."""
+    """Download (or reuse) the pinned snapshot and return its directory.
+
+    Goes through hf_source.download_snapshot, so the snapshot lands where the
+    other pinned sources do and an offline miss names the directory."""
     check_revision(revision)
-    from huggingface_hub import snapshot_download
+    from lib.hf_source import download_snapshot
 
-    from lib.gguf_common import slug_from_repo_id
-
-    models_root = os.environ.get("TRANSCRIBE_MODELS_DIR")
-    local_dir = None
-    if models_root:
-        local_dir = Path(models_root) / f"{slug_from_repo_id(REPO_ID)}@{REVISION}"
-        local_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Downloading {REPO_ID}@{REVISION} from Hugging Face...")
-    return Path(snapshot_download(
-        repo_id=REPO_ID,
-        revision=REVISION,
-        allow_patterns=SNAPSHOT_FILES,
-        local_dir=str(local_dir) if local_dir is not None else None,
-    ))
+    return download_snapshot(REPO_ID, REVISION, allow_patterns=SNAPSHOT_FILES)
 
 
 def import_modeling(path: Path):
@@ -106,8 +95,11 @@ def load_model(path: Path, device: str = "cpu"):
     state = load_file(str(path / "model.safetensors"))
     state = {k.removeprefix("model."): v for k, v in state.items()}
     missing, unexpected = model.load_state_dict(state, strict=False)
-    # The RoPE tables are computed buffers; anything else unmatched means
-    # the module and the checkpoint disagree.
+    # The checkpoint's RoPE tables (F16 values) load into the module's
+    # rope_bank parameters, so the reference rotates by F16-rounded cos/sin; a
+    # rope_bank key the module does not build (the per-stack aliases) is
+    # tolerated. Anything else unmatched means the module and the checkpoint
+    # disagree.
     missing = [k for k in missing if "rope_bank" not in k]
     unexpected = [k for k in unexpected if "rope_bank" not in k]
     if missing or unexpected:

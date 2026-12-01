@@ -239,7 +239,7 @@ transcribe_status reset_compute_ctx(GigaamSession * gc) {
     gc->encoder_out = nullptr;
 
     ggml_init_params ip{};
-    ip.mem_size     = 8 * 1024 * 1024;
+    ip.mem_size     = 4 * 1024 * 1024;
     ip.mem_buffer   = nullptr;
     ip.no_alloc     = true;
     gc->compute_ctx = ggml_init(ip);
@@ -295,13 +295,18 @@ struct WindowPlan {
 constexpr int k_window_frames     = static_cast<int>(k_safe_audio_ms / 40);  // 625 frames of 40 ms
 constexpr int k_window_ctx_frames = 50;                                      // 2 s
 
-WindowPlan plan_windows(int T) {
+//
+// align: windows start on a multiple of it (Zapformer: its largest
+// downsampling factor; 1 for Conformer). The run loop rounds a window's
+// start down by up to align - 1 frames, so the kept stride gives those
+// frames up and a window still encodes at most k_window_frames.
+WindowPlan plan_windows(int T, int align) {
     WindowPlan p;
     if (T <= k_window_frames) {
         return p;
     }
     // Equal spans (no short tail window), each at most max_stride.
-    const int max_stride = k_window_frames - 2 * k_window_ctx_frames;
+    const int max_stride = k_window_frames - 2 * k_window_ctx_frames - (align - 1);
     const int n          = (T + max_stride - 1) / max_stride;
     for (int i = 0; i <= n; ++i) {
         p.bounds.push_back(static_cast<int>(static_cast<int64_t>(T) * i / n));
@@ -405,6 +410,7 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
         }
         ggml_backend_tensor_set(eb.zap_attn_mask_in, am.data(), 0, am.size() * sizeof(float));
     }
+    fill_zapformer_rope_tables(eb, gm->hparams);
 
     const int64_t t_enc_start = ggml_time_us();
     {
@@ -600,7 +606,11 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
     const int T_total = enc_frames_for_mel(mel_n_frames);
     int       D       = 0;
 
-    const WindowPlan wp = plan_windows(T_total);
+    // Zapformer stages with downsampling > 1 group frames from the start of
+    // the window, so a window must start on a multiple of the largest factor
+    // for its frame groups to match whole-clip inference.
+    const int        ws_align = gm->hparams.zap_max_downsampling;
+    const WindowPlan wp       = plan_windows(T_total, ws_align);
     if (wp.n_windows() <= 1) {
         int T_enc = 0;
         if (auto st =
@@ -617,16 +627,6 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
                                              "decoder.rnnt.encoded");
         }
         return decode_and_populate(gc, gm, gc->enc_host.data(), T_enc, D, /*utt_index=*/-1);
-    }
-
-    // Zapformer stacks with downsampling > 1 group frames from the start of
-    // the window, so a window must start on a multiple of the largest factor
-    // for its frame groups to match whole-clip inference.
-    int ws_align = 1;
-    if (gm->hparams.encoder_kind == EncoderKind::Zapformer) {
-        for (const auto & shp : gm->hparams.zap_stages) {
-            ws_align = std::max(ws_align, static_cast<int>(shp.downsampling));
-        }
     }
 
     const int64_t      t_enc_start = ggml_time_us();
@@ -829,8 +829,8 @@ transcribe_status run_batch_encode(GigaamSession *                         gc,
                                            });
 }
 
-// Runs each utterance through run(): clips longer than one encoder window,
-// the malformed-input fallback, and every Zapformer batch.
+// Runs each utterance through run() and appends one result per utterance to
+// batch_results; an utterance with null PCM or no samples gets TRANSCRIBE_ERR_INVALID_ARG.
 transcribe_status run_batch_per_utterance(transcribe_session *          session,
                                           const float * const *         pcm,
                                           const int *                   n_samples,
@@ -869,8 +869,8 @@ transcribe_status run_batch(transcribe_session *          session,
     }
     transcribe::debug::init();
 
-    // shortcut: Zapformer run_batch uses per-utterance loop instead of packed batching, upgrade when multi-utterance throughput matters.
-    // Dispatch it before the batch mel pass, which only the packed path uses.
+    // Zapformer has no packed batch encode, so its batches run the per-utterance loop.
+    // Dispatch before the batch mel pass, which only the packed path uses.
     if (gm->hparams.encoder_kind == EncoderKind::Zapformer) {
         return run_batch_per_utterance(session, pcm, n_samples, n, params);
     }
@@ -914,7 +914,7 @@ transcribe_status run_batch(transcribe_session *          session,
         // A batch whose longest clip needs more than one encoder window takes
         // the per-utterance path below, which windows each clip, so the
         // batched workspace stays bounded by n x one window.
-        if (plan_windows(enc_frames_for_mel(T_max)).n_windows() <= 1) {
+        if (plan_windows(enc_frames_for_mel(T_max), gm->hparams.zap_max_downsampling).n_windows() <= 1) {
             return run_batch_encode(gc, gm, mels, nf, n_mels, T_max, total_mel_us);
         }
     }

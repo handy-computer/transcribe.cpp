@@ -81,6 +81,11 @@ class SourceTableTest(unittest.TestCase):
         named = {}
         for path in manifests:
             m = json.loads(path.read_text(encoding="utf-8"))
+            # GigaAM-v4 has its own pin (lib.gigaam_v4_hf) and dumper; its
+            # manifest is checked by scripts/test_gigaam_v4.py.
+            if m["reference"]["entrypoint"] != "scripts/dump_reference_gigaam_author.py":
+                self.assertEqual(m["reference"]["entrypoint"], "scripts/dump_reference_gigaam_v4_hf.py", path.name)
+                continue
             key = m["reference"]["variant_key"]
             src = m["source_model"]
             named[key] = (src["hf_repo"], src["hf_revision"])
