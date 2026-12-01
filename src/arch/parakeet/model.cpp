@@ -713,13 +713,15 @@ static void normalize_transcript_whitespace(std::string & s) {
 }
 
 // Valid length of each pre_encode stage: [0] = mel frames (n_samples / hop
-// under kestrel masking), [1..3] = after each stride-2 conv.
+// under kestrel masking), [1..3] = after each stride-2 conv. striding (4x)
+// has two stages; its [3] repeats [2], so [3] is the encoder length either way.
 static std::array<int, 4> pre_encode_stage_lengths(const ParakeetHParams & hp, int n_samples, int mel_frames) {
     const bool         causal = (hp.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited);
     std::array<int, 4> len{};
     len[0] = hp.kestrel_length_masking ? n_samples / hp.fe_hop_length : mel_frames;
     for (int d = 1; d < 4; ++d) {
-        len[static_cast<size_t>(d)] = pre_encode_time_out(len[static_cast<size_t>(d - 1)], causal);
+        const int prev              = len[static_cast<size_t>(d - 1)];
+        len[static_cast<size_t>(d)] = d <= hp.pre_encode_stages() ? pre_encode_time_out(prev, causal) : prev;
     }
     return len;
 }

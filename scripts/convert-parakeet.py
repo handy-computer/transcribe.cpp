@@ -1145,14 +1145,25 @@ def read_hparams(config: dict) -> dict:
             f"converter only handles AudioToMelSpectrogramPreprocessor"
         )
 
+    # pre_encode kind: dw_striding (FastConformer) or striding (classic
+    # Conformer). Absent = dw_striding: the HF-safetensors path
+    # (parakeet-ultra) builds its cfg without the key. The runtime checks
+    # the kind against subsampling_factor.
+    subsampling = str(enc.get("subsampling", "dw_striding"))
+    # NeMo resolves subsampling_conv_channels=-1 to d_model.
+    subsampling_channels = int(enc["subsampling_conv_channels"])
+    if subsampling_channels == -1:
+        subsampling_channels = int(enc["d_model"])
+
     return {
         "enc_n_layers":             int(enc["n_layers"]),
         "enc_d_model":              int(enc["d_model"]),
         "enc_n_heads":              int(enc["n_heads"]),
         "enc_d_ff":                 int(enc["d_model"]) * int(enc["ff_expansion_factor"]),
         "enc_conv_kernel":          int(enc["conv_kernel_size"]),
+        "enc_subsampling":          subsampling,
         "enc_subsampling_factor":   int(enc["subsampling_factor"]),
-        "enc_subsampling_channels": int(enc["subsampling_conv_channels"]),
+        "enc_subsampling_channels": subsampling_channels,
         "enc_pos_emb_max_len":      int(enc["pos_emb_max_len"]),
         # xscaling: NeMo's RelPositionalEncoding multiplies x by
         # sqrt(d_model) before generating pos_emb when this flag is
@@ -1855,6 +1866,10 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     writer.add_uint32("stt.parakeet.encoder.n_heads",              hp["enc_n_heads"])
     writer.add_uint32("stt.parakeet.encoder.d_ff",                 hp["enc_d_ff"])
     writer.add_uint32("stt.parakeet.encoder.conv_kernel",          hp["enc_conv_kernel"])
+    # Written only for the non-default kind, so dw_striding GGUFs stay
+    # byte-identical; the loader treats an absent key as dw_striding.
+    if hp.get("enc_subsampling", "dw_striding") != "dw_striding":
+        writer.add_string("stt.parakeet.encoder.subsampling", hp["enc_subsampling"])
     writer.add_uint32("stt.parakeet.encoder.subsampling_factor",   hp["enc_subsampling_factor"])
     writer.add_uint32("stt.parakeet.encoder.subsampling_channels", hp["enc_subsampling_channels"])
     writer.add_uint32("stt.parakeet.encoder.pos_emb_max_len",      hp["enc_pos_emb_max_len"])
@@ -2092,8 +2107,14 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
         bytes_out += int(arr.nbytes)
         n_added += 1
 
-    # pre_encode
+    # pre_encode. striding has only conv.0 and conv.2 (both full convs);
+    # conv.3 / .5 / .6 are dw_striding's depthwise-separable pairs.
+    striding = hp.get("enc_subsampling", "dw_striding") == "striding"
     for nemo_name, gguf_name in PRE_ENCODE_TABLE:
+        if striding and nemo_name.startswith(("encoder.pre_encode.conv.3.",
+                                              "encoder.pre_encode.conv.5.",
+                                              "encoder.pre_encode.conv.6.")):
+            continue
         add(nemo_name, gguf_name)
 
     # encoder layers
@@ -2190,8 +2211,10 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     else:
         spk_tensors = 0
     vad_tensors = len(VAD_HEAD_TABLE) if has_vad_head else 0
+    # striding skips conv.3 / .5 / .6 (weight + bias each).
+    pre_encode_tensors = len(PRE_ENCODE_TABLE) - (6 if striding else 0)
     expected = (
-        len(PRE_ENCODE_TABLE)
+        pre_encode_tensors
         + hp["enc_n_layers"] * per_layer_tensors
         + head_tensors
         + prompt_tensors
