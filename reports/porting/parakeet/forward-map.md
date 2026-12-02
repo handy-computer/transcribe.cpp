@@ -145,3 +145,14 @@ Subsampler pointwise bias is masked on padded frames via
 Global TDT budget uses the existing implementation. Gate tensors cover mel,
 subsampler, positional encoding, blocks 0/12/23, block-0 residual stages,
 encoder final, blank embedding, LSTM states and first joint logits.
+
+### Koyal 120M / striding variant
+
+Classic NeMo Conformer, not FastConformer: 17 layers, d_model=512, n_mels=80,
+`use_bias=true`, TDT head, pred_n_layers=1, BPE 512. Same forward structure
+as `tdt_ctc-110m` except `pre_encode`, which is NeMo `striding`
+(`ConvSubsampling` with `subsampling="striding"`): conv0 -> ReLU -> full 3x3
+stride-2 conv -> ReLU -> flatten -> linear, 4x in time, selected by
+`stt.parakeet.encoder.subsampling=striding`. Valid lengths use two stride-2
+stages instead of three. Oracle: NeMo, the same dumper as the other NeMo
+variants. Gate tensors and tolerances are the shared family set.

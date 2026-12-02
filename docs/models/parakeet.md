@@ -35,6 +35,10 @@ Most users want one of three:
   five-value-quantized repack of v3, expanded back to dense weights here.
   English only, accuracy on par with `parakeet-tdt-0.6b-v2`. CC-BY-4.0
   weights. See [phonon-2.md](phonon-2.md).
+- **Hindi, Kannada, Malayalam or Telugu → Koyal 120M.** Adalat AI's small
+  per-language dictation models; output keeps punctuation and numerals.
+  Classic Conformer (4x subsampling) rather than FastConformer.
+  See [koyal-120m.md](koyal-120m.md).
 - **Streaming / real-time → Nemotron streaming.** Most Parakeet variants here
   are offline-only. For low-latency streaming use the FastConformer-lineage
   [`nemotron-3.5-asr-streaming-0.6b`](nemotron-3.5-asr-streaming-0.6b.md)

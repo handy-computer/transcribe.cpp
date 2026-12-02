@@ -339,6 +339,68 @@ VARIANT_PROFILES: dict[str, dict] = {
         "license_name": "Creative Commons Attribution 4.0",
         "license_link": "https://creativecommons.org/licenses/by/4.0/",
     },
+    # Adalat AI Koyal 120M monolingual models (hi / kn / ml / te): hybrid
+    # TDT+CTC on a classic Conformer encoder (17L / d_model=512 / kernel=31),
+    # warm-started from AI4Bharat MahaDhwani; the four cfgs differ only in
+    # language. Their pre_encode is NeMo `striding` (two full k=3 s=2 convs,
+    # 4x), not FastConformer `dw_striding`. Shipped TDT-only, dropping the aux
+    # CTC head, like parakeet-tdt_ctc-110m / -1.1b.
+    "koyal-hi-120m-1.0": {
+        "variant": "koyal-hi-120m-1.0",
+        "display_name": "Koyal Hindi 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["hi"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "koyal-kn-120m-1.0": {
+        "variant": "koyal-kn-120m-1.0",
+        "display_name": "Koyal Kannada 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["kn"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "koyal-ml-120m-1.0": {
+        "variant": "koyal-ml-120m-1.0",
+        "display_name": "Koyal Malayalam 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["ml"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "koyal-te-120m-1.0": {
+        "variant": "koyal-te-120m-1.0",
+        "display_name": "Koyal Telugu 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["te"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
     # 1.1B English hybrid TDT+CTC. Same TDT-only shipping decision.
     # Marked `prefer_direct_load=True` so the converter bypasses
     # NeMo's restore_from() extraction (~4.4 GB transient disk) and
@@ -1653,7 +1715,9 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     profile = VARIANT_PROFILES[slug]
     head_kind = profile["head_kind"]
     prefer_direct = bool(profile.get("prefer_direct_load", False))
-    drop_aux_ctc = "tdt_ctc" in slug  # hybrid checkpoints carry an aux CTC head we drop
+    # Hybrid checkpoints carry an aux CTC head we drop: the tdt_ctc-* slugs,
+    # or a profile that sets drop_aux_ctc (koyal-*-120m-1.0).
+    drop_aux_ctc = "tdt_ctc" in slug or bool(profile.get("drop_aux_ctc", False))
     has_prompt = bool(profile.get("has_prompt", False))
     # The profile opts the variant into speaker-kernel conversion.
     spk_kernel_layers = [int(l) for l in (profile.get("spk_kernel_layers") or [])]
