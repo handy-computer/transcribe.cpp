@@ -84,9 +84,10 @@ commits.
   adjacent pairs by tables built at run time, rounded through F16
   (`fill_zapformer_rope_tables`); they equal the checkpoint's bit for bit
   up to position 824 (two later entries differ by one F16 ulp), past the
-  longest window. q and k come out in planar lane order, which the
-  attention dot product does not see. `enc.out` drift is now 1.3e-5 on
-  `ru` and 1.1e-5 on `fleurs-en`, and `tests/tolerances/gigaam-v4.json` is
+  longest window. Each layer applies them as one batched `mul_mat` over q
+  and k (a block-diagonal 2x2 rotation per lane pair and frame), which
+  encodes 8-9% faster on Metal than rotating with element-wise ops.
+  `enc.out` drift is now 1.0e-5 on `ru` and 1.1e-5 on `fleurs-en`, and `tests/tolerances/gigaam-v4.json` is
   re-derived with the same 1.5x recipe (enc.out 1.5e-3 -> 2.0e-5).
 - **Windows stay within 625 frames.** Rounding a window start down could
   add a frame past `k_window_frames`; `plan_windows` now takes the

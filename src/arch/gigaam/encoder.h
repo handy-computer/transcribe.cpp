@@ -74,10 +74,10 @@ struct EncoderBuild {
     ggml_tensor * zap_valid_mask_in = nullptr;  // [1, T_pad, 1] f32: 1 real / 0 pad
     ggml_tensor * zap_attn_mask_in  = nullptr;  // [T_pad, 1, 1, 1] f32: 0 real / -INF pad
     int           zap_T_orig        = 0;
-    // Zapformer RoPE tables, ne=[qdim/2, 1, 1, T_pad] f32; filled host-side by
+    // Zapformer RoPE as one block-diagonal rotation per position, ne=[qdim,
+    // qdim, T_pad] f32 (a ggml_mul_mat src0); filled host-side by
     // fill_zapformer_rope_tables after the compute buffer is allocated.
-    ggml_tensor * zap_rope_cos_in   = nullptr;
-    ggml_tensor * zap_rope_sin_in   = nullptr;
+    ggml_tensor * zap_rope_in       = nullptr;
 
     EncoderDumps  dumps{};
     ggml_cgraph * graph = nullptr;
@@ -102,9 +102,9 @@ EncoderBuild build_encoder_graph(ggml_context *        compute_ctx,
                                  int                   n_batch       = 1,
                                  bool                  batch_var_len = false);
 
-// Fill eb's Zapformer RoPE tables (no-op for Conformer graphs): cos/sin of the
-// reference's angles, rounded through F16 as the GigaAM-v4 checkpoint stores
-// them.
+// Fill eb's Zapformer RoPE rotations (no-op for Conformer graphs): rotation t
+// turns the adjacent lanes (2i, 2i + 1) by the cos/sin of the reference's
+// angle, rounded through F16 as the GigaAM-v4 checkpoint stores them.
 void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & hp);
 
 }  // namespace transcribe::gigaam

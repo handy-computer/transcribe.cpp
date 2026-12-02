@@ -366,44 +366,10 @@ ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
     return x;
 }
 
-// RoPE on adjacent pairs with the reference's tables. qk is the [2*H*qdim,
-// T_s] q|k projection; off_elems selects q (0) or k (H*qdim). cos/sin are
-// [qdim/2, 1, 1, T_s]. GigaAM-v4 keeps the rotation tables in the checkpoint
-// as F16, so the reference rotates by F16-rounded cos/sin; ggml_rope_ext
-// computes them in F32, which moved enc.out by ~6e-4.
-//
-// Returns [qdim, H, T_s, 1] in planar order per head ([y0 lanes, y1 lanes]
-// instead of interleaved pairs). q and k both go through here and attention
-// only takes their dot product over the head dim, so the lane order does not
-// matter.
-ggml_tensor * zap_rope(ggml_context * ctx,
-                       ggml_tensor *  qk,
-                       int64_t        off_elems,
-                       int64_t        qdim,
-                       int64_t        H,
-                       ggml_tensor *  cos_t,
-                       ggml_tensor *  sin_t) {
-    const int64_t half = qdim / 2;
-    const int64_t T_s  = qk->ne[1];
-    const size_t  es   = ggml_element_size(qk);
-
-    // Interleaved pairs [2, half, H, T_s] viewed in place, then one copy into
-    // planar [half, 2, H, T_s].
-    ggml_tensor * xi = ggml_view_4d(ctx, qk, 2, half, H, T_s, 2 * es, qdim * es, qk->nb[1], off_elems * es);
-    ggml_tensor * xp = ggml_cont(ctx, ggml_permute(ctx, xi, 1, 0, 2, 3));
-    ggml_tensor * x0 = ggml_view_4d(ctx, xp, half, 1, H, T_s, xp->nb[1], xp->nb[2], xp->nb[3], 0);
-    ggml_tensor * x1 = ggml_view_4d(ctx, xp, half, 1, H, T_s, xp->nb[1], xp->nb[2], xp->nb[3], xp->nb[1]);
-
-    ggml_tensor * y0 = ggml_sub(ctx, ggml_mul(ctx, x0, cos_t), ggml_mul(ctx, x1, sin_t));
-    ggml_tensor * y1 = ggml_add(ctx, ggml_mul(ctx, x0, sin_t), ggml_mul(ctx, x1, cos_t));
-    return ggml_reshape_4d(ctx, ggml_concat(ctx, y0, y1, /*dim=*/1), qdim, H, T_s, 1);
-}
-
 ggml_tensor * build_zapformer_attn(ggml_context *                ctx,
                                    ggml_tensor *                 x_qk,
                                    ggml_tensor *                 x_vg,
-                                   ggml_tensor *                 rope_cos,
-                                   ggml_tensor *                 rope_sin,
+                                   ggml_tensor *                 rope,
                                    const ZapformerLayerWeights & lw,
                                    const ZapformerStageHParams & shp,
                                    bool                          use_flash,
@@ -421,11 +387,22 @@ ggml_tensor * build_zapformer_attn(ggml_context *                ctx,
     ggml_tensor * qk_norm = zap_rms_norm(ctx, x_qk, lw.attn_in_norm_w);
     ggml_tensor * qk      = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_qk_in_w, qk_norm), lw.attn_qk_in_b);
 
-    // q and k are read in place from qk (B = 1); zap_rope writes contiguous
-    // [qdim, H, T_s, 1] outputs.
+    // RoPE on q and k together, by the reference's F16 tables: the qk rows
+    // hold 2H heads of qdim lanes (q heads, then k heads), and one batched
+    // mul_mat applies rotation t (block-diagonal over adjacent lane pairs,
+    // see fill_zapformer_rope_tables) to the 2H heads of frame t, so each
+    // output lane is the two-product sum apply_rope computes. F32 src1
+    // precision keeps backends that stage mul_mat operands in half (Metal)
+    // from rounding q and k. ggml_rope_ext computes F32 tables, which moved
+    // enc.out by ~6e-4.
     GGML_ASSERT(B == 1);
-    ggml_tensor * q = zap_rope(ctx, qk, 0, qdim, H, rope_cos, rope_sin);
-    ggml_tensor * k = zap_rope(ctx, qk, dq, qdim, H, rope_cos, rope_sin);
+    ggml_tensor * qk_rot = ggml_mul_mat(ctx, rope, ggml_reshape_3d(ctx, qk, qdim, 2 * H, T_s));
+    ggml_prec_set_src(qk_rot, GGML_PREC_F32, 1);
+
+    // q and k are strided [qdim, H, T_s, 1] views into the rotated qk.
+    ggml_tensor * q = ggml_view_4d(ctx, qk_rot, qdim, H, T_s, 1, qk_rot->nb[1], qk_rot->nb[2], qk_rot->nb[2] * T_s, 0);
+    ggml_tensor * k = ggml_view_4d(ctx, qk_rot, qdim, H, T_s, 1, qk_rot->nb[1], qk_rot->nb[2], qk_rot->nb[2] * T_s,
+                                   static_cast<size_t>(dq) * ggml_element_size(qk_rot));
 
     // v, gate_in and gate_out are row-strided views into vg; the gating ops
     // read them in place.
@@ -522,8 +499,7 @@ ggml_tensor * build_zapformer_conv(ggml_context *                ctx,
 
 ggml_tensor * build_zapformer_layer(ggml_context *                ctx,
                                     ggml_tensor *                 x,
-                                    ggml_tensor *                 rope_cos,
-                                    ggml_tensor *                 rope_sin,
+                                    ggml_tensor *                 rope,
                                     const ZapformerLayerWeights & lw,
                                     const ZapformerStageHParams & shp,
                                     bool                          use_flash,
@@ -535,8 +511,7 @@ ggml_tensor * build_zapformer_layer(ggml_context *                ctx,
     ggml_tensor * qk       = x;
 
     x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b));
-    x = ggml_add(ctx, x,
-                 build_zapformer_attn(ctx, qk, x, rope_cos, rope_sin, lw, shp, use_flash, attn_mask, attn_mask_f16));
+    x = ggml_add(ctx, x, build_zapformer_attn(ctx, qk, x, rope, lw, shp, use_flash, attn_mask, attn_mask_f16));
     if (shp.conv_kernel > 0) {
         x = ggml_add(ctx, x, build_zapformer_conv(ctx, x, lw, shp.conv_kernel, valid_mask, T_valid));
         x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b));
@@ -585,16 +560,13 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
         ggml_set_input(eb.zap_attn_mask_in);
     }
 
-    // RoPE tables [qdim/2, 1, 1, T_pad], filled by fill_zapformer_rope_tables.
-    // Every stage rotates positions 0..T_s-1, a prefix of these rows; the
-    // loader requires one qdim for all stages.
-    const int64_t rope_half = hp.zap_stages.front().qdim / 2;
-    eb.zap_rope_cos_in      = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, rope_half, 1, 1, T_pad);
-    eb.zap_rope_sin_in      = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, rope_half, 1, 1, T_pad);
-    ggml_set_name(eb.zap_rope_cos_in, "zap.rope_cos");
-    ggml_set_name(eb.zap_rope_sin_in, "zap.rope_sin");
-    ggml_set_input(eb.zap_rope_cos_in);
-    ggml_set_input(eb.zap_rope_sin_in);
+    // RoPE rotations [qdim, qdim, T_pad], filled by fill_zapformer_rope_tables.
+    // Every stage rotates positions 0..T_s-1, a prefix of them; the loader
+    // requires one qdim for all stages.
+    const int64_t rope_qdim = hp.zap_stages.front().qdim;
+    eb.zap_rope_in          = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, rope_qdim, rope_qdim, T_pad);
+    ggml_set_name(eb.zap_rope_in, "zap.rope");
+    ggml_set_input(eb.zap_rope_in);
 
     const bool use_flash = (backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos);
 
@@ -618,11 +590,9 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
             x = ggml_reshape_3d(ctx, x, d_model * ds, T_s, 1);
         }
 
-        ggml_tensor * cos_s   = ggml_view_4d(ctx, eb.zap_rope_cos_in, rope_half, 1, 1, T_s, eb.zap_rope_cos_in->nb[1],
-                                             eb.zap_rope_cos_in->nb[2], eb.zap_rope_cos_in->nb[3], 0);
-        ggml_tensor * sin_s   = ggml_view_4d(ctx, eb.zap_rope_sin_in, rope_half, 1, 1, T_s, eb.zap_rope_sin_in->nb[1],
-                                             eb.zap_rope_sin_in->nb[2], eb.zap_rope_sin_in->nb[3], 0);
-        ggml_tensor * valid_s = (ds == 1) ? eb.zap_valid_mask_in : nullptr;
+        ggml_tensor * rope_s      = ggml_view_3d(ctx, eb.zap_rope_in, rope_qdim, rope_qdim, T_s, eb.zap_rope_in->nb[1],
+                                                 eb.zap_rope_in->nb[2], 0);
+        ggml_tensor * valid_s     = (ds == 1) ? eb.zap_valid_mask_in : nullptr;
         ggml_tensor * attn_mask_s = (ds == 1) ? eb.zap_attn_mask_in : nullptr;
         ggml_tensor * attn_f16_s  = (ds == 1) ? attn_mask_f16 : nullptr;
         const int64_t T_valid_s   = (ds == 1) ? T_orig : T_s;
@@ -633,8 +603,8 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
         x                       = ggml_scale(ctx, x, shp.input_scale);
 
         for (int l = 0; l < shp.n_layers; ++l) {
-            x      = build_zapformer_layer(ctx, x, cos_s, sin_s, sw.layers[l], shp, use_flash, valid_s, attn_mask_s,
-                                           attn_f16_s, T_valid_s);
+            x = build_zapformer_layer(ctx, x, rope_s, sw.layers[l], shp, use_flash, valid_s, attn_mask_s, attn_f16_s,
+                                      T_valid_s);
             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
         }
 
@@ -854,13 +824,14 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
 }
 
 void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & hp) {
-    if (eb.zap_rope_cos_in == nullptr || eb.zap_rope_sin_in == nullptr) {
+    if (eb.zap_rope_in == nullptr) {
         return;
     }
-    const int64_t      half = eb.zap_rope_cos_in->ne[0];
-    const int64_t      T    = eb.zap_rope_cos_in->ne[3];
-    std::vector<float> cos_buf(static_cast<size_t>(half * T));
-    std::vector<float> sin_buf(static_cast<size_t>(half * T));
+    const int64_t      qdim  = eb.zap_rope_in->ne[0];
+    const int64_t      half  = qdim / 2;
+    const int64_t      T     = eb.zap_rope_in->ne[2];
+    const int64_t      per_t = qdim * qdim;
+    std::vector<float> rot(static_cast<size_t>(per_t * T), 0.0f);
     // RoPETable in modeling_gigaam.py, in F32, then rounded through F16 as the
     // checkpoint stores it. Up to position 824 this equals the checkpoint's
     // tables bit for bit (two later entries differ by one F16 ulp); a window
@@ -869,14 +840,20 @@ void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & h
         const float inv_freq =
             1.0f / std::pow(hp.zap_rope_base, static_cast<float>(2 * i) / static_cast<float>(2 * half));
         for (int64_t t = 0; t < T; ++t) {
-            const float  angle = static_cast<float>(t) * inv_freq;
-            const size_t at    = static_cast<size_t>(t * half + i);
-            cos_buf[at]        = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::cos(angle)));
-            sin_buf[at]        = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::sin(angle)));
+            const float angle                 = static_cast<float>(t) * inv_freq;
+            const float c                     = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::cos(angle)));
+            const float s                     = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::sin(angle)));
+            // Element (k, j) of rotation t, at k + qdim * j, weighs input lane
+            // k in output lane j: y[2i] = x[2i] c - x[2i+1] s and
+            // y[2i+1] = x[2i] s + x[2i+1] c, as apply_rope computes them.
+            float *     r                     = rot.data() + t * per_t;
+            r[2 * i + qdim * (2 * i)]         = c;
+            r[2 * i + 1 + qdim * (2 * i)]     = -s;
+            r[2 * i + qdim * (2 * i + 1)]     = s;
+            r[2 * i + 1 + qdim * (2 * i + 1)] = c;
         }
     }
-    ggml_backend_tensor_set(eb.zap_rope_cos_in, cos_buf.data(), 0, cos_buf.size() * sizeof(float));
-    ggml_backend_tensor_set(eb.zap_rope_sin_in, sin_buf.data(), 0, sin_buf.size() * sizeof(float));
+    ggml_backend_tensor_set(eb.zap_rope_in, rot.data(), 0, rot.size() * sizeof(float));
 }
 
 }  // namespace transcribe::gigaam

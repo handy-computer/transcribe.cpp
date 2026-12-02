@@ -424,7 +424,7 @@ reference rotates by them. C++ does not read them from the GGUF: it builds
 the same tables at run time (`fill_zapformer_rope_tables`: the reference's
 F32 angles, rounded through F16), which equal the checkpoint's up to
 position 824, past the longest window. With `ggml_rope_ext`'s F32 tables
-instead, `enc.out` drifted 5.7e-4 from the reference on `ru`, 44x the
+instead, `enc.out` drifted 5.7e-4 from the reference on `ru`, 54x the
 drift with the F16 tables.
 
 C++ dumps `enc.stage.<s>.out` for each stage, before frames are
@@ -457,7 +457,7 @@ Numerical validation at F32 on CPU, one thread, on `ru` (113 encoder
 frames, odd, so the padded tail is masked) and `fleurs-en` (264 frames)
 is within the tolerances with exact transcripts; the observed drift is in
 the `_comment` of the tolerance file. The largest drift is at `enc.out`,
-1.3e-5 on `ru` and 1.1e-5 on `fleurs-en`.
+1.0e-5 on `ru` and 1.1e-5 on `fleurs-en`.
 
 Reference WER baseline: the PyTorch reference (the module the dumper
 builds, F32, CPU, whole-clip greedy decode) over the same FLEURS test
