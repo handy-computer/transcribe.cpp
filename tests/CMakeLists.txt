@@ -211,6 +211,13 @@ transcribe_apply_warnings(transcribe_parakeet_chunked_limited_window_mask_unit)
 add_test(NAME transcribe_parakeet_chunked_limited_window_mask_unit
     COMMAND transcribe_parakeet_chunked_limited_window_mask_unit)
 
+# Streaming RNN-T decode must equal one shot over the same frames.
+add_executable(transcribe_gigaam_rnnt_stream_unit gigaam_rnnt_stream_unit.cpp)
+target_link_libraries(transcribe_gigaam_rnnt_stream_unit PRIVATE transcribe ggml)
+target_include_directories(transcribe_gigaam_rnnt_stream_unit PRIVATE ${CMAKE_SOURCE_DIR}/src)
+transcribe_apply_warnings(transcribe_gigaam_rnnt_stream_unit)
+add_test(NAME transcribe_gigaam_rnnt_stream_unit COMMAND transcribe_gigaam_rnnt_stream_unit)
+
 # Long-form pause segmenter vs kestrel-generated expected cut points.
 add_executable(transcribe_parakeet_longform_unit parakeet_longform_unit.cpp)
 target_link_libraries(transcribe_parakeet_longform_unit PRIVATE transcribe ggml)
