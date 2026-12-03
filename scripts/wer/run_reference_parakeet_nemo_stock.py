@@ -43,6 +43,49 @@ def resolve_model_path(model: str, revision: str | None) -> Path | None:
     return None
 
 
+class MemSampler:
+    """Peak device memory per transcribe() call: polls torch.mps
+    driver_allocated_memory (MPS) / max_memory_allocated (CUDA) or process
+    RSS (CPU) on a background thread every 20 ms."""
+
+    def __init__(self, device: str):
+        import threading
+        import torch
+        self.device = device
+        self.torch = torch
+        self._peak = 0
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+
+    def _now(self) -> int:
+        t = self.torch
+        if self.device == "mps":
+            return int(t.mps.driver_allocated_memory())
+        if self.device.startswith("cuda"):
+            return int(t.cuda.max_memory_allocated())
+        import resource
+        return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)  # bytes on macOS
+
+    def _run(self):
+        while not self._stop.wait(0.02):
+            self._peak = max(self._peak, self._now())
+
+    def reset(self):
+        if self.device == "mps":
+            self.torch.mps.empty_cache()
+        if self.device.startswith("cuda"):
+            self.torch.cuda.reset_peak_memory_stats()
+        self._peak = self._now()
+
+    def peak_mb(self) -> float:
+        self._peak = max(self._peak, self._now())
+        return round(self._peak / 2**20, 1)
+
+    def stop(self):
+        self._stop.set()
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -58,6 +101,12 @@ def main() -> int:
     p.add_argument("--device", default="cpu", help="cpu | mps | cuda")
     p.add_argument("--torch-threads", type=int, default=0)
     p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--score-language", default=None,
+                   help="Scoring language stamped in the header (score.py routes its "
+                        "normalizer on it). Default: the manifest's 'language' field, "
+                        "else target_lang unless that is 'auto'/'none'.")
+    p.add_argument("--chunk", type=int, default=64,
+                   help="Utterances per transcribe() call (1 = per-file timing/memory).")
     p.add_argument("--att-context", default=None,
                    help="ABLATION: 'L,R' switches to rel_pos_local_attn [L,R].")
     args = p.parse_args()
@@ -108,11 +157,16 @@ def main() -> int:
     if args.target_lang.lower() != "none":
         kw["target_lang"] = args.target_lang
 
+    score_lang = args.score_language or (manifest[0].get("language") if manifest else None)
+    if not score_lang and args.target_lang.lower() not in ("auto", "none"):
+        score_lang = args.target_lang
+    mem = MemSampler(args.device)
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
     bs = max(1, args.batch_size)
     # NeMo's transcribe() batches internally; feed it slices so progress
     # is visible and the per-utterance time is measurable.
-    chunk = max(bs, 64)
+    chunk = max(bs, args.chunk)
     t_loop = time.monotonic()
     n_done = 0
     with open(args.out, "w") as fout:
@@ -120,11 +174,12 @@ def main() -> int:
             "type": "batch_header", "load_ms": round(load_ms, 1),
             "framework": "nemo-stock", "model": args.model,
             "revision": args.revision, "target_lang": args.target_lang,
-            "batch_size": bs, "device": args.device, **info,
+            "batch_size": bs, "device": args.device, "language": score_lang, **info,
         }, default=str) + "\n")
         for start in range(0, total, chunk):
             group = manifest[start:start + chunk]
             ts = time.monotonic()
+            mem.reset()
             out = model.transcribe([e["audio"] for e in group], batch_size=bs,
                                    verbose=False, **kw)
             if isinstance(out, tuple):
@@ -137,11 +192,13 @@ def main() -> int:
                     "hyp_text": text.strip(), "raw_text": text,
                     "mel_ms": 0, "encode_ms": 0, "decode_ms": per_ms,
                     "latency_ms": per_ms, "error": "",
+                    "peak_mem_mb": mem.peak_mb(),
                 }) + "\n")
             fout.flush()
             n_done += len(group)
             wall = time.monotonic() - t_loop
             print(f"  [{n_done}/{total}] {n_done / wall:.2f} utt/s", flush=True)
+    mem.stop()
     print(f"done: {n_done} utts in {time.monotonic() - t_loop:.1f}s -> {args.out}")
     return 0
 
