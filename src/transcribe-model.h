@@ -168,6 +168,19 @@ struct transcribe_model {
     void set_translation_pairs(std::vector<std::string> pairs);
     bool allows_translation_pair(const char * src, const char * dst) const;
 
+    // Extra values run_params::language accepts beyond caps.languages:
+    // aliases the family resolves to an advertised language ("en-US" for
+    // "en") and mode keywords it implements ("auto"). Not advertised: the
+    // capability list stays the clean set of supported languages. Per-family
+    // load() calls this when its language input takes more spellings than
+    // it advertises.
+    void set_language_aliases(std::vector<std::string> aliases);
+
+    // The generic source-language gate: true when `lang` is advertised in
+    // caps.languages or is one of the family's aliases, and always when
+    // the model advertises no languages (the gate is inert then).
+    bool accepts_language(const char * lang) const;
+
   private:
     // Backing storage for the languages chain. Kept private so the only
     // way to mutate it is through set_languages(), which guarantees the
@@ -182,6 +195,9 @@ struct transcribe_model {
 
     // Backing storage for optional generic translation pair validation.
     std::vector<std::string> translation_pair_storage_;
+
+    // Accepted-but-unadvertised language hints (see set_language_aliases).
+    std::vector<std::string> language_alias_storage_;
 };
 
 namespace transcribe {

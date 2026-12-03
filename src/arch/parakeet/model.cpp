@@ -174,6 +174,44 @@ int32_t resolve_prompt_id(const ParakeetHParams & hp, const char * language_hint
     return -1;
 }
 
+// The language hints a prompt-conditioned variant accepts beyond its
+// advertised caps.languages: every prompt-dictionary key that selects the
+// same prompt slot as an advertised language ("en-US" and "English" for
+// "en") plus the dictionary's auto slot ("auto", the same slot a null
+// hint selects). Keys on other slots stay rejected even though NeMo would
+// take them: the checkpoint inherits the dictionary of a wider-coverage
+// sibling, and slots outside the advertised set may be untrained (on
+// nemotron-labs-unified-asr-0.6b "es-ES" is slot 2, an untrained column,
+// while "es" is the trained slot 3).
+std::vector<std::string> prompt_language_aliases(const ParakeetHParams & hp, const transcribe_capabilities & caps) {
+    std::vector<std::string> aliases;
+    if (!hp.has_prompt) {
+        return aliases;
+    }
+    std::set<int32_t>     slots;
+    std::set<std::string> advertised;
+    for (int i = 0; i < caps.n_languages && caps.languages != nullptr; ++i) {
+        if (caps.languages[i] == nullptr) {
+            continue;
+        }
+        advertised.insert(caps.languages[i]);
+        const int32_t pid = resolve_prompt_id(hp, caps.languages[i]);
+        if (pid >= 0) {
+            slots.insert(pid);
+        }
+    }
+    if (hp.prompt_auto_id >= 0) {
+        slots.insert(hp.prompt_auto_id);
+    }
+    for (size_t i = 0; i < hp.prompt_dictionary_locales.size(); ++i) {
+        const std::string & key = hp.prompt_dictionary_locales[i];
+        if (slots.count(hp.prompt_dictionary_indices[i]) != 0 && advertised.count(key) == 0) {
+            aliases.push_back(key);
+        }
+    }
+    return aliases;
+}
+
 // Fill a [num_prompts, T_enc, 1, n_batch] buffer with a one-hot at
 // column prompt_id of each utterance, replicated across T_enc (one id
 // per utterance in prompt_ids). Host-side replication keeps the in-graph
@@ -455,6 +493,9 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (const transcribe_status st = read_parakeet_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+
+    // Prompt-conditioned variants take more spellings than they advertise.
+    m->set_language_aliases(prompt_language_aliases(m->hparams, m->caps));
 
     // A VAD head means transcribe_run segments long audio
     // itself (run_longform): advertise the long-form chunker.

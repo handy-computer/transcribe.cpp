@@ -1178,6 +1178,13 @@ TRANSCRIBE_API void transcribe_session_params_init(struct transcribe_session_par
  *
  * language:        source language hint as a BCP-47-ish short code, or
  *                  NULL to autodetect (only if the model supports it).
+ *                  When the model advertises languages, the hint must be
+ *                  one of them or an alias the family accepts without
+ *                  advertising (region forms of an advertised code, e.g.
+ *                  "en-US" for "en", or "auto" on models with an explicit
+ *                  language-agnostic mode, equivalent to NULL there);
+ *                  anything else fails with
+ *                  TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE.
  *
  * target_language: target language for translation tasks, or NULL.
  *
@@ -1312,9 +1319,14 @@ struct transcribe_capabilities {
      * support and what data does it expose for them."
      *
      *   supports_language_detect: gates the languages[] array's role.
-     *     False means the autodetect path is unavailable; the listed
-     *     languages (if any) are still the model's supported set when
-     *     the caller passes a hint via transcribe_run_params::language.
+     *     True means the model transcribes any listed language without
+     *     a hint (language NULL). It does not promise that
+     *     transcribe_detected_language reports the language: families
+     *     that detect implicitly (parakeet v3, nemotron-labs-unified)
+     *     leave it empty. False means the autodetect path is
+     *     unavailable; the listed languages (if any) are still the
+     *     model's supported set when the caller passes a hint via
+     *     transcribe_run_params::language.
      *
      *   supports_translate: gates TRANSCRIBE_TASK_TRANSLATE on
      *     transcribe_run_params, plus the meaning of
@@ -2555,8 +2567,9 @@ TRANSCRIBE_API int                       transcribe_n_tokens(const struct transc
  *   - the caller passed an explicit `params->language` hint (the
  *     library does not echo hints back through this field; callers
  *     already know what they asked for), or
- *   - the model does not support language detection (English-only
- *     Whispers, families without an LID head), or
+ *   - the model does not report a detected language (English-only
+ *     Whispers, families without an LID head or language tags, even
+ *     when supports_language_detect is true), or
  *   - the family's LID head produced a non-language sentinel for this
  *     audio (e.g. SenseVoice's <|nospeech|>).
  *

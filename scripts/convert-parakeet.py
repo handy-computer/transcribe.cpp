@@ -395,11 +395,22 @@ VARIANT_PROFILES: dict[str, dict] = {
         "basename": "parakeet-rnnt",
         "head_kind": "rnnt",
         "expected_vocab_size": 4095,
+        # The card's 25 languages, as the bare codes its examples pass
+        # (target_lang="de"). The 118-key prompt dictionary is inherited
+        # from nemotron-3.5; only the slots these codes select (plus auto)
+        # carry trained prompt-kernel columns. Region keys on the same slot
+        # ("en-US", "fr-FR", "de-DE", ...) and "auto" are accepted at run
+        # time as unadvertised aliases (prompt_language_aliases in
+        # src/arch/parakeet/model.cpp). Keys on other slots are rejected:
+        # "es-ES" is slot 2, an untrained column, not the Spanish slot 3.
         "languages": [
             "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de",
             "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk",
-            "sl", "es", "sv", "ru", "uk", "en-US", "fr-FR", "es-ES",
+            "sl", "es", "sv", "ru", "uk",
         ],
+        # Transcribes without a hint (the trained auto prompt slot 127),
+        # like v3. No <lang-XX> pieces, so transcribe_detected_language
+        # stays empty.
         "lang_detect": True,
         "has_prompt": True,
         "offline_only": True,
