@@ -1525,7 +1525,9 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
                 const int k_max       = (q_chunk + 1) * chunk_size;  // exclusive
                 float *   row         = mask_buf.data() + static_cast<size_t>(q) * T_enc;
                 for (int k = 0; k < T_enc; ++k) {
-                    row[k] = (k >= k_min && k < k_max) ? 0.0f : -std::numeric_limits<float>::infinity();
+                    // F16-safe sentinel; -inf would turn an all-masked
+                    // padded-query row into NaN in flash softmax.
+                    row[k] = (k >= k_min && k < k_max) ? 0.0f : -1e4f;
                 }
             }
         }
@@ -2182,7 +2184,9 @@ static transcribe_status run_batch_encode(ParakeetSession *                     
             const int k_max       = (q_chunk + 1) * chunk_size;
             float *   row         = mask_buf.data() + static_cast<size_t>(q) * Tk;
             for (int k = 0; k < Tk; ++k) {
-                row[k] = (k >= k_min && k < k_max) ? 0.0f : -std::numeric_limits<float>::infinity();
+                // F16-safe sentinel; -inf would turn an all-masked
+                // padded-query row into NaN in flash softmax.
+                row[k] = (k >= k_min && k < k_max) ? 0.0f : -1e4f;
             }
         }
         ggml_backend_tensor_set(eb.chunked_mask_in, mask_buf.data(), 0, mask_buf.size() * sizeof(float));

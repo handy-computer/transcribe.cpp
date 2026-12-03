@@ -138,10 +138,10 @@ void fill_keypad_mask(ggml_tensor * mask, const std::vector<int> & real_lens, in
     if (mask == nullptr) {
         return;
     }
-    // Keep fully masked rows finite on the manual softmax path; -inf would
-    // produce NaNs. For rows with a valid key, exp(-1e30) still underflows to
-    // zero, and F16 conversion preserves the flash path's -inf sentinel.
-    const float        mask_neg = -1e30f;
+    // Keep fully masked rows finite on every softmax path. -inf, or a value
+    // that rounds to -inf in F16, makes an all-masked padded-query row NaN;
+    // -1e4 stays finite in F16 and still underflows to zero with a real key.
+    const float        mask_neg = -1e4f;
     std::vector<float> buf(static_cast<size_t>(T) * n);
     for (int b = 0; b < n; ++b) {
         const int real = real_lens[static_cast<size_t>(b)];
