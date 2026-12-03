@@ -649,6 +649,18 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_symmetric_frontend.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_short_stage_array.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_squeezeformer.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_frame_mismatch.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_frame_zero.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_future_not_multiple.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_future_out_of_bounds.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_left_out_of_bounds.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_too_many_contexts.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_frontend_hop_zero.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_frontend_win_gt_fft.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_frame_overflow.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_zero_subsampling.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_pred_zero_layers.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_pred_two_layers.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_qwen3_asr_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_q8_0.gguf

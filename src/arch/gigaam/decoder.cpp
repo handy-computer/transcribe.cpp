@@ -348,11 +348,23 @@ static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
                                          RnntDecodeState &          state,
                                          std::vector<int> &         out_tokens,
                                          std::vector<int> &         out_frames) {
-    const int H        = hp.pred_hidden;
-    const int enc_d    = hp.enc_d_model;
-    const int joint_h  = hp.joint_hidden;
-    const int n_class  = hp.joint_n_classes;
+    const int H       = hp.pred_hidden;
+    const int enc_d   = hp.enc_d_model;
+    const int joint_h = hp.joint_hidden;
+    const int n_class = hp.joint_n_classes;
+
+    if (encoded == nullptr || T_enc <= 0 || H <= 0 || enc_d <= 0 || joint_h <= 0 || n_class <= 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam decoder (rnnt): invalid shapes or input");
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
     const int blank_id = n_class - 1;
+    // A carried token indexes the predictor embedding: an out-of-range value
+    // would read past `pred_embed`, so refuse it before the loop.
+    if (!state.fresh && (state.prev_token < 0 || state.prev_token >= static_cast<int>(host.pred_embed.size()) / H)) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam decoder (rnnt): carried token %d is outside the predictor vocab",
+                state.prev_token);
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
 
     // Precompute encoder projection for every frame in one BLAS sgemm
     // (or a fallback loop). The joint's enc_w @ f_t + enc_b is independent
@@ -504,17 +516,22 @@ transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
                                      RnntDecodeState &          state,
                                      std::vector<int> &         out_tokens,
                                      std::vector<int> &         out_frames) {
-    const size_t            before = out_tokens.size();
+    const size_t            before_tokens = out_tokens.size();
+    const size_t            before_frames = out_frames.size();
     const transcribe_status st =
         decode_rnnt_run(host, hp, encoded, T_enc, max_symbols_per_step, state, out_tokens, out_frames);
+    if (st != TRANSCRIBE_OK) {
+        // The only failure today is entry validation, which runs before the
+        // state is touched. Trim a partial pair (if one is ever added) and
+        // leave the frame base where it was, so a retry keeps numbering.
+        out_tokens.resize(before_tokens);
+        out_frames.resize(before_frames);
+        return st;
+    }
     // The caller advances the utterance-relative frame base by the frames it
     // just decoded, so the next call keeps numbering from the same origin.
     state.frame_offset += T_enc;
-    // `out_frames` mirrors `out_tokens`; drop a partial pair on failure.
-    if (st != TRANSCRIBE_OK) {
-        out_tokens.resize(before);
-    }
-    return st;
+    return TRANSCRIBE_OK;
 }
 
 // CTC greedy decode. The 1×1 Conv1d head is a per-frame linear:
