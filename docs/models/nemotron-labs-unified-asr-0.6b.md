@@ -191,11 +191,18 @@ point (`0` windows every clip longer than 20.5 s). Streaming is unaffected.
 
 ### Apple M4 Max
 
-Pending: the M4 Max publication bench has not been ingested yet.
-<!-- TODO when the m4-max speed rows are in catalog/nemotron-labs-unified-asr-0.6b.json:
-     replace the line above with a `catalog:perf machine=m4-max` region (open marker
-     plus closing catalog marker, as in the sections below) and run
-     scripts/catalog/render.py. render.py rejects a perf region with no rows. -->
+<!-- catalog:perf machine=m4-max -->
+Compute latency (mel + encode + decode), speedup over realtime in parentheses; profile `asr-publication-v2`: mean over 3 iterations after 1 warmup.
+
+| Backend | Sample       |             Q8_0 |           Q4_K_M |
+| ------- | ------------ | ---------------: | ---------------: |
+| Metal   | jfk (11.0s)  |  56 ms (195.67×) |  57 ms (192.09×) |
+| Metal   | dots (35.3s) | 164 ms (215.20×) | 167 ms (211.11×) |
+| CPU     | jfk (11.0s)  |  216 ms (50.82×) |  269 ms (40.83×) |
+| CPU     | dots (35.3s) |  729 ms (48.50×) |  913 ms (38.69×) |
+
+Apple M4 Max: transcribe.cpp `049e0c13` on 2026-12-03.
+<!-- /catalog -->
 
 ### AMD Ryzen 7 PRO 4750U
 
