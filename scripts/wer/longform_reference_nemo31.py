@@ -57,11 +57,11 @@ def example_script() -> Path:
     return dst
 
 
-def nemo_path() -> str:
+def nemo_path(model: str, rev: str) -> str:
     out = subprocess.run(
         ["uv", "run", "--project", ENV, "python", "-c",
          f"from huggingface_hub import hf_hub_download as d;"
-         f"print(d('{MODEL}','{MODEL.split('/')[1]}.nemo',revision='{REV}'))"],
+         f"print(d('{model}','{model.split('/')[1]}.nemo',revision='{rev}'))"],
         cwd=REPO, check=True, capture_output=True, text=True)
     return out.stdout.strip().splitlines()[-1]
 
@@ -83,8 +83,11 @@ def main() -> int:
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--set", required=True, help="dataset tag used in output names")
     ap.add_argument("--modes", default="full,local256,buffered")
+    ap.add_argument("--model", default=MODEL, help="HF repo id (<repo>.nemo is fetched)")
+    ap.add_argument("--revision", default=REV)
     ap.add_argument("--device", default="mps")
-    ap.add_argument("--target-lang", default="en")
+    ap.add_argument("--target-lang", default="en",
+                    help="'none' for models without a language prompt (parakeet-unified-en)")
     ap.add_argument("--left-secs", type=float, default=5.6)
     ap.add_argument("--chunk-secs", type=float, default=1.04)
     ap.add_argument("--right-secs", type=float, default=1.04)
@@ -103,16 +106,18 @@ def main() -> int:
     hi = float(args.mps_watermark)
     env = dict(os.environ, PYTORCH_MPS_HIGH_WATERMARK_RATIO=str(hi),
                PYTORCH_MPS_LOW_WATERMARK_RATIO=str(round(hi * 0.8, 3)))
-    nemo = nemo_path()
+    nemo = nemo_path(args.model, args.revision)
+    slug = args.model.split("/")[1]
+    prompt = args.target_lang.lower() != "none"
     tmp = Path(tempfile.mkdtemp(prefix="nlu-longform-"))
 
     for mode in args.modes.split(","):
-        out = REPO / f"reports/wer/nemotron-labs-unified-asr-0.6b-REF-nemo31-{mode}.{args.set}.jsonl"
+        out = REPO / f"reports/wer/{slug}-REF-nemo31-{mode}.{args.set}.jsonl"
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("w") as fout:
             fout.write(json.dumps({
-                "type": "batch_header", "framework": "nemo-3.1-stock", "model": MODEL,
-                "revision": REV, "mode": mode, "target_lang": args.target_lang,
+                "type": "batch_header", "framework": "nemo-3.1-stock", "model": args.model,
+                "revision": args.revision, "mode": mode, "target_lang": args.target_lang,
                 "language": "en", "device": args.device,
                 "buffered_ctx_s": [args.left_secs, args.chunk_secs, args.right_secs]
                 if mode == "buffered" else None,
@@ -141,10 +146,11 @@ def main() -> int:
                                    transcribe_s=round(h["latency_ms"] / 1000, 2),
                                    mps_driver_peak_mb=h.get("peak_mem_mb"))
                 elif mode == "buffered":
-                    one.write_text(json.dumps({"audio_filepath": r["audio"],
-                                               "duration": r["dur_s"],
-                                               "text": r["ref_text"],
-                                               "lang": args.target_lang}) + "\n")
+                    item = {"audio_filepath": r["audio"], "duration": r["dur_s"],
+                            "text": r["ref_text"]}
+                    if prompt:
+                        item["lang"] = args.target_lang
+                    one.write_text(json.dumps(item) + "\n")
                     hyp_out = tmp / f"{mode}-{r['id']}.out.jsonl"
                     cmd = [PY, str(example_script()),
                            f"model_path={nemo}", f"dataset_manifest={one}",
@@ -153,7 +159,7 @@ def main() -> int:
                            f"chunk_secs={args.chunk_secs}",
                            f"right_context_secs={args.right_secs}",
                            "att_context_size_as_chunk=true",
-                           f"target_lang={args.target_lang}",
+                           *([f"target_lang={args.target_lang}"] if prompt else []),
                            "compute_dtype=float32", "matmul_precision=highest",
                            "calculate_wer=false", "calculate_rtfx=true",
                            *(["cuda=-1"] if args.device == "mps" else [])]
