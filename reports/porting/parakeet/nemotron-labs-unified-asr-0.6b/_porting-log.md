@@ -315,3 +315,46 @@ Gates (F32, Metal):
   attention); LibriSpeech test-clean full 1.7017% (unchanged); CPU batch
   golden 2/4/8 OK; Metal batch_parity with a 5 min clip in the list OK;
   ctest 100/100 + parakeet real-model tests pass.
+
+## Stage 7 accuracy (nlu-lang)
+
+FLEURS test, all 25 card languages, NeMo 3.1 stock oracle vs C++ (merged tree
+205af375, Modal L4, batch 1), explicit language and auto: see
+`fleurs-nemo-vs-cpp.md` (F32, Q8_0) and `fleurs-quants.md` (F16, Q6_K,
+Q5_K_M, Q4_K_M), produced by `scripts/wer/paired_compare.py`. F32 is within
+0.04 of NeMo in every language and mode (mean 12.13 = 12.13 explicit, 13.23
+vs 13.24 auto).
+
+Q8_0 CPU batch, long mix (`samples/{product-names,jfk,cj-swimming-drop,
+fleurs-ru,whole-earth,ja-long,fleurs-es,ru-long-padded}.wav`, 8-84 s), 88401d9c:
+- F32 CPU (the ref dtype, which gates): batch 2/4/8 byte-equal to serial.
+  F16 CPU, F16 Metal and Q8_0 Metal: byte-equal too.
+- Q8_0 CPU: 2/8 differ: ja-long (out-of-domain Japanese) and product-names
+  (`QuirkQuidQuill` vs `QuirkQuid Quill`). Flash tensor parity of the batched
+  vs single encoder output at batch 8: Q8_0 max_abs 1.8e-3 to 7.2e-3 on the
+  padded utterances, F32 1.4e-4 to 6.6e-4, 0 for the longest (unpadded) clip.
+  Same order as parakeet-unified-en Q8_0 on main (8.8e-3; v3 Q8_0 flips
+  ja-long as well), so this is Q8_0 numeric noise, not a batch bug. The old
+  windowed contributor Q8_0 GGUF happened to pass this list; the native GGUF
+  runs full attention for these lengths, a different attention graph.
+- GPU (Modal L4, Q8_0, unsorted, batch 8 vs 1): LibriSpeech test-clean 1.69% =
+  1.69%, FLEURS bg 11.57/11.56, de 5.32/5.33, el 29.06/29.00; no empty
+  hypotheses.
+
+Publication profile asr-publication-v2 (31 accuracy cells: LibriSpeech
+test-clean x 6 presets + FLEURS x 25 at Q8_0; Modal L40S, batch 8,
+length-sorted, timestamps none, engine 88401d9c), ingested with
+`scripts/catalog/ingest_accuracy.py`; `check.py --publication-profile`:
+accuracy 31 required, 0 missing (speed 8 missing and the hf_card are other
+workstreams). headline_benchmark = LibriSpeech test-clean, batch 8.
+- Ref-dtype gate (LibriSpeech test-clean, `score.py`): NeMo 3.1 stock 1.70
+  (0.017017), C++ F32 1.70 (0.017017), max allowed 1.71: PASS; 4/2620
+  hypotheses differ from NeMo. F16 1.70, Q8_0 1.69, Q6_K 1.70, Q5_K_M 1.71,
+  Q4_K_M 1.69 (pending quant review).
+- FLEURS Q8_0 profile cells (batch 8) vs the batch 1 sweep: mean 12.13 vs
+  12.12, per language within +-0.14 (da +0.14 and mt +0.09 outside the paired
+  CI, both batch noise). Against NeMo, no profile Q8_0 cell is outside the
+  paired-bootstrap CI (mean 12.13 = 12.13).
+- Summaries: `reports/wer/nemotron-labs-unified-asr-0.6b.<dataset>.summary.md`
+  for librispeech-test-clean and the 25 fleurs-<lang> (local artifacts).
+
