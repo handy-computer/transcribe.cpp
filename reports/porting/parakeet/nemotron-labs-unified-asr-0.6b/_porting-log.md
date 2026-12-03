@@ -78,6 +78,19 @@ The pinned `.nemo` is resolved by revision before NeMo loads it. F32 SHA256:
 
 ## CUDA batch fix and full gate
 
+**Superseded (nlu-lang).** The serial fallback below is removed. The real cause
+was generic, not this variant: in a variable-length batch whose length spread
+exceeds the [256,256] Regular-local band, the padded queries of the short
+utterances had an all -inf flash mask (key-pad -1e30 overflows the F16 cast).
+CUDA flash attention has no zero-rowsum guard (CPU and Metal return 0), so the
+rows became NaN and spread into the real frames: 14 of 512 hyps came out empty
+(2.94%). `src/conformer/conformer.cpp` now clamps the scaled mask to -3e4 when a
+key-pad mask is present (exact for rows with a real key). Modal L4, Q8_0, 512
+unsorted test-clean utts: b8 1.36% = b1 1.36%. Reproducible on CPU by removing
+ggml-cpu's `S == 0` guard in the flash kernel (parakeet-tdt-0.6b-v3 fails the
+same way).
+
+
 The unified RNN-T prompt graph produced different hypotheses at CUDA batch 8
 (2.94% on the 512 subset) while the serial path produced 1.36%. The cause was a
 variant-string pointer comparison in the batch dispatch, so the intended serial
