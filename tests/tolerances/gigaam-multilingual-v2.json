@@ -1,0 +1,43 @@
+{
+  "_comment": [
+    "CPU F32, Windows x64, one thread. GigaAMDualASR at c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8.",
+    "ru.wav with the Russian slot and fleurs-en.wav with the default slot. Bounds are 1.5 times the largest observed max/mean error, rounded up to two significant digits.",
+    "The FFT and mel reduction dominate frontend drift. The remaining bounds include convolution, FiLM, SwishR/L, the residual stacks and the final language fusion."
+  ],
+  "enc.out": {
+    "max_abs": 1.8e-05,
+    "mean_abs": 9.8e-07
+  },
+  "enc.stage.0.out": {
+    "max_abs": 2.6e-06,
+    "mean_abs": 2.1e-07
+  },
+  "enc.stage.1.out": {
+    "max_abs": 2.3e-06,
+    "mean_abs": 2.3e-07
+  },
+  "enc.stage.2.out": {
+    "max_abs": 3.8e-06,
+    "mean_abs": 2.6e-07
+  },
+  "enc.subsample.out": {
+    "max_abs": 1.1e-05,
+    "mean_abs": 4.3e-07
+  },
+  "frontend.mel.out": {
+    "max_abs": 0.00032,
+    "mean_abs": 1.9e-06
+  },
+  "rnnt.encoded": {
+    "max_abs": 1.8e-05,
+    "mean_abs": 9.8e-07
+  },
+  "enc.mel.in": {
+    "max_abs": 0.00032,
+    "mean_abs": 1.9e-06
+  },
+  "dec.enc_out": {
+    "max_abs": 1.8e-05,
+    "mean_abs": 9.8e-07
+  }
+}

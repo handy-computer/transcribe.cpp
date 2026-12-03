@@ -1,0 +1,84 @@
+{
+  "schema": "transcribe-golden-manifest-v1",
+  "family": "gigaam",
+  "variant": "gigaam-multilingual-v2-e2e-rnnt",
+  "source_model": {
+    "hf_repo": "ai-sage/GigaAM-Multilingual-v2",
+    "hf_revision": "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8"
+  },
+  "reference": {
+    "kind": "author_repo_gigaam",
+    "source": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2/blob/c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8/modeling_gigaam.py",
+    "revision": "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8",
+    "entrypoint": "scripts/dump_reference_gigaam_v4_hf.py",
+    "env": "gigaam-v4",
+    "variant_key": "multilingual_v2_e2e_rnnt",
+    "dump_args": [
+      "--variant",
+      "multilingual_v2_e2e_rnnt"
+    ]
+  },
+  "expected_dtype": "float32",
+  "dtype_source": "manual",
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 64,
+    "hop_length": 160,
+    "fft_size": 320,
+    "win_length": 320,
+    "window": "hann_periodic",
+    "normalization": "none",
+    "center": false,
+    "mel_filterbank_norm": "htk",
+    "log_scale": "log(clamp(x, 1e-9, 1e9))"
+  },
+  "tokenizer_summary": {
+    "type": "sentencepiece",
+    "vocab_size": 4026,
+    "special_tokens": {
+      "blank": 4026
+    }
+  },
+  "capabilities": {
+    "languages": [
+      "ru",
+      "en",
+      "kk",
+      "ky",
+      "uz",
+      "be",
+      "fr",
+      "es",
+      "ba",
+      "ka",
+      "hy",
+      "ro",
+      "tk",
+      "az",
+      "tg",
+      "de",
+      "it",
+      "nl",
+      "pl",
+      "pt",
+      "tt"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "head_type": "rnnt",
+  "tolerance_file": "tests/tolerances/gigaam-multilingual-v2.json",
+  "cases": [
+    {
+      "audio": "ru",
+      "language": "ru"
+    },
+    {
+      "audio": "fleurs-en",
+      "language": null
+    }
+  ]
+}

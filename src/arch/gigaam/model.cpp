@@ -120,6 +120,14 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_gigaam_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+    if (!m->hparams.language_codes.empty()) {
+        m->set_languages(m->hparams.language_codes);
+        // Auto is the model's default embedding slot. There is no LID output.
+        m->caps.supports_language_detect = false;
+    } else if (m->variant == "gigaam-multilingual-v2-e2e-rnnt") {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: Multilingual-v2 requires language conditioning metadata");
+        return TRANSCRIBE_ERR_GGUF;
+    }
 
     // Long audio is windowed internally (plan_windows): no practical limit.
     m->caps.max_audio_ms = 0;
@@ -360,6 +368,7 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
                                    GigaamModel *        gm,
                                    const float *        mel,
                                    int                  n_frames,
+                                   int32_t              language_slot,
                                    bool                 dumps,
                                    std::vector<float> & out,
                                    int &                T_enc,
@@ -378,6 +387,9 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
     }
 
     ggml_backend_tensor_set(eb.mel_in, mel, 0, static_cast<size_t>(n_frames) * gm->hparams.fe_num_mels * sizeof(float));
+    if (eb.zap_language_in != nullptr) {
+        ggml_backend_tensor_set(eb.zap_language_in, &language_slot, 0, sizeof(language_slot));
+    }
     if (dumps) {
         transcribe::debug::dump_tensor("enc.mel.in", eb.mel_in, "encoder.mel");
     }
@@ -507,8 +519,9 @@ transcribe_status decode_and_populate(GigaamSession * gc,
     std::vector<int> frames;
 
     if (gm->hparams.head_kind == HeadKind::RNNT) {
-        if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc,
-                                         /*max_symbols=*/10, tokens, frames);
+        // The public Multilingual-v2 checkpoint limits emissions to three per frame.
+        const int max_symbols = gm->hparams.language_codes.empty() ? 10 : 3;
+        if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc, max_symbols, tokens, frames);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -550,7 +563,10 @@ transcribe_status decode_and_populate(GigaamSession * gc,
 
 }  // namespace
 
-transcribe_status run(transcribe_session * session, const float * pcm, int n_samples, const transcribe_run_params *) {
+transcribe_status run(transcribe_session *          session,
+                      const float *                 pcm,
+                      int                           n_samples,
+                      const transcribe_run_params * params) {
     if (session == nullptr || pcm == nullptr || n_samples <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -562,6 +578,16 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
     }
     if (gc->poll_abort()) {
         return TRANSCRIBE_ERR_ABORTED;
+    }
+
+    int32_t      language_slot = 0;
+    const auto & codes         = gm->hparams.language_codes;
+    if (!codes.empty() && params != nullptr && params->language != nullptr) {
+        const auto it = std::find(codes.begin(), codes.end(), params->language);
+        if (it == codes.end()) {
+            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+        }
+        language_slot = static_cast<int32_t>(it - codes.begin()) + 1;
     }
 
     transcribe::debug::init();
@@ -613,8 +639,8 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
     const WindowPlan wp       = plan_windows(T_total, ws_align);
     if (wp.n_windows() <= 1) {
         int T_enc = 0;
-        if (auto st =
-                encode_mel_slice(gc, gm, gc->mel_buf.data(), mel_n_frames, /*dumps=*/true, gc->enc_host, T_enc, D);
+        if (auto st = encode_mel_slice(gc, gm, gc->mel_buf.data(), mel_n_frames, language_slot, /*dumps=*/true,
+                                       gc->enc_host, T_enc, D);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -659,7 +685,8 @@ transcribe_status run(transcribe_session * session, const float * pcm, int n_sam
         }
 
         int T_win = 0;
-        if (auto st = encode_mel_slice(gc, gm, gc->mel_win.data(), m_len, /*dumps=*/false, win_out, T_win, D);
+        if (auto st =
+                encode_mel_slice(gc, gm, gc->mel_win.data(), m_len, language_slot, /*dumps=*/false, win_out, T_win, D);
             st != TRANSCRIBE_OK) {
             return st;
         }

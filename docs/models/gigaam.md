@@ -180,3 +180,15 @@ runtime contract.
 that it transcribes the five languages listed in
 [its section](#gigaam-multilingual-large-ctc). `gigaam-v4-e2e-rnnt` has
 them too, and transcribes Russian and English.
+
+## GigaAM Multilingual-v2 E2E RNN-T
+
+The offline E2E head produces cased, punctuated text. Set the language code
+to condition the encoder, for example `--language kk` for Kazakh or
+`--language hy` for Armenian. Omitting the flag selects the checkpoint's
+default embedding. The model accepts 21 language codes.
+
+```sh
+uv run --project scripts/envs/gigaam-v4 scripts/convert-gigaam-v4.py ai-sage/GigaAM-Multilingual-v2
+build/bin/transcribe-cli -m models/gigaam-multilingual-v2-e2e-rnnt/gigaam-multilingual-v2-e2e-rnnt-F32.gguf --language kk speech.wav
+```

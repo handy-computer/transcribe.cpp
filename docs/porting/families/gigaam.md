@@ -475,3 +475,34 @@ is 6 words over the reference (+0.01pp): 24 of the 25 utterances that
 differ are longer than 25 s, where C++ decodes in windows and the
 reference decodes the whole clip. `gigaam-v3-e2e-rnnt` Q8_0 is 5.35% on
 FLEURS ru.
+
+## Multilingual-v2 E2E RNN-T
+
+The checkpoint sets the default activation to SwishR (SwishL in ConvNeXt).
+Slot 0 supplies the no-hint embedding. An explicit language uses its
+one-based index in `stt.gigaam.language.codes`. Six FiLM projections
+condition the encoder after global layers 3, 7, 11, 15, 19 and 23.
+A residual MLP fuses the final frames with their language embedding.
+The E2E head permits three emissions per encoder frame. Offline batches
+use the Zapformer per-utterance path.
+
+| Capability | Validation |
+| --- | --- |
+| Explicit language | Russian golden tensors and transcript, Kazakh FLEURS transcripts |
+| Omitted language | English golden tensors and transcript, Kazakh FLEURS transcripts |
+| Offline batch | Public ABI checks batched transcripts against serial runs |
+| Unsupported language | Public ABI checks `TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE` |
+| Streaming and raw head | Outside the offline E2E port |
+
+The reference is the checkpoint's own `modeling_gigaam.py`. The converter
+and reference share the pinned snapshot and the GigaAM-v4 Python environment.
+
+```sh
+variant=gigaam-multilingual-v2-e2e-rnnt
+uv run --project scripts/envs/gigaam-v4 scripts/convert-gigaam-v4.py ai-sage/GigaAM-Multilingual-v2
+cmake -S . -B build -DTRANSCRIBE_ENABLE_VALIDATION_HOOKS=ON -DTRANSCRIBE_BUILD_REAL_MODEL_TESTS=ON
+cmake --build build --config Release --target transcribe-cli transcribe_gigaam_smoke transcribe_gigaam_multilingual_v2_smoke
+uv run scripts/validate.py all --family gigaam --variant "$variant" --report
+TRANSCRIBE_GIGAAM_MULTILINGUAL_V2_GGUF="models/$variant/$variant-F32.gguf" \
+  ctest --test-dir build -C Release -R '^transcribe_gigaam_(smoke|multilingual_v2_smoke)$' --no-tests=error --output-on-failure
+```
