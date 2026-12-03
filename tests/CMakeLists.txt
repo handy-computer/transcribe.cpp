@@ -1843,6 +1843,22 @@ transcribe_apply_warnings(transcribe_gigaam_stream_frontend_unit)
 add_test(NAME transcribe_gigaam_stream_frontend_unit COMMAND transcribe_gigaam_stream_frontend_unit)
 
 # -----------------------------------------------------------------------------
+# GigaAM-v4 streaming encoder: one chunk equals the offline graph
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_gigaam_stream_encoder_unit
+    gigaam_stream_encoder_unit.cpp)
+
+target_link_libraries(transcribe_gigaam_stream_encoder_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_gigaam_stream_encoder_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_gigaam_stream_encoder_unit)
+
+add_test(NAME transcribe_gigaam_stream_encoder_unit COMMAND transcribe_gigaam_stream_encoder_unit)
+
+# -----------------------------------------------------------------------------
 # Tokenizer decode-only mode unit test
 # -----------------------------------------------------------------------------
 #
