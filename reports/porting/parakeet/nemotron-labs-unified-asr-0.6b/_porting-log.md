@@ -233,3 +233,42 @@ Uploaded to the private repo `handy-computer/nemotron-labs-unified-asr-0.6b-gguf
 seeded with `scripts/catalog/new_record.py` so `modal_sweep.py` resolves the
 slug; `catalog/check.py` still reports it incomplete (no speed rows, no
 `scripts/hf_cards/` card) until Stages 6-8.
+
+## Stage 6 bench
+
+Profile `asr-publication-v2`; `uv run scripts/bench/run.py --profile --models nemotron-labs-unified-asr-0.6b`
+at 205af375 (fresh checkout on the rig; Release, `-DTRANSCRIBE_VULKAN=ON
+-DTRANSCRIBE_BUILD_TOOLS=ON -DTRANSCRIBE_USE_SYSTEM_BLAS=ON`; Q8_0/Q4_K_M
+copied from the converted set, hashes match). Ingested with
+`scripts/catalog/ingest_perf.py` + `render.py`.
+
+| Rig | State |
+| --- | --- |
+| AMD Ryzen 7 PRO 4750U (cpu, vulkan) | covered: 8/8 cells, thermally gated (Tctl < 55 C) |
+| Apple M4 Max (cpu, metal) | INCOMPLETE — pending (machine busy with other work) |
+| Apple M4 base (cpu, metal; profile target, model is under its 5 GiB cap) | INCOMPLETE — pending (no rig configured here) |
+
+Ryzen 4750U xRT (compute), 3 iterations after 1 warmup:
+
+| Backend | Quant | jfk | dots |
+| --- | --- | ---: | ---: |
+| cpu | Q8_0 | 13.79 | 11.93 |
+| cpu | Q4_K_M | 15.38 | 14.24 |
+| vulkan | Q8_0 | 23.46 | 23.41 |
+| vulkan | Q4_K_M | 22.18 | 22.56 |
+
+Streaming: the bench tooling (`transcribe-bench`, `scripts/bench/run.py`,
+profile `streaming_samples`) has no buffered-streaming cell, so no catalog
+row. Ad-hoc on the 4750U, Q8_0, `samples/dots.wav` (35.3 s), `transcribe-cli
+--stream-chunk-ms 500 --language en`, 4 runs each (spread < 0.5%), processing
+time excluding load:
+
+| Backend | (L, C, R) | Processing | xRT | Per-chunk compute vs chunk |
+| --- | --- | ---: | ---: | --- |
+| cpu | 70/13/13 (2.08 s) | 14.2 s | 2.5 | ~0.42 s per 1.04 s chunk |
+| cpu | 70/7/7 (1.12 s) | 23.7 s | 1.5 | ~0.38 s per 0.56 s chunk |
+| vulkan | 70/13/13 (2.08 s) | 8.3 s | 4.3 | ~0.24 s per 1.04 s chunk |
+| vulkan | 70/7/7 (1.12 s) | 14.9 s | 2.4 | ~0.24 s per 0.56 s chunk |
+
+Each chunk re-encodes the whole 5.6 s left + chunk + right window, so cost
+scales with 1/C; both settings keep up with real time on both backends.
