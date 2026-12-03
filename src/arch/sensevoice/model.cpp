@@ -103,6 +103,9 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_languages_kv(loader.gguf(), *m); st != TRANSCRIBE_OK) {
         return st;
     }
+    // "auto" selects the <|auto|> prefix row, same as a null hint
+    // (resolve_lid_idx); accept it at the generic language gate.
+    m->set_language_aliases({ "auto" });
 
     if (auto st = m->tok.load(loader.gguf()); st != TRANSCRIBE_OK) {
         return st;

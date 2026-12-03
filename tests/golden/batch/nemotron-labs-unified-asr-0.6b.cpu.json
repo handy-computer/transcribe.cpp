@@ -1,0 +1,15 @@
+{
+  "model": "models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-F32.gguf",
+  "backend": "cpu",
+  "language": "en",
+  "texts": {
+    "samples/jfk.wav": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+    "samples/fleurs-fr.wav": "L'accident a eu lieu en terrain montagneux et il semblerait que cela ait été causé par un incendie malveillant.",
+    "samples/fleurs-es.wav": "Fue tanta la cantidad de gente que se concentró que no todos pudieron acceder al funeral en la plaza de San Pedro.",
+    "samples/fleurs-de.wav": "Er griff auch alles an, was ins Wasser kam. Selbst ein großer Dinosaurier wie der T-Rex war ihm nicht gewachsen.",
+    "samples/fleurs-en.wav": "However, due to the slow communication channels, styles in the west could lag behind by 25 to 30 years.",
+    "samples/fleurs-ru.wav": "В различных местах Рима были установлены большие телевизионные экраны, с помощью которых люди могли наблюдать за церемонией.",
+    "samples/ja-long.wav": "Perishwa takisatni modo de Konyano Ko Kasunokao Mikiyameshi Kono Senkyosen de Jimungasumbeki Michigaru Kado Kao Handan Suto Novemashtata Nochini Senkyosen Poli Ichigas Niju Jin South Carolina Shunisen Nichbas Novemashta",
+    "samples/ru-long-padded.wav": "Начиная с 1988 года урны для избирательных бюллетений должны быть прозрачными, чтобы избиратели и наблюдатели могли убедиться в том, что в начале голосования внутри нет конвертов и что к ним не добавлены какие-либо другие конверты, кроме конвертов тех людей, которых допустили к участию в голосовании и голоса которых подсчитали надлежащим образом."
+  }
+}

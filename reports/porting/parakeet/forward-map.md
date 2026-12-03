@@ -145,3 +145,14 @@ Subsampler pointwise bias is masked on padded frames via
 Global TDT budget uses the existing implementation. Gate tensors cover mel,
 subsampler, positional encoding, blocks 0/12/23, block-0 residual stages,
 encoder final, blank embedding, LSTM states and first joint logits.
+
+- **`nemotron-labs-unified-asr-0.6b`**: 24 layers, d_model=1024, n_mels=128,
+  `use_bias=true`, plain RNN-T head (vocab 4095), 128-slot language prompt
+  (118 dictionary keys, auto=127) on the `nemotron-3.5-asr-streaming-0.6b`
+  prompt path. The GGUF keeps `chunked_limited_with_rc` with the
+  parakeet-unified-en `(L, C, R)` menu: offline is full attention up to
+  120 s, buffered streaming re-runs the encoder per `[left | chunk | right]`
+  window with the prompt applied to the whole window. `conv_context_style=dcc`
+  is never read at inference. Long-clip tensor coverage uses
+  `samples/ru-long-padded.wav` (3392 mel frames, 424 encoder frames on both
+  sides).

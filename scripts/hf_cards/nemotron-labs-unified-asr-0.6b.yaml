@@ -1,0 +1,34 @@
+# Spec for the HF README of handy-computer/nemotron-labs-unified-asr-0.6b-gguf.
+# Prose only; numbers and metadata come from catalog/<variant>.json. See README.md.
+
+# The upstream revision 023ce90 was pinned by the porting PR (#286).
+pin_date: 2026-11-29
+
+# Validation pin for the most recent upload. Updated on each release;
+# older HF revisions carry whatever value was current at their upload time.
+validation:
+  reference: NeMo
+  commit: c19938cd
+  date: 2026-12-03
+
+pipeline_tag: automatic-speech-recognition
+tags:
+  - gguf
+  - transcribe.cpp
+  - asr
+  - speech-to-text
+  - parakeet
+  - fastconformer
+  - rnnt
+  - streaming
+  - multilingual
+
+summary: |
+  Multilingual speech-to-text covering 25 European languages, with punctuation and capitalization. A FastConformer encoder with a language-prompt-conditioned RNN-T decoder, trained as a unified streaming/offline model. The source language is selected per call (--language de, fr, ...) or left to the model (auto). This port runs both offline and buffered streaming modes. Does not translate.
+
+wer:
+  notes: |
+    Greedy RNN-T decoding, no external LM. NeMo reference baseline on the same
+    manifest: 1.70%. NVIDIA's self-reported number on the same split is 1.38%; it is
+    scored with the Open ASR Leaderboard normalizer, which counts joined and split
+    compounds as matches, and the same NeMo output scores 1.38% under it.

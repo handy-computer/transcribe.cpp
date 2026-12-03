@@ -7,6 +7,7 @@
 #include "transcribe-backend.h"
 #include "transcribe-session.h"
 
+#include <cstring>
 #include <utility>
 
 transcribe_model::~transcribe_model() = default;
@@ -89,6 +90,30 @@ void transcribe_model::set_translate_target_languages(std::vector<std::string> l
 
 void transcribe_model::set_translation_pairs(std::vector<std::string> pairs) {
     translation_pair_storage_ = std::move(pairs);
+}
+
+void transcribe_model::set_language_aliases(std::vector<std::string> aliases) {
+    language_alias_storage_ = std::move(aliases);
+}
+
+bool transcribe_model::accepts_language(const char * lang) const {
+    if (caps.n_languages <= 0 || caps.languages == nullptr) {
+        return true;
+    }
+    if (lang == nullptr) {
+        return false;
+    }
+    for (int i = 0; i < caps.n_languages; ++i) {
+        if (caps.languages[i] != nullptr && std::strcmp(caps.languages[i], lang) == 0) {
+            return true;
+        }
+    }
+    for (const auto & alias : language_alias_storage_) {
+        if (alias == lang) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool transcribe_model::allows_translation_pair(const char * src, const char * dst) const {

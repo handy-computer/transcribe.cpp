@@ -47,6 +47,22 @@ namespace transcribe::parakeet {
 // per-head decoder dispatch in run().
 enum class HeadKind { TDT, RNNT, CTC };
 
+// Long-form local attention window, in encoder frames each side: NeMo's
+// rel_pos_local_attn [256, 256], the long-audio mode NVIDIA documents for
+// the family. Full-attention (Regular) GGUFs run it on every clip (it covers
+// clips up to 256 frames exactly); chunked_limited_with_rc (unified) GGUFs
+// run it offline above kOfflineFullAttentionMaxSeconds.
+constexpr int kLongformAttContext = 256;
+
+// Offline full-attention limit for chunked_limited_with_rc (unified)
+// GGUFs, in seconds of audio: longer offline clips run the
+// kLongformAttContext window (rationale and measurements at
+// parse_full_attention_max_seconds in model.cpp;
+// TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S overrides it per run). It also
+// caps one buffered-streaming window (left + chunk + right), which every
+// chunk re-encodes with full attention.
+constexpr double kOfflineFullAttentionMaxSeconds = 120.0;
+
 struct ParakeetHParams {
     HeadKind head_kind = HeadKind::TDT;
 

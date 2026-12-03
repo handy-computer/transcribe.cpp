@@ -84,11 +84,12 @@ struct cli_args {
     // nemotron-speech-streaming-en-0.6b settings. Set by
     // --stream-att-right N. Ignored when stream_chunk_ms == 0.
     int stream_att_right     = -1;
-    // Parakeet buffered streaming (parakeet-unified-en-0.6b): override
-    // the (L, C, R) attention context tuple in milliseconds. -1 = use
-    // the model's default (highest-accuracy row of the training menu).
-    // Frame-aligned: the lib rounds each value down to the nearest
-    // post-subsample frame (80ms at 4x subsampling). Ignored when
+    // Parakeet buffered streaming (parakeet-unified-en-0.6b,
+    // nemotron-labs-unified-asr-0.6b): override the (L, C, R) attention
+    // context tuple in milliseconds. -1 = use the model's default
+    // (highest-accuracy row of the training menu). Each value must be an
+    // exact multiple of the 80 ms encoder frame (chunk >= 80 ms); tuples
+    // outside the training menu are accepted. Ignored when
     // stream_chunk_ms == 0 or when the model is not buffered-streaming.
     int stream_buf_left_ms   = -1;
     int stream_buf_chunk_ms  = -1;

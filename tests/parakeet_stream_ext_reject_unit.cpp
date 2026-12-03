@@ -7,8 +7,10 @@
 //
 //   -1     "use the model default for this field"
 //   < -1   caller bug; transcribe_stream_begin returns INVALID_ARG
-//    0     a real requested value (when 0 is in the model's menu)
-//   > 0    must be exact (frame multiple) / in-menu; otherwise INVALID_ARG
+//    0     a real requested value (left/right; the buffered chunk must be >= 1 frame)
+//   > 0    cache-aware: must be in the menu; buffered: must be an exact frame
+//          multiple (off-menu tuples are accepted) and left + chunk + right
+//          must fit the 120 s window cap; otherwise INVALID_ARG
 //
 // Two paths use this rule:
 //
@@ -221,12 +223,73 @@ void test_buffered_zero_is_real_value() {
     transcribe_model_free(model);
 }
 
+// Buffered tuples outside the training menu run as requested (NeMo's
+// buffered loop accepts any context; the unified cards recommend off-menu
+// rows such as 70/2/5 frames). chunk = 0 and windows past the 120 s cap are
+// rejected. The toy encoder cannot run compute, so feeding an off-menu
+// tuple is covered by parakeet_unified_real_smoke (70/3/5).
+void test_buffered_off_menu_accepted_chunk_zero_rejected() {
+    struct transcribe_model *   model = nullptr;
+    struct transcribe_session * ctx   = nullptr;
+    if (!load_and_init("tokenizer_minimal_streaming_buffered.gguf", &model, &ctx)) {
+        return;
+    }
+    transcribe_session_free(ctx);
+
+    transcribe_run_params rp;
+    transcribe_run_params_init(&rp);
+
+    // Fresh session per begin so each request starts from IDLE.
+    auto begin = [&](int32_t L, int32_t C, int32_t R, bool * stayed_idle) {
+        struct transcribe_session * s = nullptr;
+        if (transcribe_session_init(model, nullptr, &s) != TRANSCRIBE_OK || s == nullptr) {
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        transcribe_parakeet_buffered_stream_ext ext;
+        transcribe_parakeet_buffered_stream_ext_init(&ext);
+        ext.left_ms  = L;
+        ext.chunk_ms = C;
+        ext.right_ms = R;
+        transcribe_stream_params sp;
+        transcribe_stream_params_init(&sp);
+        sp.family                  = &ext.ext;
+        const transcribe_status st = transcribe_stream_begin(s, &rp, &sp);
+        if (stayed_idle != nullptr) {
+            *stayed_idle = transcribe_stream_get_state(s) == TRANSCRIBE_STREAM_IDLE;
+        }
+        transcribe_session_free(s);
+        return st;
+    };
+
+    // frame_ms = 1 on this fixture: ms == frames. R=5, L=30, C=3 and L=0
+    // are all outside the toy menu.
+    CHECK(begin(70, 2, 5, nullptr) == TRANSCRIBE_OK);
+    CHECK(begin(30, 3, 5, nullptr) == TRANSCRIBE_OK);
+    CHECK(begin(0, 1, 0, nullptr) == TRANSCRIBE_OK);
+
+    // chunk = 0 is a pre-flight reject.
+    bool idle = false;
+    CHECK(begin(70, 0, 13, &idle) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(idle);
+
+    // One [left | chunk | right] window is capped at the offline
+    // full-attention limit (120 s); a huge field must be rejected, not
+    // overflow the int32 sample count.
+    idle = false;
+    CHECK(begin(2000000000, 1, 0, &idle) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(idle);
+    CHECK(begin(70, 2000000000, 2000000000, nullptr) == TRANSCRIBE_ERR_INVALID_ARG);
+
+    transcribe_model_free(model);
+}
+
 }  // namespace
 
 int main() {
     test_cache_aware_rejects_sub_sentinel();
     test_buffered_rejects_sub_sentinel();
     test_buffered_zero_is_real_value();
+    test_buffered_off_menu_accepted_chunk_zero_rejected();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "parakeet_stream_ext_reject_unit: %d failures\n", g_failures);

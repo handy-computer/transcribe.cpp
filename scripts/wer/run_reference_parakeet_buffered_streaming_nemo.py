@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 run_reference_parakeet_buffered_streaming_nemo.py — NeMo buffered RNN-T
-streaming batch transcribe for WER on parakeet-unified-en-0.6b.
+streaming batch transcribe for WER on parakeet-unified-en-0.6b and the
+prompt-conditioned nemotron-labs-unified-asr-0.6b.
 
 Mirrors `scripts/wer/run_reference_parakeet_streaming_nemo.py` (which
 drives cache-aware streaming) but runs NeMo's BUFFERED streaming
@@ -11,13 +12,19 @@ examples/asr/asr_chunked_inference/rnnt/speech_to_text_streaming_infer_rnnt.py
 sliding [left | chunk | right] PCM window with chunked_limited_with_rc
 attention; the RNN-T decoder state is carried across chunks.
 
+Prompt-conditioned models get one language-ID index per utterance, applied
+by the model forward to the whole window's encoder output on every chunk,
+as upstream's `target_lang` / `lang_field` does: --language overrides every
+entry; otherwise the entry's `lang` or `language` field is used, and "auto"
+when it names none. The language must be a prompt_dictionary key.
+
 Usage:
     uv run --project scripts/envs/parakeet \\
       scripts/wer/run_reference_parakeet_buffered_streaming_nemo.py \\
         --model /path/to/parakeet-unified-en-0.6b.nemo \\
         --manifest samples/wer/test-clean.512.manifest.jsonl \\
         --out reports/wer/parakeet-unified-buffered-REF.test-clean-512.jsonl \\
-        [--left-secs 5.6 --chunk-secs 1.04 --right-secs 1.04]
+        [--left-secs 5.6 --chunk-secs 1.04 --right-secs 1.04] [--language fr]
 
 Output JSONL is run.py-compatible so scripts/wer/score.py scores it.
 """
@@ -25,6 +32,7 @@ Output JSONL is run.py-compatible so scripts/wer/score.py scores it.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import sys
 import time
@@ -49,6 +57,11 @@ def main() -> int:
                         "~5x speedup over cpu on parakeet-unified buffered "
                         "streaming. Defaults to cpu for reproducibility.")
     p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--language", default=None,
+                   help="Target language (prompt_dictionary key) for every "
+                        "utterance of a prompt-conditioned model. Default: "
+                        "each entry's lang/language field, else 'auto'. "
+                        "Ignored by models without a language prompt.")
     args = p.parse_args()
 
     if not args.manifest.exists():
@@ -62,39 +75,18 @@ def main() -> int:
         torch.set_num_threads(args.torch_threads)
         torch.set_num_interop_threads(1)
 
-    # Reuse the conformer-kwarg drop hack from the offline dumper.
-    # force_regular_att_style=False — unified-en must keep its native
-    # chunked_limited_with_rc style.
+    # Load through the dumper so the model class (incl. the prompt-aware
+    # EncDecRNNTBPEModelWithPrompt) is restored from the .nemo's own config
+    # and the conformer-kwarg drop hack applies. offline_only=False keeps
+    # the native chunked_limited_with_rc style. The hack drops
+    # conv_context_style='dcc', which NeMo stores but never reads at
+    # inference (conformer_encoder.py), so it is inert here.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from dump_reference_parakeet_nemo import _patch_conformer_for_offline
-    _patch_conformer_for_offline(force_regular_att_style=False)
+    from dump_reference_parakeet_nemo import is_prompt_aware, load_model, resolve_prompt_id
 
     print(f"loading: {args.model}")
     t0 = time.monotonic()
-    from nemo.collections.asr.models import ASRModel
-    try:
-        model = ASRModel.from_pretrained(args.model, map_location="cpu")
-    except TypeError as e:
-        if "abstract class" not in str(e):
-            raise
-        from nemo.collections.asr.models.rnnt_bpe_models import EncDecRNNTBPEModel
-        last = e
-        try:
-            model = EncDecRNNTBPEModel.from_pretrained(args.model, map_location="cpu")
-        except Exception as e2:
-            last = e2
-            local = Path(args.model)
-            if local.exists():
-                model = EncDecRNNTBPEModel.restore_from(str(local), map_location="cpu")
-            else:
-                raise last
-    except Exception:
-        local = Path(args.model)
-        if local.exists():
-            from nemo.collections.asr.models.rnnt_bpe_models import EncDecRNNTBPEModel
-            model = EncDecRNNTBPEModel.restore_from(str(local), map_location="cpu")
-        else:
-            raise
+    model = load_model(argparse.Namespace(model=args.model, offline_only=False, att_context=None))
     model.eval()
     if args.device != "cpu":
         model = model.to(args.device)
@@ -169,7 +161,20 @@ def main() -> int:
         left=samples_left, chunk=samples_chunk, right=samples_right,
     )
 
-    def transcribe_one(audio_path: str) -> str:
+    prompt_aware = is_prompt_aware(model)
+    prompt_ids: dict[str, int] = {}
+
+    def prompt_kwargs_for(entry: dict) -> dict:
+        if not prompt_aware:
+            return {}
+        lang = args.language or entry.get("lang") or entry.get("language") or "auto"
+        if lang not in prompt_ids:
+            prompt_ids[lang] = resolve_prompt_id(model, lang)
+            print(f"prompt: target_lang={lang!r} prompt_id={prompt_ids[lang]}")
+        return {"prompt_indices": torch.tensor([prompt_ids[lang]], dtype=torch.long,
+                                               device=args.device)}
+
+    def transcribe_one(audio_path: str, prompt_kwargs: dict) -> str:
         pcm, sr = sf.read(audio_path, dtype="float32", always_2d=False)
         if pcm.ndim > 1:
             pcm = pcm.mean(axis=1)
@@ -214,6 +219,7 @@ def main() -> int:
                 encoder_output, encoder_output_len = model(
                     input_signal=buffer.samples,
                     input_signal_length=buffer.context_size_batch.total(),
+                    **prompt_kwargs,
                 )
                 encoder_output = encoder_output.transpose(1, 2)
                 encoder_context = buffer.context_size.subsample(
@@ -224,7 +230,7 @@ def main() -> int:
                 )
                 encoder_output_chunk = encoder_output[:, encoder_context.left:]
 
-                chunk_batched_hyps, _, state = decoding_computer(
+                decode_out = decoding_computer(
                     x=encoder_output_chunk,
                     out_len=torch.where(
                         is_last_chunk_batch,
@@ -234,6 +240,8 @@ def main() -> int:
                     prev_batched_state=state,
                     multi_biasing_ids=None,
                 )
+                # NeMo 2.8 returns (hyps, alignments, state); NeMo 3.1 returns (hyps, state).
+                chunk_batched_hyps, state = decode_out[0], decode_out[-1]
                 if current_batched_hyps is None:
                     current_batched_hyps = chunk_batched_hyps
                 else:
@@ -244,9 +252,11 @@ def main() -> int:
                 right_sample = min(right_sample + context_samples.chunk,
                                    audio_tensor.shape[1])
 
-        hyps_view = batched_hyps_to_hypotheses(
-            current_batched_hyps, None, batch_size=1
-        )
+        # NeMo 2.8: (batched_hyps, alignments, batch_size); NeMo 3.1 dropped alignments.
+        if 'alignments' in inspect.signature(batched_hyps_to_hypotheses).parameters:
+            hyps_view = batched_hyps_to_hypotheses(current_batched_hyps, None, batch_size=1)
+        else:
+            hyps_view = batched_hyps_to_hypotheses(current_batched_hyps, batch_size=1)
         if not hyps_view or hyps_view[0].y_sequence is None:
             return ""
         ids = [int(x) for x in hyps_view[0].y_sequence.tolist()]
@@ -273,6 +283,7 @@ def main() -> int:
                 "left_secs":  float(args.left_secs),
                 "chunk_secs": float(args.chunk_secs),
                 "right_secs": float(args.right_secs),
+                "target_lang": (args.language if prompt_aware else None),
             },
         }) + "\n")
         fout.flush()
@@ -282,7 +293,7 @@ def main() -> int:
             audio = entry.get("audio") or entry.get("audio_filepath")
             t0 = time.monotonic()
             try:
-                text = transcribe_one(audio)
+                text = transcribe_one(audio, prompt_kwargs_for(entry))
                 err = None
             except Exception as e:
                 text = ""

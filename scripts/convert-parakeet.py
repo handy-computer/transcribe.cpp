@@ -379,6 +379,46 @@ VARIANT_PROFILES: dict[str, dict] = {
         "license_name": "nvidia-open-model-license",
         "license_link": "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
     },
+    # Multilingual unified FastConformer-RNN-T with a 128-d one-hot
+    # language prompt (same EncDecRNNTBPEModelWithPrompt class as the
+    # nemotron-3.5 sibling). Vocab is 4095; the prompt dictionary carries
+    # 118 keys including aliases and auto=127. Like parakeet-unified-en-0.6b
+    # the GGUF keeps the native chunked_limited_with_rc style and its
+    # (L, C, R) menu: offline runs full attention up to 120 s (matching
+    # NeMo; the runtime's [256, 256] window above) and the runtime
+    # advertises buffered streaming with the language prompt applied per
+    # chunk.
+    "nemotron-labs-unified-asr-0.6b": {
+        "variant": "nemotron-labs-unified-asr-0.6b",
+        "display_name": "Nemotron Labs Unified ASR",
+        "version": "v1",
+        "size_label": "0.6B",
+        "basename": "parakeet-rnnt",
+        "head_kind": "rnnt",
+        "expected_vocab_size": 4095,
+        # The card's 25 languages, as the bare codes its examples pass
+        # (target_lang="de"). The 118-key prompt dictionary is inherited
+        # from nemotron-3.5; only the slots these codes select (plus auto)
+        # carry trained prompt-kernel columns. Region keys on the same slot
+        # ("en-US", "fr-FR", "de-DE", ...) and "auto" are accepted at run
+        # time as unadvertised aliases (prompt_language_aliases in
+        # src/arch/parakeet/model.cpp). Keys on other slots are rejected:
+        # "es-ES" is slot 2, an untrained column, not the Spanish slot 3.
+        "languages": [
+            "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de",
+            "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk",
+            "sl", "es", "sv", "ru", "uk",
+        ],
+        # Transcribes without a hint (the trained auto prompt slot 127),
+        # like v3. No <lang-XX> pieces, so transcribe_detected_language
+        # stays empty.
+        "lang_detect": True,
+        "has_prompt": True,
+        "hf_revision": "023ce907267a09a308a5cb69239447cb3d0c1597",
+        "license": "other",
+        "license_name": "openmdw-1.1",
+        "license_link": "https://openmdw.ai/license/1-1/",
+    },
     # 0.6B multilingual cache-aware streaming RNN-T. Same FastConformer
     # encoder as the English predecessor (24L / d_model=1024 / 8h /
     # kernel=9 / subsampling=8) plus a top-level prompt MLP that
@@ -1657,6 +1697,24 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     elif profile.get("source_format") == "hf_safetensors":
         model = load_hf_safetensors_model(model_spec, revision or profile.get("hf_revision"))
     else:
+        # A profile's pinned revision must be honoured when the caller
+        # passes a repo id; otherwise NeMo resolves the default branch and
+        # can silently convert a different checkpoint.
+        pinned = revision or profile.get("hf_revision")
+        if pinned and not Path(model_spec).exists() and "/" in model_spec and not model_spec.endswith(".nemo"):
+            from huggingface_hub import hf_hub_download, list_repo_files
+            # NeMo repos usually ship <repo-name>.nemo; fall back to the
+            # repo's only .nemo when the name differs.
+            filename = f"{model_spec.split('/')[-1]}.nemo"
+            nemo_files = [f for f in list_repo_files(model_spec, revision=pinned) if f.endswith(".nemo")]
+            if filename not in nemo_files:
+                if len(nemo_files) != 1:
+                    raise SystemExit(
+                        f"error: {model_spec}@{pinned} has {len(nemo_files)} .nemo files "
+                        f"({nemo_files}); pass the .nemo path explicitly")
+                filename = nemo_files[0]
+            model_spec = str(hf_hub_download(model_spec, filename, revision=pinned))
+            print(f"[revision] resolved pinned .nemo: {model_spec}")
         model = load_nemo_model(model_spec, prefer_direct=prefer_direct)
 
     config = OmegaConf.to_container(model.cfg, resolve=True)
@@ -2256,8 +2314,8 @@ def main(argv: list[str]) -> int:
         "--revision",
         type=str,
         default=None,
-        help="HF revision for HF-safetensors or Fermion variants; "
-             "defaults to the profile's pinned revision.",
+        help="HF revision for NeMo .nemo, HF-safetensors or Fermion "
+             "variants; defaults to the profile's pinned revision.",
     )
     args = p.parse_args(argv[1:])
 

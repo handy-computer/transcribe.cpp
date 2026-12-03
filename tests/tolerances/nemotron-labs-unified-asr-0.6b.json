@@ -1,0 +1,80 @@
+{
+  "_comment": [
+    "Finalized for nemotron-labs-unified-asr-0.6b against the NeMo 2.8.0rc0 oracle at git pin 6967f48fda2a, F32 CPU, four cases.",
+    "Checkpoint producer is NeMo 3.1.0+7be3e2bf6; the in-tree pinned reference runtime is 2.8.0rc0.",
+    "The GGUF keeps the native chunked_limited_with_rc style, whose offline mode is full attention up to 120 s (the [256, 256] window above; every golden case is shorter), so the oracle runs the native style with no dump_args (it used --offline-only --att-context 256,256 while the PR forced 'regular').",
+    "The long case uses samples/ru-long-padded.wav (3392 mel frames) so both sides produce 424 encoder frames and every long-form activation is value-compared.",
+    "Conv-heavy FastConformer intermediates carry larger CPU drift (pre_encode, block 0/12); output-adjacent tensors stay tight.",
+    "Positional table: both sides dump 2T-1 rows under full attention; shape_optional is kept as a guard and skips value comparison only when shapes differ.",
+    "AArch64 (GB10) CPU drift on the French case reaches 1.004e-3 in prompted encoder output; budget widened to 2e-3 with mean held at 4e-5.",
+    "Native-style oracle on M4 Max CPU (1 thread): enc.block.12.out reaches 1.011 on jfk (p99 |ref| ~31); budget widened to 1.2 with mean held at 6e-3. Output-adjacent tensors are unchanged (enc.final <= 1.7e-4, enc.prompted <= 1.02e-3)."
+  ],
+  "enc.mel.in": {
+    "max_abs": 0.001,
+    "mean_abs": 1e-05
+  },
+  "enc.pos_emb": {
+    "shape_optional": true,
+    "max_abs": 0.0005,
+    "mean_abs": 1e-05,
+    "_comment": [
+      "Full attention: both sides dump 2T-1 rows (275/255/243/847 on the four cases) and are value-compared."
+    ]
+  },
+  "enc.pre_encode.out": {
+    "max_abs": 0.2,
+    "mean_abs": 0.01
+  },
+  "enc.block.0.out": {
+    "max_abs": 0.05,
+    "mean_abs": 0.003
+  },
+  "enc.block.12.out": {
+    "max_abs": 1.2,
+    "mean_abs": 0.006
+  },
+  "enc.block.23.out": {
+    "max_abs": 0.0003,
+    "mean_abs": 6e-06
+  },
+  "enc.final": {
+    "max_abs": 0.0003,
+    "mean_abs": 6e-06
+  },
+  "enc.prompted": {
+    "max_abs": 0.002,
+    "mean_abs": 4e-05
+  },
+  "dec.enc_out": {
+    "max_abs": 0.0003,
+    "mean_abs": 6e-06
+  },
+  "dec.enc_out_prompted": {
+    "max_abs": 0.002,
+    "mean_abs": 4e-05
+  },
+  "dec.embed.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-06
+  },
+  "dec.lstm.0.h.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.lstm.0.c.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.lstm.1.h.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.lstm.1.c.0": {
+    "max_abs": 1e-06,
+    "mean_abs": 1e-07
+  },
+  "dec.joint.0": {
+    "max_abs": 0.001,
+    "mean_abs": 0.0005
+  }
+}

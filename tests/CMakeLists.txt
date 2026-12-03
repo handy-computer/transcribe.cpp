@@ -603,9 +603,11 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/corrupt_magic.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_v3.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_prompt.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_streaming.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_streaming_cache_aware.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_streaming_buffered.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_prompt_buffered.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_cohere_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_granite5_ctc_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_minimal.gguf
@@ -778,6 +780,39 @@ if(TRANSCRIBE_UV)
         COMMAND transcribe_stream_capability_unit)
     set_tests_properties(transcribe_stream_capability_unit PROPERTIES
         SKIP_RETURN_CODE 77)
+
+    # -------------------------------------------------------------------------
+    # Source-language gate on a prompt-conditioned parakeet model
+    # -------------------------------------------------------------------------
+    #
+    # Toy one-hot language prompt fixture: unadvertised family aliases
+    # ("en-US", "English", "auto") pass the generic gate on run and
+    # run_batch; a dictionary key on an unadvertised slot ("es-ES") and
+    # unknown codes are UNSUPPORTED_LANGUAGE.
+    add_executable(transcribe_parakeet_prompt_language_unit
+        parakeet_prompt_language_unit.cpp)
+    target_link_libraries(transcribe_parakeet_prompt_language_unit PRIVATE transcribe)
+    target_compile_definitions(transcribe_parakeet_prompt_language_unit PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_parakeet_prompt_language_unit)
+    add_dependencies(transcribe_parakeet_prompt_language_unit fixtures)
+    add_test(NAME transcribe_parakeet_prompt_language_unit
+        COMMAND transcribe_parakeet_prompt_language_unit)
+
+    # Unified (chunked_limited_with_rc + prompt) gates: stream_begin language
+    # gate, the offline full-attention switch and its env override, and
+    # batch == serial routing past the switch. Reaches internal parakeet
+    # helpers, so it includes src/.
+    add_executable(transcribe_parakeet_unified_gate_unit
+        parakeet_unified_gate_unit.cpp)
+    target_link_libraries(transcribe_parakeet_unified_gate_unit PRIVATE transcribe ggml)
+    target_include_directories(transcribe_parakeet_unified_gate_unit PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_compile_definitions(transcribe_parakeet_unified_gate_unit PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_parakeet_unified_gate_unit)
+    add_dependencies(transcribe_parakeet_unified_gate_unit fixtures)
+    add_test(NAME transcribe_parakeet_unified_gate_unit
+        COMMAND transcribe_parakeet_unified_gate_unit)
 
     # -------------------------------------------------------------------------
     # Parakeet streaming extension sentinel-reject regression
@@ -1090,6 +1125,33 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     add_test(NAME transcribe_parakeet_buffered_stream_eos_smoke
         COMMAND transcribe_parakeet_buffered_stream_eos_smoke)
     set_tests_properties(transcribe_parakeet_buffered_stream_eos_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
+    # Unified-model offline switch (batch == serial around the full-attention
+    # limit) and an off-menu buffered tuple; skips without the unified model.
+    add_executable(transcribe_parakeet_unified_real_smoke
+        parakeet_unified_real_smoke.cpp)
+    target_link_libraries(transcribe_parakeet_unified_real_smoke
+        PRIVATE transcribe transcribe-common-example)
+    target_compile_definitions(transcribe_parakeet_unified_real_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_parakeet_unified_real_smoke)
+    add_test(NAME transcribe_parakeet_unified_real_smoke
+        COMMAND transcribe_parakeet_unified_real_smoke)
+    set_tests_properties(transcribe_parakeet_unified_real_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
+    # SenseVoice "auto" alias at the generic language gate.
+    add_executable(transcribe_sensevoice_language_gate_smoke
+        sensevoice_language_gate_smoke.cpp)
+    target_link_libraries(transcribe_sensevoice_language_gate_smoke
+        PRIVATE transcribe transcribe-common-example)
+    target_compile_definitions(transcribe_sensevoice_language_gate_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_sensevoice_language_gate_smoke)
+    add_test(NAME transcribe_sensevoice_language_gate_smoke
+        COMMAND transcribe_sensevoice_language_gate_smoke)
+    set_tests_properties(transcribe_sensevoice_language_gate_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
 endif()
 

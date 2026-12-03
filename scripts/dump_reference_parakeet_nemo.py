@@ -39,6 +39,7 @@ The decode command also writes transcript.json as a behavioral artifact.
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import sys
 from pathlib import Path
@@ -248,12 +249,18 @@ def load_model(args: argparse.Namespace):
     att_context = getattr(args, "att_context", None)
     if att_context:
         left, right = (int(x) for x in att_context.split(","))
-        style = str(getattr(model.cfg.encoder, "att_context_style", "regular"))
+        style = att_context_style(model)
         if style != "regular":
             raise SystemExit(f"--att-context applies to regular-style encoders; this one is {style!r}")
         print(switch_attention(model, left, right))
     return model
 
+
+
+def att_context_style(model) -> str:
+    """Effective style after the offline patch, not the stale checkpoint cfg."""
+    return str(getattr(model.encoder, "att_context_style",
+                       getattr(model.cfg.encoder, "att_context_style", "regular")))
 
 
 def switch_attention(model, left: int, right: int) -> str:
@@ -1153,6 +1160,21 @@ def cmd_buffered_streaming(args: argparse.Namespace) -> int:
     # The TDT decode driver exposed by NeMo for buffered streaming.
     decoding_computer = model.decoding.decoding.decoding_computer
 
+    # Prompt-conditioned models (nemotron-labs-unified-asr-0.6b): NeMo's
+    # buffered loop (speech_to_text_streaming_infer_rnnt.py, target_lang)
+    # passes one language index per utterance to the model forward, which
+    # applies the prompt kernel to the WHOLE [left | chunk | right] window's
+    # encoder output, once per chunk, before the left frames are sliced off.
+    # The index is constant across chunks. NeMo 2.8 names the kwarg
+    # `prompt_indices`; newer NeMo keeps it as a deprecated alias of
+    # `language_prompt_indices`.
+    prompt_kwargs: dict[str, Any] = {}
+    prompt_id = None
+    if is_prompt_aware(model):
+        prompt_id = resolve_prompt_id(model, args.language)
+        prompt_kwargs["prompt_indices"] = torch.tensor([prompt_id], dtype=torch.long)
+        print(f"prompt: target_lang={args.language!r} prompt_id={prompt_id}")
+
     source = make_source(
         args=args, audio_path=audio_path, n_samples=pcm.size, sample_rate=sr, arch=arch
     )
@@ -1166,6 +1188,9 @@ def cmd_buffered_streaming(args: argparse.Namespace) -> int:
         "samples_chunk": int(samples_chunk),
         "samples_right": int(samples_right),
     }
+    if prompt_id is not None:
+        source["buffered_streaming"]["target_lang"] = str(args.language)
+        source["buffered_streaming"]["prompt_id"] = int(prompt_id)
     print(
         f"buffered streaming: (L,C,R)_frames=[{left_frames}, {chunk_frames}, {right_frames}] "
         f"= [{samples_left}, {samples_chunk}, {samples_right}] samples "
@@ -1312,6 +1337,7 @@ def cmd_buffered_streaming(args: argparse.Namespace) -> int:
             encoder_output, encoder_output_len = model(
                 input_signal=buffer.samples,
                 input_signal_length=buffer.context_size_batch.total(),
+                **prompt_kwargs,
             )
             encoder_output = encoder_output.transpose(1, 2)  # (B, T_enc, D)
             encoder_context = buffer.context_size.subsample(
@@ -1344,7 +1370,7 @@ def cmd_buffered_streaming(args: argparse.Namespace) -> int:
                     f"buffered_streaming.{cap_name}",
                 )
 
-            chunk_batched_hyps, _, state = decoding_computer(
+            decode_out = decoding_computer(
                 x=encoder_output_chunk,
                 out_len=torch.where(
                     is_last_chunk_batch,
@@ -1354,6 +1380,8 @@ def cmd_buffered_streaming(args: argparse.Namespace) -> int:
                 prev_batched_state=state,
                 multi_biasing_ids=None,
             )
+            # NeMo 2.8 returns (hyps, alignments, state); NeMo 3.1 returns (hyps, state).
+            chunk_batched_hyps, state = decode_out[0], decode_out[-1]
             if current_batched_hyps is None:
                 current_batched_hyps = chunk_batched_hyps
             else:
@@ -1367,9 +1395,11 @@ def cmd_buffered_streaming(args: argparse.Namespace) -> int:
             from nemo.collections.asr.parts.utils.rnnt_utils import (
                 batched_hyps_to_hypotheses,
             )
-            hyps_view = batched_hyps_to_hypotheses(
-                current_batched_hyps, None, batch_size=1
-            )
+            # NeMo 2.8: (batched_hyps, alignments, batch_size); NeMo 3.1 dropped alignments.
+            if 'alignments' in inspect.signature(batched_hyps_to_hypotheses).parameters:
+                hyps_view = batched_hyps_to_hypotheses(current_batched_hyps, None, batch_size=1)
+            else:
+                hyps_view = batched_hyps_to_hypotheses(current_batched_hyps, batch_size=1)
             tokens_so_far: list[int] = []
             if hyps_view and getattr(hyps_view[0], "y_sequence", None) is not None:
                 tokens_so_far = [int(x) for x in hyps_view[0].y_sequence.tolist()]

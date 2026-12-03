@@ -1,0 +1,292 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "parakeet",
+  "hf_repo": "nvidia/nemotron-labs-unified-asr-0.6b",
+  "hf_revision": "023ce907267a09a308a5cb69239447cb3d0c1597",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "nemotron-labs-unified-asr-0.6b.nemo (./model_config.yaml)",
+      "status": "found",
+      "detail": "Uncompressed .nemo tar; model_config.yaml read directly. EncDecRNNTBPEModelWithPrompt, NeMo 3.1.0+7be3e2bf6, 24-layer FastConformer d_model=1024, n_heads=8, subsampling_factor=8, n_fft=512, hop=160, 16 kHz, conv_norm_type=batch_norm, att_context_style=chunked_limited_with_rc, RNNT decoder pred_hidden=640, joint_hidden=640, vocab_size=4095, num_prompts=128, prompt_dictionary with 118 entries across 128 prompt slots including fr=8/fr-FR=8, es=3/es-ES=2, auto=127."
+    },
+    "preprocessor": {
+      "kind": "hf_file",
+      "path": "nemotron-labs-unified-asr-0.6b.nemo (model.cfg.preprocessor)",
+      "status": "found",
+      "detail": "AudioToMelSpectrogramPreprocessor from model_config.yaml: sample_rate=16000, features=128, n_fft=512, window_size=0.025, window_stride=0.01, window=hann, normalize=per_feature, dither=1e-05, frame_splicing=1, pad_to=0."
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "nemotron-labs-unified-asr-0.6b.nemo (tokenizer.model)",
+      "status": "found",
+      "detail": "SentencePiece BPE, vocab_size=4095. Unlike nemotron-3.5 there are no <lang-XX> tag tokens in this checkpoint; language is carried only by the one-hot prompt."
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "missing",
+      "detail": "SentencePiece proto only inside .nemo."
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "model.cfg.decoding inside .nemo",
+      "status": "found",
+      "detail": "RNN-T greedy decoding; no autoregressive generation config. Targets: offline full context and buffered streaming over the native (L, C, R) menu (default 70/13/13), language prompt applied per chunk."
+    },
+    "safetensors_metadata": {
+      "kind": "hf_api",
+      "path": "HfApi.get_safetensors_metadata",
+      "status": "missing",
+      "detail": "PyTorch state_dict inside .nemo tar, not safetensors."
+    },
+    "model_card": {
+      "kind": "hf_api",
+      "path": "https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b",
+      "status": "found",
+      "detail": "Multilingual version of parakeet-unified-en-0.6b; 25 European languages; language-ID prompt conditioning on the encoder; offline full-context and buffered streaming; punctuation/capitalization; word timings; OpenMDW-1.1; publisher LibriSpeech test-clean 1.38 WER, FLEURS fr 5.28 / es 3.00. Runtime reference uses NeMo 2.8.0rc0 from the repo's pinned git dependency; the checkpoint was produced by NeMo 3.1.0+7be3e2bf6."
+    },
+    "reference_modeling_code": {
+      "kind": "reference_code",
+      "path": "scripts/dump_reference_parakeet_nemo.py, scripts/convert-parakeet.py, src/arch/parakeet/ (prompt-conditioned RNN-T sibling nemotron-3.5)",
+      "status": "found",
+      "detail": "Same prompt class as nemotron-3.5; one-hot prompt handling, MLP projection, KV dictionary and language gate are already implemented in the family. New work is a converter profile, manifest, tolerance file and variant-aware smoke expectations."
+    }
+  },
+  "variants": [
+    {
+      "name": "nemotron-labs-unified-asr-0.6b",
+      "memory_gb": 2.5,
+      "files": [
+        "nemotron-labs-unified-asr-0.6b.nemo"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "architectures": [
+        "EncDecRNNTBPEModelWithPrompt"
+      ],
+      "model_type": "parakeet_unified_multilingual_rnnt_prompt",
+      "encoder.type": "Unified FastConformer (full-context offline, buffered chunked_limited_with_rc streaming)",
+      "encoder.n_layers": 24,
+      "encoder.d_model": 1024,
+      "encoder.n_heads": 8,
+      "encoder.ff_expansion_factor": 4,
+      "encoder.conv_kernel_size": 9,
+      "encoder.subsampling": "dw_striding",
+      "encoder.subsampling_factor": 8,
+      "encoder.subsampling_conv_channels": 256,
+      "encoder.self_attention_model": "rel_pos; offline full context, native buffered streaming menu in att_chunk_context_size",
+      "encoder.feat_in": 128,
+      "encoder.use_bias": true,
+      "encoder.causal_downsampling": false,
+      "encoder.conv_norm_type": "batch_norm",
+      "encoder.conv_context_size": null,
+      "encoder.att_context_style": "chunked_limited_with_rc (native). Superseded: the PR converter profile forced regular for offline-only; the GGUF now keeps the native style (offline full attention up to 120 s, [256, 256] window above; buffered streaming).",
+      "encoder.untie_biases": true,
+      "encoder.xscaling": true,
+      "encoder.pos_emb_max_len": 5000,
+      "language_conditioning.kind": "EncDecRNNTBPEModelWithPrompt",
+      "language_conditioning.nemo_target_class": "nemo.collections.asr.models.rnnt_bpe_models_prompt.EncDecRNNTBPEModelWithPrompt",
+      "language_conditioning.num_prompts": 128,
+      "language_conditioning.prompt_field": "target_lang",
+      "language_conditioning.modes": [
+        "explicit target_lang=<id>",
+        "target_lang=auto"
+      ],
+      "decoder.type": "RNNTDecoder",
+      "decoder.pred_rnn_layers": 2,
+      "decoder.pred_hidden": 640,
+      "decoder.blank_as_pad": true,
+      "joint.type": "RNNTJoint",
+      "joint.encoder_hidden": 1024,
+      "joint.joint_hidden": 640,
+      "joint.activation": "relu",
+      "joint.durations": null,
+      "joint.num_extra_outputs": 0,
+      "tokenizer.vocab_size": 4095,
+      "tokenizer.has_punctuation_capitalization": true,
+      "tokenizer.has_language_tag_tokens": false,
+      "encoder.att_context_size": [
+        -1,
+        -1
+      ],
+      "language_conditioning.prompt_ids": {
+        "fr": 8,
+        "fr-FR": 8,
+        "es": 3,
+        "es-ES": 2,
+        "en": 0,
+        "auto": 127
+      },
+      "encoder.att_chunk_context_size.left": [
+        70
+      ],
+      "encoder.att_chunk_context_size.chunk": [
+        1,
+        2,
+        7,
+        13
+      ],
+      "encoder.att_chunk_context_size.right": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        7,
+        13
+      ],
+      "encoder.conv_context_style": "dcc (dropped to None by the offline oracle patch)",
+      "language_conditioning.auto_emits_tag": false,
+      "language_conditioning.auto_id": 127,
+      "runtime_nemo_version": "2.8.0rc0 from pinned git dependency 6967f48fda2a",
+      "checkpoint_nemo_version": "3.1.0+7be3e2bf6",
+      "encoder.conv_context_size.resolved": [
+        4,
+        4
+      ],
+      "language_conditioning.prompt_dictionary_entries": 118,
+      "language_conditioning.prompt_slots": 128
+    },
+    "varying_across_variants": [
+      "language_conditioning.prompt_dictionary",
+      "tokenizer.vocab_size",
+      "encoder.att_context_style"
+    ]
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "manual",
+    "evidence": "Measured from model_weights.ckpt inside the pinned .nemo: 969 float32 and 24 int64 tensors; NeMo restore reported model_dtype=f32. Gate A warned only because the reference artifact is a .nemo with no config.json torch_dtype; Gate B passed after conversion.",
+    "details": {
+      "config_declared": null,
+      "header_distribution": {
+        "torch.float32": 969,
+        "torch.int64": 24
+      }
+    },
+    "expected_f32_tensors": []
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 128,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "hann_periodic",
+    "normalization": "per_feature",
+    "preemphasis": 0.97,
+    "dither": 1e-05,
+    "center": true,
+    "padding_mode": "constant",
+    "mel_filterbank_norm": "slaney"
+  },
+  "tokenizer": {
+    "type": "sentencepiece",
+    "vocab_size": 4095,
+    "special_tokens": {
+      "unk": 0
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": null
+  },
+  "capabilities": {
+    "languages": [
+      "bg",
+      "hr",
+      "cs",
+      "da",
+      "nl",
+      "en",
+      "et",
+      "fi",
+      "fr",
+      "de",
+      "el",
+      "hu",
+      "it",
+      "lv",
+      "lt",
+      "mt",
+      "pl",
+      "pt",
+      "ro",
+      "sk",
+      "sl",
+      "es",
+      "sv",
+      "ru",
+      "uk"
+    ],
+    "language_detection": true,
+    "translation": false,
+    "timestamps": [
+      "token",
+      "word"
+    ],
+    "streaming": true,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "LibriSpeech test-clean",
+      "language": "en",
+      "metric": "wer",
+      "score": 1.38,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b",
+      "notes": "Publisher offline full-context score; context only. Acceptance gate uses the measured NeMo Oracle baseline."
+    },
+    {
+      "dataset": "FLEURS test fr",
+      "language": "fr",
+      "metric": "wer",
+      "score": 5.28,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b",
+      "notes": "Context only; used to select the explicit-language behavioral fixture."
+    },
+    {
+      "dataset": "FLEURS test es",
+      "language": "es",
+      "metric": "wer",
+      "score": 3.0,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b",
+      "notes": "Context only; used to select the explicit-language behavioral fixture."
+    }
+  ],
+  "reference_framework": "nemo",
+  "reference_rationale": "First-party NeMo reference at git pin 6967f48fda2a (runtime 2.8.0rc0). The checkpoint was produced by NeMo 3.1.0+7be3e2bf6. The .nemo tar has no Transformers class or safetensors, and uses EncDecRNNTBPEModelWithPrompt, the same prompt-conditioned RNN-T class as the already-ported nemotron-3.5 variant.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "Prompt-conditioned RNN-T with 128-d one-hot language vector concatenated to the 1024-d encoder output and projected through prompt_kernel MLP before the joint; converter must emit prompt weights and KV dictionary, C++ must gate on explicit language or null-hint auto.",
+    "Prompt dictionary includes many languages beyond the 25 advertised; advertise only the 25 supported bare codes; region keys on the same slot (en-US, fr-FR, ...) and auto are unadvertised aliases, other slots (es-ES = slot 2, untrained) are rejected.",
+    "Superseded: literal --language auto used to reach the exact-match language gate; the generic gate now accepts it as a family-declared alias (same slot as a null hint).",
+    "No <lang-XX> tokens in this checkpoint's 4095-token SPM; observable for auto mode is a clean no-hint transcript, not a detected-language tag.",
+    "Resolved: the GGUF keeps the native att_context_style=chunked_limited_with_rc and its (L, C, R) menu (the PR's offline_only profile forced regular attention and the [256, 256] long-form window); offline is full attention like NeMo up to 120 s ([256, 256] window above, matching NeMo local256 on TED-LIUM / Earnings-22) and the oracle runs the native style with no dump_args. A 33.9 s clip covers full attention past the old 20.5 s band.",
+    "RNN-T word timestamps must be compared against NeMo transcribe(..., timestamps=True) with a signed-off rule for punctuation grouping and 80 ms stride boundaries.",
+    "Frontend uses normalize=per_feature and conv_norm_type=batch_norm; converter and frontend must match this checkpoint, not the older normalize=none nemotron siblings.",
+    "Streaming is buffered, not cache-aware: each chunk re-runs the encoder over [left | chunk | right] and NeMo applies the language prompt to the whole window's output (forward with prompt indices) before slicing; C++ must fill the prompt one-hot on every buffered chunk. Card rows include (70, 2, 5), outside the training menu, so the runtime accepts any (L >= 0, C >= 1, R >= 0) tuple.",
+    "Weight dtype must be verified from the checkpoint before fixing the converter reference dtype; do not assume float32 from sibling variants.",
+    "CPU-only reference runs are slower than GPU; full LibriSpeech WER baseline and batch parity are feasible but time-consuming."
+  ],
+  "intake_gaps": [
+    {
+      "field": "tokenizer.vocab_sha256",
+      "reason": "Computed at convert time from the .nemo tokenizer proto."
+    },
+    {
+      "field": "variants[].memory_gb",
+      "reason": "Estimated from model size; verify after conversion."
+    },
+    {
+      "field": "streaming_disposition",
+      "reason": "Buffered streaming in scope (supports_streaming=true), validated per chunk and by WER against NeMo's buffered loop with target_lang."
+    }
+  ]
+}

@@ -159,7 +159,7 @@ int main() {
         if (variant == "tdt-0.6b-phonon-2") {
             reference_text    = k_phonon_jfk_reference_text;
             max_edit_distance = 0;
-        } else if (variant != "tdt-0.6b-v2") {
+        } else if (variant != "tdt-0.6b-v2" && variant != "nemotron-labs-unified-asr-0.6b") {
             std::fprintf(stderr,
                          "decoder_smoke: no transcript golden for variant "
                          "\"%s\"\n",
@@ -478,6 +478,38 @@ int main() {
         CHECK_EQ_INT(transcribe_n_words(ctx), prior_words);
         CHECK_EQ_INT(transcribe_n_tokens(ctx), prior_tokens);
         CHECK(transcribe_returned_timestamp_kind(ctx) == prior_timestamp_kind);
+    }
+
+    // ---- Language hints on the prompt-conditioned variant ----------
+    //
+    // nemotron-labs-unified advertises bare codes; "auto" (the auto
+    // prompt slot, same slot as a null hint) and region forms on an
+    // advertised slot ("en-US" = "en") pass the library gate and decode
+    // exactly like their canonical spelling. Unknown codes are rejected.
+    if (std::string(transcribe_model_variant_string(model)) == "nemotron-labs-unified-asr-0.6b") {
+        auto text_for = [&](const char * lang, transcribe_status * st_out) {
+            transcribe_run_params rl;
+            transcribe_run_params_init(&rl);
+            rl.language = lang;
+            *st_out     = transcribe_run(ctx, pcm.data(), static_cast<int>(pcm.size()), &rl);
+            return std::string(transcribe_full_text(ctx));
+        };
+        transcribe_status st_null = TRANSCRIBE_OK, st_auto = TRANSCRIBE_OK, st_en = TRANSCRIBE_OK,
+                          st_en_us = TRANSCRIBE_OK, st_zz = TRANSCRIBE_OK;
+        const std::string t_null = text_for(nullptr, &st_null);
+        // No <lang-XX> pieces: implicit detection reports nothing.
+        CHECK(std::strcmp(transcribe_detected_language(ctx), "") == 0);
+        const std::string t_auto  = text_for("auto", &st_auto);
+        const std::string t_en    = text_for("en", &st_en);
+        const std::string t_en_us = text_for("en-US", &st_en_us);
+        text_for("zz", &st_zz);
+        CHECK(st_null == TRANSCRIBE_OK);
+        CHECK(st_auto == TRANSCRIBE_OK);
+        CHECK(st_en == TRANSCRIBE_OK);
+        CHECK(st_en_us == TRANSCRIBE_OK);
+        CHECK(st_zz == TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
+        CHECK(t_auto == t_null);
+        CHECK(t_en_us == t_en);
     }
 
     // ---- Teardown --------------------------------------------------

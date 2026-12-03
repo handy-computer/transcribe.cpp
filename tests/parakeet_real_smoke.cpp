@@ -154,11 +154,12 @@ int main() {
 
     // These variants share the 0.6B tensor layout; capability and
     // vocabulary assertions below distinguish the converted sources.
-    const std::string variant   = transcribe_model_variant_string(model);
-    const bool        is_v2     = (variant == "tdt-0.6b-v2");
-    const bool        is_v3     = (variant == "tdt-0.6b-v3");
-    const bool        is_phonon = (variant == "tdt-0.6b-phonon-2");
-    if (!is_v2 && !is_v3 && !is_phonon) {
+    const std::string variant    = transcribe_model_variant_string(model);
+    const bool        is_v2      = (variant == "tdt-0.6b-v2");
+    const bool        is_v3      = (variant == "tdt-0.6b-v3");
+    const bool        is_phonon  = (variant == "tdt-0.6b-phonon-2");
+    const bool        is_unified = (variant == "nemotron-labs-unified-asr-0.6b");
+    if (!is_v2 && !is_v3 && !is_phonon && !is_unified) {
         std::fprintf(stderr, "FAIL: unexpected variant \"%s\"\n", variant.c_str());
         ++g_failures;
     }
@@ -180,8 +181,10 @@ int main() {
                 CHECK_STR_EQ(caps->languages[0], "en");
             }
         }
-        if (is_v3) {
+        if (is_v3 || is_unified) {
             CHECK(caps->supports_language_detect == true);
+            // nemotron-labs-unified advertises the card's 25 bare codes;
+            // region forms and "auto" are unadvertised prompt aliases.
             CHECK_EQ_INT(caps->n_languages, 25);
             if (caps->n_languages == 25 && caps->languages != nullptr) {
                 // Spot-check the first three from the converter's
@@ -191,6 +194,10 @@ int main() {
                 CHECK_STR_EQ(caps->languages[1], "hr");
                 CHECK_STR_EQ(caps->languages[2], "cs");
             }
+        }
+        if (is_unified) {
+            // Native chunked_limited_with_rc + (L, C, R) menu: buffered streaming.
+            CHECK(caps->supports_streaming);
         }
     }
 
@@ -211,7 +218,7 @@ int main() {
     CHECK_EQ_INT(hp.enc_conv_kernel, 9);
     CHECK_EQ_INT(hp.enc_subsampling_factor, 8);
     CHECK_EQ_INT(hp.enc_subsampling_channels, 256);
-    CHECK_EQ_INT(hp.enc_use_bias, 0);
+    CHECK_EQ_INT(hp.enc_use_bias, is_unified ? 1 : 0);
     CHECK_EQ_INT(hp.enc_head_dim(), 128);  // 1024 / 8
     CHECK_EQ_INT(hp.pred_hidden, 640);
     CHECK_EQ_INT(hp.pred_n_layers, 2);
@@ -223,6 +230,18 @@ int main() {
         CHECK_EQ_INT(hp.pred_vocab, 8193);         // 8192 + 1 start row
         CHECK_EQ_INT(hp.joint_n_classes(), 8198);  // 8192 + 5 + 1
     }
+    if (is_unified) {
+        CHECK_EQ_INT(hp.pred_vocab, 4096);         // 4095 + 1 start row
+        CHECK_EQ_INT(hp.joint_n_classes(), 4096);  // plain RNN-T: 4095 + blank
+        // Offline is full attention (no long-form window); streaming menu
+        // L={70}, C={1,2,7,13}, R={0,1,2,3,4,7,13} like parakeet-unified-en.
+        CHECK(hp.enc_att_context_style == transcribe::parakeet::ParakeetHParams::AttContextStyle::ChunkedLimitedWithRc);
+        CHECK_EQ_INT(hp.enc_att_context_left, -1);
+        CHECK_EQ_INT(hp.enc_att_context_right, -1);
+        CHECK_EQ_INT(static_cast<int>(hp.enc_att_chunk_left_choices.size()), 1);
+        CHECK_EQ_INT(static_cast<int>(hp.enc_att_chunk_chunk_choices.size()), 4);
+        CHECK_EQ_INT(static_cast<int>(hp.enc_att_chunk_right_choices.size()), 7);
+    }
     if (is_phonon) {
         CHECK(hp.kestrel_length_masking);
         CHECK(hp.mask_after_pointwise);
@@ -231,18 +250,22 @@ int main() {
         CHECK(caps != nullptr && !caps->supports_streaming);
     }
     CHECK_EQ_INT(hp.joint_hidden, 640);
-    CHECK_EQ_INT(hp.joint_num_extra_outputs, 5);
+    CHECK_EQ_INT(hp.joint_num_extra_outputs, is_unified ? 0 : 5);
     CHECK_STR_EQ(hp.joint_activation, "relu");
-    // TDT durations: every published Parakeet 0.6B variant ships
-    // [0, 1, 2, 3, 4]; loader cross-validates that the array length
-    // matches num_extra_outputs.
-    CHECK_EQ_INT(static_cast<int>(hp.tdt_durations.size()), 5);
-    CHECK_EQ_INT(hp.tdt_durations[0], 0);
-    CHECK_EQ_INT(hp.tdt_durations[1], 1);
-    CHECK_EQ_INT(hp.tdt_durations[2], 2);
-    CHECK_EQ_INT(hp.tdt_durations[3], 3);
-    CHECK_EQ_INT(hp.tdt_durations[4], 4);
-    CHECK_EQ_INT(hp.tdt_max_symbols, 10);
+    // Plain RNN-T checkpoints have no TDT duration head. TDT variants
+    // ship [0, 1, 2, 3, 4]; loader cross-validates the array length
+    // against num_extra_outputs.
+    if (is_unified) {
+        CHECK_EQ_INT(static_cast<int>(hp.tdt_durations.size()), 0);
+    } else {
+        CHECK_EQ_INT(static_cast<int>(hp.tdt_durations.size()), 5);
+        CHECK_EQ_INT(hp.tdt_durations[0], 0);
+        CHECK_EQ_INT(hp.tdt_durations[1], 1);
+        CHECK_EQ_INT(hp.tdt_durations[2], 2);
+        CHECK_EQ_INT(hp.tdt_durations[3], 3);
+        CHECK_EQ_INT(hp.tdt_durations[4], 4);
+        CHECK_EQ_INT(hp.tdt_max_symbols, 10);
+    }
     CHECK_EQ_INT(hp.fe_num_mels, 128);
     CHECK_EQ_INT(hp.fe_sample_rate, 16000);
     CHECK_STR_EQ(hp.fe_type, "mel");
@@ -294,7 +317,7 @@ int main() {
         CHECK(t != nullptr);
         if (t != nullptr) {
             CHECK_EQ_INT(t->ne[0], 640);            // pred_hidden
-            CHECK_EQ_INT(t->ne[1], hp.pred_vocab);  // 1025 or 8193
+            CHECK_EQ_INT(t->ne[1], hp.pred_vocab);  // 1025, 4096, or 8193
         }
     }
     {
@@ -302,7 +325,7 @@ int main() {
         CHECK(t != nullptr);
         if (t != nullptr) {
             CHECK_EQ_INT(t->ne[0], 640);                   // joint_hidden
-            CHECK_EQ_INT(t->ne[1], hp.joint_n_classes());  // 1030 or 8198
+            CHECK_EQ_INT(t->ne[1], hp.joint_n_classes());  // 1030, 4096, or 8198
         }
     }
 

@@ -67,9 +67,10 @@ struct transcribe_parakeet_stream_ext {
 TRANSCRIBE_API void transcribe_parakeet_stream_ext_init(struct transcribe_parakeet_stream_ext * ext);
 
 /*
- * Chunked-attention (buffered) streaming knob (parakeet-unified-en-0.6b).
+ * Chunked-attention (buffered) streaming knob (parakeet-unified-en-0.6b,
+ * nemotron-labs-unified-asr-0.6b).
  *
- * parakeet-unified-en-0.6b is trained with chunked_limited_with_rc
+ * The unified models are trained with chunked_limited_with_rc
  * attention over a menu of (left, chunk, right) context tuples
  * expressed in 80ms encoder frames. The user picks the active tuple at
  * stream_begin time; the encoder re-runs over each new
@@ -83,17 +84,24 @@ TRANSCRIBE_API void transcribe_parakeet_stream_ext_init(struct transcribe_parake
  *          which the published WER numbers correspond to.
  *   < -1   caller bug; transcribe_stream_begin returns
  *          TRANSCRIBE_ERR_INVALID_ARG.
- *   0      a legitimate requested value when 0 frames is in the model's
- *          menu for that field. Not all fields admit 0.
+ *   0      a legitimate requested value for left and right; the chunk
+ *          must be at least one encoder frame.
  *   > 0    must be an exact positive multiple of the encoder frame size
  *          (80 ms for every shipped FastConformer streaming variant).
  *          A value that does not divide the frame returns
  *          TRANSCRIBE_ERR_INVALID_ARG; the runtime never silently floors.
  *
- * After per-field resolution the (L, C, R) frame tuple is validated
- * against the model's training menu
- * (stt.parakeet.encoder.att_chunk_{left,chunk,right}_choices); tuples
- * outside the menu return TRANSCRIBE_ERR_INVALID_ARG.
+ * Any resolved tuple with left >= 0, chunk >= 1 and right >= 0 frames
+ * is accepted (chunk = 0 returns TRANSCRIBE_ERR_INVALID_ARG), up to a
+ * window cap: every chunk re-encodes the whole left + chunk + right
+ * window with full attention, so a window longer than 120 s of audio
+ * (the offline full-attention limit) returns TRANSCRIBE_ERR_INVALID_ARG. The
+ * model's training menu
+ * (stt.parakeet.encoder.att_chunk_{left,chunk,right}_choices) only
+ * supplies the defaults; a tuple outside it runs as requested and is
+ * reported with an INFO log line, matching NeMo's buffered loop, which
+ * takes any context and whose model cards recommend off-menu rows
+ * (e.g. 70/2/5 frames for 0.56 s latency).
  */
 struct transcribe_parakeet_buffered_stream_ext {
     struct transcribe_ext ext;

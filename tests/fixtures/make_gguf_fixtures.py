@@ -2330,6 +2330,51 @@ def emit_fixtures(out_dir: Path) -> None:
         ),
     )
 
+    # Prompt-conditioned variant (nemotron-3.5 / nemotron-labs-unified
+    # style). Same toy model plus a 4-slot one-hot language prompt MLP and
+    # a dictionary shaped like the real one: aliases sharing a slot with
+    # an advertised code (en-US/English -> en's slot 0), a region key on a
+    # different slot than its bare code (es-ES slot 1 vs es slot 2), and
+    # auto on its own slot. Advertises only "en" and "es", so the
+    # source-language gate must accept en-US/English/auto as aliases and
+    # reject es-ES (a slot no advertised language selects).
+    d_model     = PARAKEET_HP["enc_d_model"]
+    n_prompts   = 4
+    prompt_h    = 4
+    prompt_dict = [("en-US", 0), ("en", 0), ("English", 0), ("es-ES", 1), ("es", 2), ("auto", 3)]
+    prompt_descriptors = [
+        ("prompt.mlp.0.weight", [d_model + n_prompts, prompt_h]),
+        ("prompt.mlp.0.bias",   [prompt_h]),
+        ("prompt.mlp.2.weight", [prompt_h, d_model]),
+        ("prompt.mlp.2.bias",   [d_model]),
+    ]
+    prompt_tensors = [
+        Tensor(name, ne, GGML_TYPE_F32, _f32_seq(ne[0] * (ne[1] if len(ne) > 1 else 1), i))
+        for i, (name, ne) in enumerate(prompt_descriptors)
+    ]
+    _write(
+        out_dir / "tokenizer_minimal_prompt.gguf",
+        _build_full_gguf(
+            GGUF_MAGIC,
+            [
+                _pack_kv_string("general.architecture", "parakeet"),
+                _pack_kv_string("stt.variant", "rnnt-prompt-toy"),
+                _pack_kv_bool("stt.capability.lang_detect", True),
+                _pack_kv_array_string("general.languages", ["en", "es"]),
+                _pack_kv_uint32("stt.parakeet.prompt.num_prompts", n_prompts),
+                _pack_kv_uint32("stt.parakeet.prompt.hidden", prompt_h),
+                _pack_kv_string("stt.parakeet.prompt.field", "target_lang"),
+                _pack_kv_string("stt.parakeet.prompt.activation", "relu"),
+                _pack_kv_array_string("stt.parakeet.prompt.dictionary.locales", [k for k, _ in prompt_dict]),
+                _pack_kv_array_int32("stt.parakeet.prompt.dictionary.indices", [v for _, v in prompt_dict]),
+                _pack_kv_uint32("stt.parakeet.prompt.auto_id", 3),
+                *tokenizer_kv,
+                *parakeet_hparams_kv,
+            ],
+            parakeet_tensors + prompt_tensors,
+        ),
+    )
+
     # Streaming-capability variant. Same toy vocabulary, same hparams,
     # same tensor catalog as v2 — but adds stt.capability.streaming = true
     # to flip caps.supports_streaming on at the model surface. The
@@ -2445,6 +2490,43 @@ def emit_fixtures(out_dir: Path) -> None:
                 *parakeet_hparams_kv,
             ],
             parakeet_tensors,
+        ),
+    )
+
+    # Prompt-conditioned buffered-streaming variant
+    # (nemotron-labs-unified-style): the buffered fixture's
+    # chunked_limited_with_rc menus plus the prompt fixture's dictionary and
+    # MLP. Exercises stream_begin's language gate and the offline
+    # full-attention switch (hparams_longform) on a unified-style model.
+    _write(
+        out_dir / "tokenizer_minimal_prompt_buffered.gguf",
+        _build_full_gguf(
+            GGUF_MAGIC,
+            [
+                _pack_kv_string("general.architecture", "parakeet"),
+                _pack_kv_string("stt.variant", "rnnt-prompt-buffered-toy"),
+                _pack_kv_bool("stt.capability.streaming", True),
+                _pack_kv_bool("stt.capability.lang_detect", True),
+                _pack_kv_array_string("general.languages", ["en", "es"]),
+                _pack_kv_string("stt.parakeet.encoder.att_context_style",
+                                "chunked_limited_with_rc"),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_left_choices",  [70]),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_chunk_choices", [1, 2, 7, 13]),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_right_choices", [0, 1, 2, 4, 7, 13]),
+                _pack_kv_uint32("stt.parakeet.prompt.num_prompts", n_prompts),
+                _pack_kv_uint32("stt.parakeet.prompt.hidden", prompt_h),
+                _pack_kv_string("stt.parakeet.prompt.field", "target_lang"),
+                _pack_kv_string("stt.parakeet.prompt.activation", "relu"),
+                _pack_kv_array_string("stt.parakeet.prompt.dictionary.locales", [k for k, _ in prompt_dict]),
+                _pack_kv_array_int32("stt.parakeet.prompt.dictionary.indices", [v for _, v in prompt_dict]),
+                _pack_kv_uint32("stt.parakeet.prompt.auto_id", 3),
+                *tokenizer_kv,
+                *parakeet_hparams_kv,
+            ],
+            parakeet_tensors + prompt_tensors,
         ),
     )
 
