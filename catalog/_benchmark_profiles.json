@@ -72,6 +72,15 @@
             ],
             "cooldown_tctl_c": 55.0,
             "max_model_gib": 5
+          },
+          {
+            "machine": "m1",
+            "display": "Apple M1 (stand-in for the base Apple M4)",
+            "backends": [
+              "cpu",
+              "metal"
+            ],
+            "opt_in": true
           }
         ],
         "single_language_samples": {

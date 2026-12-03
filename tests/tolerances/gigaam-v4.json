@@ -1,0 +1,76 @@
+{
+  "_comment": [
+    "GigaAM-v4 (Zapformer encoder) per-tensor tolerances for compare_tensors.py.",
+    "",
+    "CORRECTNESS REGIME",
+    "- Reference: GigaAMDualASR from modeling_gigaam.py in ai-sage/GigaAM-v4",
+    "  @ 180301a1, built from config.json + model.safetensors in F32 on CPU",
+    "  (scripts/lib/gigaam_v4_hf.py). Dumper: scripts/dump_reference_gigaam_v4_hf.py.",
+    "- C++: ggml CPU fp32 compute, weights stored as F32 in GGUF.",
+    "- Mel frontend: same contract as v3 (center=false, htk mel, no slaney",
+    "  norm, log(clamp(x, 1e-9, 1e9))), with the filterbank and periodic Hann",
+    "  window baked into the GGUF by scripts/convert-gigaam-v4.py.",
+    "- Backend / threading: --backend cpu --threads 1 (deterministic).",
+    "",
+    "ENTRY SOURCING",
+    "- Recipe: the 1.5x of tests/tolerances/gigaam.json, without its 1e-6 floor:",
+    "          max_abs   = 1.5 × worst_observed_max_abs",
+    "          mean_abs  = 1.5 × worst_observed_mean_abs",
+    "  rounded up to two significant digits, where 'worst' is the larger of",
+    "  the two manifest cases: samples/ru.wav (T_enc = 113, odd, so the padded",
+    "  tail and its masks are exercised) and samples/fleurs-en.wav (T_enc = 264).",
+    "",
+    "DRIFT SOURCES (named)",
+    "- frontend.mel.out: same FFT / SGEMM reduction order as v3.",
+    "- enc.subsample.out: three 2D convs and a ConvNeXt block; small.",
+    "- enc.stage.{0,1,2}.out: SDPA + feed-forward + convolution module noise",
+    "  over 4/11/4 layers. Stage 1 runs at half the frame rate on a 1536-wide",
+    "  stacked input, so its matmuls reduce over twice as many terms.",
+    "- RoPE: the graph rotates by the reference's F16-rounded cos/sin tables",
+    "  (fill_zapformer_rope_tables), which equal the checkpoint's at every",
+    "  position a window reaches, so RoPE adds no drift. With ggml_rope_ext's",
+    "  F32 angles instead, enc.out drifted 5.7e-4 max / 5.8e-5 mean on ru.",
+    "- enc.out / rnnt.encoded: the final RmsNorm (learned scale 0.9951, eps",
+    "  7.7e-6) multiplies by scale / RMS of the stage-2 output per frame (median",
+    "  RMS ~0.38 on both cases), so absolute drift here is ~2.5-3x that of",
+    "  enc.stage.2.out.",
+    "",
+    "Sign-off: 2026-12-02, validate.py all green for gigaam-v4-e2e-rnnt;",
+    "transcripts exact against the reference on both cases."
+  ],
+  "frontend.mel.out": {
+    "max_abs": 2.5e-04,
+    "mean_abs": 1.6e-06,
+    "_seen_in": ["gigaam-v4-e2e-rnnt"]
+  },
+  "enc.subsample.out": {
+    "max_abs": 1.3e-05,
+    "mean_abs": 5.8e-07,
+    "_seen_in": ["gigaam-v4-e2e-rnnt"]
+  },
+  "enc.stage.0.out": {
+    "max_abs": 8.6e-06,
+    "mean_abs": 4.2e-07,
+    "_seen_in": ["gigaam-v4-e2e-rnnt"]
+  },
+  "enc.stage.1.out": {
+    "max_abs": 9.5e-06,
+    "mean_abs": 5.7e-07,
+    "_seen_in": ["gigaam-v4-e2e-rnnt"]
+  },
+  "enc.stage.2.out": {
+    "max_abs": 6.8e-06,
+    "mean_abs": 6.3e-07,
+    "_seen_in": ["gigaam-v4-e2e-rnnt"]
+  },
+  "enc.out": {
+    "max_abs": 2.0e-05,
+    "mean_abs": 1.7e-06,
+    "_seen_in": ["gigaam-v4-e2e-rnnt"]
+  },
+  "rnnt.encoded": {
+    "max_abs": 2.0e-05,
+    "mean_abs": 1.7e-06,
+    "_seen_in": ["gigaam-v4-e2e-rnnt"]
+  }
+}

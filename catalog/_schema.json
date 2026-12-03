@@ -96,6 +96,15 @@
         "type": "string"
       }
     },
+    "speed_opt_in": {
+      "type": "array",
+      "description": "Machine slugs of opt-in speed targets (`opt_in: true` in the publication profile) whose cells this record publishes and therefore requires. Opt-in targets are stand-ins, such as an Apple M1 for an unavailable base Apple M4; other records do not run them.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
     "benchmark_exceptions": {
       "type": "array",
       "description": "Narrow, reviewed exclusions from the repository publication profile. An exception removes only cells matched explicitly here; a free-form statement cannot satisfy a publication gate.",

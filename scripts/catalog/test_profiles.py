@@ -84,6 +84,31 @@ def test_the_shipped_profile_keeps_the_voxtral_minis_and_drops_the_24b():
     assert not profiles.target_admits(records["voxtral-small-24b-2507"], target)
 
 
+OPT_IN = {"machine": "m1", "backends": ["cpu"], "opt_in": True}
+
+
+def test_an_opt_in_target_admits_only_records_that_list_it():
+    plain = record({"Q8_0": GIB})
+    listed = {**plain, "speed_opt_in": ["m1"]}
+    assert not profiles.target_admits(plain, OPT_IN)
+    assert profiles.target_admits(listed, OPT_IN)
+    assert "speed_opt_in" in profiles.admission_reason(plain, OPT_IN)
+    profile = {"speed": {**PROFILE["speed"], "targets": [UNCAPPED, OPT_IN]}}
+    assert {c["machine"] for c in profiles.expected_speed(plain, profile)} == {"m4-max"}
+    assert {c["machine"] for c in profiles.expected_speed(listed, profile)} == {"m4-max", "m1"}
+
+
+def test_the_shipped_m1_stand_in_is_opt_in():
+    _, profile = profiles.load_profile()
+    target = profiles.target_for_machine(profile, "apple-m1")
+    assert target["opt_in"] is True
+    records = profiles.common.load_records()
+    admitted = sorted(name for name, rec in records.items()
+                      if profiles.governs(profile, rec) and profiles.target_admits(rec, target))
+    assert admitted == sorted(name for name, rec in records.items()
+                              if profiles.governs(profile, rec) and "m1" in (rec.get("speed_opt_in") or []))
+
+
 STREAMING_PROFILE = {
     "speed": {
         "quants": "all-downloads",

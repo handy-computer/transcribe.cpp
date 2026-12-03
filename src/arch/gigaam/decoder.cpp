@@ -341,9 +341,14 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
     bool predictor_dirty = true;
 
     // Speculate over a short span. Consume all leading blank frames, but stop
-    // at the first token because it changes the predictor state.
-    constexpr int lookahead = 32;
-    int           t         = 0;
+    // at the first token because it changes the predictor state. Frames past
+    // the first token are scored for nothing, so the span starts short after
+    // a token and doubles over blank runs (8 -> 32): ~25% less joint work
+    // than a fixed 32 at a token every ~8 frames, identical tokens.
+    constexpr int lookahead_min = 8;
+    constexpr int lookahead_max = 32;
+    int           lookahead     = lookahead_min;
+    int           t             = 0;
     while (t < T_enc) {
         if (predictor_dirty) {
             if (fresh) {
@@ -367,8 +372,10 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
         }
         if (offset == span) {
             t += span;
+            lookahead = std::min(2 * lookahead, lookahead_max);
             continue;
         }
+        lookahead = lookahead_min;
 
         // Commit the first token and candidate predictor state at its frame.
         t += offset;

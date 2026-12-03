@@ -138,7 +138,12 @@ KvResult read_string_array_kv(const gguf_context * ctx, const char * key, std::v
     return KvResult::Ok;
 }
 
-KvResult read_int32_array_kv(const gguf_context * ctx, const char * key, std::vector<int32_t> & out) {
+namespace {
+
+// Scalar-array KV of element type T (GGUF tag arr_type) into out. Absent when
+// the key is missing; BadType when it is not an array of that type.
+template <typename T>
+KvResult read_scalar_array_kv(const gguf_context * ctx, const char * key, gguf_type arr_type, std::vector<T> & out) {
     const int64_t key_id = gguf_find_key(ctx, key);
     if (key_id < 0) {
         return KvResult::Absent;
@@ -146,7 +151,7 @@ KvResult read_int32_array_kv(const gguf_context * ctx, const char * key, std::ve
     if (gguf_get_kv_type(ctx, key_id) != GGUF_TYPE_ARRAY) {
         return KvResult::BadType;
     }
-    if (gguf_get_arr_type(ctx, key_id) != GGUF_TYPE_INT32) {
+    if (gguf_get_arr_type(ctx, key_id) != arr_type) {
         return KvResult::BadType;
     }
     const size_t n    = gguf_get_arr_n(ctx, key_id);
@@ -160,12 +165,22 @@ KvResult read_int32_array_kv(const gguf_context * ctx, const char * key, std::ve
     if (data == nullptr && n > 0) {
         return KvResult::BadType;
     }
-    std::vector<int32_t> tmp(n);
+    std::vector<T> tmp(n);
     if (n > 0) {
-        std::memcpy(tmp.data(), data, n * sizeof(int32_t));
+        std::memcpy(tmp.data(), data, n * sizeof(T));
     }
     out = std::move(tmp);
     return KvResult::Ok;
+}
+
+}  // namespace
+
+KvResult read_int32_array_kv(const gguf_context * ctx, const char * key, std::vector<int32_t> & out) {
+    return read_scalar_array_kv(ctx, key, GGUF_TYPE_INT32, out);
+}
+
+KvResult read_float32_array_kv(const gguf_context * ctx, const char * key, std::vector<float> & out) {
+    return read_scalar_array_kv(ctx, key, GGUF_TYPE_FLOAT32, out);
 }
 
 // ---------------------------------------------------------------------------
