@@ -27,7 +27,7 @@
     "transcribe": {"supported":true,"verified":true},
     "translate": {"supported":false},
     "lang_detect": {"supported":true,"verified":false},
-    "timestamps": {"supported":true,"verified":false,"granularities":["token"]},
+    "timestamps": {"supported":true,"verified":true,"granularities":["token"],"note":"word times equal NeMo 3.1 transcribe(timestamps=True) on fleurs-fr/fleurs-es/jfk (63/63 words, 0 ms difference)"},
     "streaming": {
       "supported": true,
       "verified": true,
@@ -43,7 +43,7 @@
       ]
     },
     "diarize": {"supported":false},
-    "batching": {"supported":true,"verified":false},
+    "batching": {"supported":true,"verified":true,"note":"batch 2/4/8 byte-equal to serial on CPU and Metal; CUDA batch 8 WER equals batch 1 (Modal L4)"},
     "punctuation": {"supported":true,"verified":true}
   },
   "downloads": [
