@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""convert-gigaam-v4.py - convert an ai-sage/GigaAM-v4 checkpoint directory
+(model.safetensors + config.json + {e2e,raw}_tokenizer.model) into a GGUF
+for transcribe.cpp's Zapformer GigaAM backend.
+
+Output is an F32 reference GGUF; use tools/transcribe-quantize to produce
+F16, Q8_0, Q6_K, Q5_K_M, or Q4_K_M deployment files.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import sentencepiece as spm
+from gguf import GGMLQuantizationType, LlamaFileType
+from safetensors.numpy import load_file
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lib.gguf_common import (  # noqa: E402
+    TOKEN_TYPE_BYTE,
+    TOKEN_TYPE_CONTROL,
+    TOKEN_TYPE_NORMAL,
+    TOKEN_TYPE_UNKNOWN,
+    TOKEN_TYPE_UNUSED,
+    add_general_identity,
+    gguf_writer,
+    safe_id,
+)
+from lib.gigaam_v4_hf import HEADS, REPO_ID, REVISION, snapshot_dir  # noqa: E402
+
+
+def parse_int_list(value) -> list[int]:
+    if isinstance(value, str):
+        return [int(x.strip()) for x in value.split(",")]
+    if isinstance(value, int):
+        return [value]
+    return [int(x) for x in value]
+
+
+def extract_sp_tokenizer(sp_path: Path, blank_piece: str = "<blank>") -> dict:
+    sp = spm.SentencePieceProcessor(model_file=str(sp_path))
+    vocab_size = sp.vocab_size()
+    tokens: list[str] = []
+    scores: list[float] = []
+    types: list[int] = []
+    for i in range(vocab_size):
+        tokens.append(sp.id_to_piece(i))
+        scores.append(float(sp.get_score(i)))
+        if sp.is_unknown(i):
+            ttype = TOKEN_TYPE_UNKNOWN
+        elif sp.is_control(i):
+            ttype = TOKEN_TYPE_CONTROL
+        elif sp.is_unused(i):
+            ttype = TOKEN_TYPE_UNUSED
+        elif sp.is_byte(i):
+            ttype = TOKEN_TYPE_BYTE
+        else:
+            ttype = TOKEN_TYPE_NORMAL
+        types.append(ttype)
+
+    tokens.append(blank_piece)
+    scores.append(0.0)
+    types.append(TOKEN_TYPE_CONTROL)
+    return {
+        "tokens": tokens,
+        "scores": scores,
+        "types": types,
+        "unk_id": safe_id(sp.unk_id),
+        "bos_id": safe_id(sp.bos_id),
+        "eos_id": safe_id(sp.eos_id),
+        "blank_id": vocab_size,
+    }
+
+
+# Every argument ZapformerEncoder.__init__ in modeling_gigaam.py takes, with
+# its default there. A config key outside this set is one the reference
+# would reject or that a newer module reads, so the converter refuses it.
+ZAPFORMER_DEFAULTS = {
+    "in_channels": 64,
+    "frontend_channels": "8,32,128",
+    "downsampling_factor": "1,2,4,2",
+    "embed_dim": None,
+    "encoder_dim": "320,512,768,512",
+    "num_encoder_layers": "6,8,14,8",
+    "query_head_dim": None,
+    "value_head_dim": "96,96,96,96",
+    "num_heads": "4,4,4,4",
+    "feedforward_multiple": "4,4,3,4",
+    "conv_params": "31,31,15,31",
+    "causal": False,
+    "causal_frontend": False,
+    "chunk_size": -1,
+    "window_size": (-1, -1),
+    "chunk_window": (-1, -1),
+    "max_seq_len": 10000,
+    "dropout": 0.1,
+    "dual_mode": False,
+    "activation": "swish",
+}
+
+
+def check_supported_config(cfg: dict) -> None:
+    """Refuse a config the offline Zapformer graph does not implement.
+
+    The graph is full-context SiLU Zapformer with the causal frontend, no
+    language conditioning, d_model equal to the first stage dim, each stage
+    at downsampling 1 or the largest factor, and one query head dim. Each
+    value is the effective one: the config's, or ZapformerEncoder's default
+    when the config leaves it out. Raises ValueError naming the key.
+    """
+    enc = cfg["encoder"]
+    unknown = sorted(k for k in enc if k != "_target_" and k not in ZAPFORMER_DEFAULTS)
+    if unknown:
+        raise ValueError(f"cfg.encoder has keys ZapformerEncoder does not take: {', '.join(unknown)}")
+
+    def eff(key):
+        return enc.get(key, ZAPFORMER_DEFAULTS[key])
+
+    def refuse(key, value, why):
+        raise ValueError(f"cfg.encoder.{key} is {value!r}; {why}")
+
+    if str(eff("activation")).lower() != "silu":
+        refuse("activation", eff("activation"), "only SiLU is implemented (the reference default is swish)")
+    if eff("causal_frontend") is not True:
+        refuse("causal_frontend", eff("causal_frontend"),
+               "only the causal frontend is validated (the reference default is false)")
+    # Offline inference is full-context when dual_mode resets chunking, or
+    # when the encoder is not causal; a causal single-mode encoder attends
+    # within chunks.
+    if not eff("dual_mode") and eff("causal"):
+        refuse("causal", eff("causal"), "a causal encoder without dual_mode attends within chunks, which the "
+               "offline graph does not implement")
+    dims = parse_int_list(eff("encoder_dim"))
+    if eff("embed_dim") not in (None, dims[0]):
+        refuse("embed_dim", eff("embed_dim"), f"the graph needs d_model equal to the first encoder_dim ({dims[0]})")
+    if dims[-1] != dims[0]:
+        refuse("encoder_dim", eff("encoder_dim"),
+               f"the converter needs the last stage dim ({dims[-1]}) to equal the first ({dims[0]}, d_model)")
+    ds = parse_int_list(eff("downsampling_factor"))
+    if any(d not in (1, max(ds)) for d in ds):
+        refuse("downsampling_factor", eff("downsampling_factor"),
+               f"each stage must use 1 or the largest factor ({max(ds)}); the graph masks the padded tail only "
+               "at those rates")
+    heads = parse_int_list(eff("num_heads"))
+    qdims = (parse_int_list(eff("query_head_dim")) if eff("query_head_dim") is not None
+             else [d // h for d, h in zip(dims, heads)])
+    if len(set(qdims)) != 1:
+        refuse("query_head_dim", eff("query_head_dim"), "the graph uses one RoPE table, so every stage needs "
+               "the same query head dim")
+    if cfg.get("language_conditioning"):
+        raise ValueError("cfg.language_conditioning is set; language-conditioned Zapformer (FiLM, late fusion) "
+                         "is not implemented")
+
+
+def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
+    cfg_path = model_dir / "config.json"
+    st_path = model_dir / "model.safetensors"
+    with open(cfg_path, encoding="utf-8") as f:
+        root_cfg = json.load(f)
+    cfg = root_cfg["cfg"]
+    enc_cfg = cfg["encoder"]
+    pre_cfg = cfg["preprocessor"]
+    head_cfg = cfg["heads"][head]
+    dec_cfg = cfg["decodings"][head]
+
+    check_supported_config(cfg)
+
+    tok_path = model_dir / dec_cfg["model_path"]
+    tok = extract_sp_tokenizer(tok_path)
+
+    sd = load_file(str(st_path))
+    sd_keys = set(sd.keys())
+    consumed: set[str] = set()
+
+    def get_f32(key: str) -> np.ndarray:
+        if key not in sd:
+            raise KeyError(f"missing tensor {key!r}")
+        consumed.add(key)
+        return np.ascontiguousarray(sd[key].astype(np.float32))
+
+    # Encoder structure
+    frontend_channels = parse_int_list(enc_cfg["frontend_channels"])
+    stage_layers = parse_int_list(enc_cfg["num_encoder_layers"])
+    stage_dims = parse_int_list(enc_cfg["encoder_dim"])
+    stage_heads = parse_int_list(enc_cfg["num_heads"])
+    stage_qdim = (parse_int_list(enc_cfg["query_head_dim"]) if enc_cfg.get("query_head_dim") is not None
+                  else [d // h for d, h in zip(parse_int_list(enc_cfg["encoder_dim"]), stage_heads)])
+    stage_vdim = parse_int_list(enc_cfg["value_head_dim"])
+    stage_ff_mult = parse_int_list(enc_cfg["feedforward_multiple"])
+    stage_conv_kernel = parse_int_list(enc_cfg["conv_params"])
+    stage_downsampling = parse_int_list(enc_cfg["downsampling_factor"])
+    causal_frontend = True  # check_supported_config refuses anything else
+
+    feat_in = int(enc_cfg.get("in_channels", ZAPFORMER_DEFAULTS["in_channels"]))
+    d_model = stage_dims[0]
+
+    # RNN-T head hparams
+    pred_cfg = head_cfg["decoder"]
+    joint_cfg = head_cfg["joint"]
+    pred_hidden = int(pred_cfg["pred_hidden"])
+    pred_n_layers = int(pred_cfg["pred_rnn_layers"])
+    pred_vocab = int(pred_cfg["num_classes"])
+    joint_hidden = int(joint_cfg["joint_hidden"])
+    joint_n_classes = int(joint_cfg["num_classes"])
+    if len(tok["tokens"]) != pred_vocab or tok["blank_id"] != pred_vocab - 1:
+        raise ValueError(
+            f"{tok_path.name} gives {len(tok['tokens'])} tokens (blank id {tok['blank_id']}), but "
+            f"cfg.heads.{head}.decoder.num_classes is {pred_vocab}; the tokenizer and the RNN-T head must agree"
+        )
+
+    # Preprocessor hparams
+    sample_rate = int(pre_cfg["sample_rate"])
+    n_fft = int(pre_cfg["n_fft"])
+    win_length = int(pre_cfg["win_length"])
+    hop_length = int(pre_cfg["hop_length"])
+    n_mels = int(pre_cfg["features"])
+    center = bool(pre_cfg.get("center", False))
+    mel_scale = str(pre_cfg["mel_scale"])
+    mel_norm_raw = pre_cfg.get("mel_norm")
+    fe_mel_norm = mel_scale if mel_norm_raw is None else f"{mel_scale}+{mel_norm_raw}"
+
+    # Stage scales and the output RmsNorm scale and eps go to KVs, which quantization never rounds
+    n_stages = len(stage_layers)
+    stage_input_scales: list[float] = []
+    stage_residual_scales: list[list[float]] = []
+    for s in range(n_stages):
+        inp_s = get_f32(f"model.encoder.encoder.encoders.{s}.input_scale")
+        res_s = get_f32(f"model.encoder.encoder.encoders.{s}.residual_scales")
+        stage_input_scales.append(float(inp_s.reshape(-1)[0]))
+        stage_residual_scales.append([float(v) for v in res_s.reshape(-1)])
+    out_norm_scale = float(get_f32("model.encoder.encoder.out_norm.scale").reshape(-1)[0])
+    out_norm_eps = float(get_f32("model.encoder.encoder.out_norm.eps").reshape(-1)[0])
+
+    # Frontend buffers (mel filterbank transposed [161, 64] -> [64, 161])
+    fb = np.ascontiguousarray(get_f32("model.preprocessor.featurizer.0.mel_scale.fb").T)
+    window = get_f32("model.preprocessor.featurizer.0.spectrogram.window")
+
+    variant = f"gigaam-v4-{head}-rnnt"
+    display_name = f"GigaAM v4 {'E2E' if head == 'e2e' else 'Raw'}-RNN-T"
+
+    # Compute parameter count for size_label (encoder + selected head)
+    total_params = sum(
+        int(np.prod(sd[k].shape))
+        for k in sd_keys
+        if (k.startswith("model.encoder.") and "rope_bank" not in k)
+        or k.startswith(f"model.heads.{head}.")
+    )
+    size_label = f"{total_params / 1_000_000:.0f}M"
+    print(f"Converting {variant} ({total_params:,} params -> {size_label}) -> {out_path}")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    writer = gguf_writer(str(out_path), "gigaam")
+
+    add_general_identity(
+        writer,
+        name=display_name,
+        basename="gigaam-v4",
+        size_label=size_label,
+        version="v4",
+        file_type=LlamaFileType.ALL_F32,
+        languages=["ru", "en"],
+        author="Salute Developers",
+        organization="ai-sage",
+        license="mit",
+        license_name="MIT License",
+        license_link="https://opensource.org/license/mit",
+        repo_url=f"https://huggingface.co/{repo_id}",
+    )
+
+    writer.add_string("stt.variant", variant)
+    writer.add_bool("stt.capability.translate", False)
+    writer.add_bool("stt.capability.lang_detect", False)
+    writer.add_bool("stt.capability.streaming", False)
+    writer.add_string("stt.gigaam.head_kind", "rnnt")
+
+    # Tokenizer
+    writer.add_string("tokenizer.ggml.model", "bpe")
+    writer.add_array("tokenizer.ggml.tokens", tok["tokens"])
+    writer.add_array("tokenizer.ggml.scores", tok["scores"])
+    writer.add_array("tokenizer.ggml.token_type", tok["types"])
+    if tok["unk_id"] is not None:
+        writer.add_uint32("tokenizer.ggml.unknown_token_id", tok["unk_id"])
+    if tok["bos_id"] is not None:
+        writer.add_uint32("tokenizer.ggml.bos_token_id", tok["bos_id"])
+    if tok["eos_id"] is not None:
+        writer.add_uint32("tokenizer.ggml.eos_token_id", tok["eos_id"])
+    writer.add_uint32("tokenizer.ggml.blank_token_id", tok["blank_id"])
+
+    # Zapformer encoder metadata
+    writer.add_string("stt.gigaam.encoder.type", "zapformer")
+    writer.add_uint32("stt.gigaam.encoder.n_layers", sum(stage_layers))
+    writer.add_uint32("stt.gigaam.encoder.d_model", d_model)
+    writer.add_uint32("stt.gigaam.encoder.feat_in", feat_in)
+    writer.add_uint32("stt.gigaam.encoder.subsampling_factor", 4)
+    writer.add_bool("stt.gigaam.encoder.causal_frontend", causal_frontend)
+    writer.add_array("stt.gigaam.encoder.frontend_channels", frontend_channels)
+    writer.add_array("stt.gigaam.encoder.stage_layers", stage_layers)
+    writer.add_array("stt.gigaam.encoder.stage_dims", stage_dims)
+    writer.add_array("stt.gigaam.encoder.stage_heads", stage_heads)
+    writer.add_array("stt.gigaam.encoder.stage_qdim", stage_qdim)
+    writer.add_array("stt.gigaam.encoder.stage_vdim", stage_vdim)
+    writer.add_array("stt.gigaam.encoder.stage_ff_mult", stage_ff_mult)
+    writer.add_array("stt.gigaam.encoder.stage_conv_kernel", stage_conv_kernel)
+    writer.add_array("stt.gigaam.encoder.stage_downsampling", stage_downsampling)
+    writer.add_array("stt.gigaam.encoder.stage_input_scales", stage_input_scales)
+    for s in range(n_stages):
+        writer.add_array(
+            f"stt.gigaam.encoder.stage_{s}.residual_scales",
+            stage_residual_scales[s],
+        )
+    writer.add_float32("stt.gigaam.encoder.out_norm.scale", out_norm_scale)
+    writer.add_float32("stt.gigaam.encoder.out_norm.eps", out_norm_eps)
+    writer.add_float32("stt.gigaam.encoder.rope_base", 10000.0)
+
+    # RNN-T predictor + joint
+    writer.add_uint32("stt.gigaam.predictor.hidden", pred_hidden)
+    writer.add_uint32("stt.gigaam.predictor.n_layers", pred_n_layers)
+    writer.add_uint32("stt.gigaam.predictor.vocab", pred_vocab)
+    writer.add_uint32("stt.gigaam.joint.hidden", joint_hidden)
+    writer.add_uint32("stt.gigaam.joint.num_classes", joint_n_classes)
+    writer.add_string("stt.gigaam.joint.activation", "relu")
+
+    # Frontend metadata (same contract as GigaAM v3)
+    writer.add_string("stt.frontend.type", "mel")
+    writer.add_uint32("stt.frontend.num_mels", n_mels)
+    writer.add_uint32("stt.frontend.sample_rate", sample_rate)
+    writer.add_uint32("stt.frontend.n_fft", n_fft)
+    writer.add_uint32("stt.frontend.win_length", win_length)
+    writer.add_uint32("stt.frontend.hop_length", hop_length)
+    writer.add_string("stt.frontend.window", "hann_periodic")
+    writer.add_string("stt.frontend.normalize", "none")
+    writer.add_float32("stt.frontend.dither", 0.0)
+    writer.add_float32("stt.frontend.pre_emphasis", 0.0)
+    writer.add_float32("stt.frontend.f_min", float(pre_cfg.get("lowfreq", 0.0)))
+    writer.add_float32("stt.frontend.f_max", float(pre_cfg.get("highfreq", sample_rate / 2.0)))
+    writer.add_bool("stt.frontend.center", center)
+    writer.add_string("stt.frontend.mel_norm", fe_mel_norm)
+    writer.add_float32("stt.frontend.log_clamp_min", 1e-9)
+    writer.add_float32("stt.frontend.log_clamp_max", 1e9)
+
+    # Tensors
+    n_added = 0
+    bytes_out = 0
+
+    def add_arr(dst_name: str, arr: np.ndarray) -> None:
+        nonlocal n_added, bytes_out
+        arr = np.ascontiguousarray(arr.astype(np.float32))
+        writer.add_tensor(dst_name, arr, raw_dtype=GGMLQuantizationType.F32)
+        n_added += 1
+        bytes_out += int(arr.nbytes)
+
+    def add(src_name: str, dst_name: str) -> None:
+        add_arr(dst_name, get_f32(src_name))
+
+    # 1. Mel frontend buffers
+    add_arr("frontend.mel_filterbank", fb)
+    add_arr("frontend.window", window)
+
+    # 2. Zapformer frontend
+    fe_pfx = "model.encoder.encoder_embed"
+    add(f"{fe_pfx}.conv1.weight", "enc.frontend.conv.0.weight")
+    add(f"{fe_pfx}.conv1.bias", "enc.frontend.conv.0.bias")
+    add(f"{fe_pfx}.conv2.weight", "enc.frontend.conv.1.weight")
+    add(f"{fe_pfx}.conv2.bias", "enc.frontend.conv.1.bias")
+    add(f"{fe_pfx}.conv3.weight", "enc.frontend.conv.2.weight")
+    add(f"{fe_pfx}.conv3.bias", "enc.frontend.conv.2.bias")
+    add(f"{fe_pfx}.convnext.depthwise_conv.weight", "enc.frontend.convnext.conv.dw.weight")
+    add(f"{fe_pfx}.convnext.depthwise_conv.bias", "enc.frontend.convnext.conv.dw.bias")
+    add(f"{fe_pfx}.convnext.pointwise_conv1.weight", "enc.frontend.convnext.conv.pw1.weight")
+    add(f"{fe_pfx}.convnext.pointwise_conv1.bias", "enc.frontend.convnext.conv.pw1.bias")
+    add(f"{fe_pfx}.convnext.pointwise_conv2.weight", "enc.frontend.convnext.conv.pw2.weight")
+    add(f"{fe_pfx}.convnext.pointwise_conv2.bias", "enc.frontend.convnext.conv.pw2.bias")
+    add(f"{fe_pfx}.out.weight", "enc.frontend.out.weight")
+    add(f"{fe_pfx}.out.bias", "enc.frontend.out.bias")
+
+    # 3. Zapformer stages
+    for s in range(n_stages):
+        st_pfx = f"model.encoder.encoder.encoders.{s}"
+        dst_st = f"enc.stages.{s}"
+
+        # OrthogonalLinear: bake weight_scale = in_channels^(-0.5) / 0.3
+        # and store pre-transposed proj_out.weight so both directions support quantization.
+        in_channels = stage_downsampling[s] * d_model
+        weight_scale = (in_channels ** -0.5) / 0.3
+        proj_w = get_f32(f"{st_pfx}.proj.weight") * np.float32(weight_scale)
+        add_arr(f"{dst_st}.proj.weight", proj_w)
+        add_arr(f"{dst_st}.proj_out.weight", proj_w.T)
+
+        for l in range(stage_layers[s]):
+            lp = f"{st_pfx}.layers.{l}"
+            dp = f"{dst_st}.layers.{l}"
+
+            add(f"{lp}.feed_forward1.in_proj.weight", f"{dp}.ff1.in.weight")
+            add(f"{lp}.feed_forward1.in_proj.bias", f"{dp}.ff1.in.bias")
+            add(f"{lp}.feed_forward1.out_proj.weight", f"{dp}.ff1.out.weight")
+            add(f"{lp}.feed_forward1.out_proj.bias", f"{dp}.ff1.out.bias")
+
+            add(f"{lp}.self_attn.in_norm.weight", f"{dp}.attn.in_norm.weight")
+            add(f"{lp}.self_attn.qk_in_proj.weight", f"{dp}.attn.qk_in.weight")
+            add(f"{lp}.self_attn.qk_in_proj.bias", f"{dp}.attn.qk_in.bias")
+            add(f"{lp}.self_attn.vg_in_proj.weight", f"{dp}.attn.vg_in.weight")
+            add(f"{lp}.self_attn.vg_in_proj.bias", f"{dp}.attn.vg_in.bias")
+            add(f"{lp}.self_attn.out_proj.weight", f"{dp}.attn.out.weight")
+            add(f"{lp}.self_attn.out_proj.bias", f"{dp}.attn.out.bias")
+
+            if stage_conv_kernel[s] > 0:
+                add(f"{lp}.conv_module.in_proj.weight", f"{dp}.conv_in.weight")
+                add(f"{lp}.conv_module.in_proj.bias", f"{dp}.conv_in.bias")
+                add(f"{lp}.conv_module.depthwise_conv.weight", f"{dp}.conv.dw.weight")
+                add(f"{lp}.conv_module.depthwise_conv.bias", f"{dp}.conv.dw.bias")
+                add(f"{lp}.conv_module.weighted_mean.weights", f"{dp}.conv.weighted_mean.weight")
+                add(f"{lp}.conv_module.out_proj.weight", f"{dp}.conv_out.weight")
+                add(f"{lp}.conv_module.out_proj.bias", f"{dp}.conv_out.bias")
+
+                add(f"{lp}.feed_forward2.in_proj.weight", f"{dp}.ff2.in.weight")
+                add(f"{lp}.feed_forward2.in_proj.bias", f"{dp}.ff2.in.bias")
+                add(f"{lp}.feed_forward2.out_proj.weight", f"{dp}.ff2.out.weight")
+                add(f"{lp}.feed_forward2.out_proj.bias", f"{dp}.ff2.out.bias")
+
+            add(f"{lp}.norm.weight", f"{dp}.out_norm.weight")
+
+    # 4. RNN-T head (exact same tensor names as GigaAM v3)
+    hpfx = f"model.heads.{head}"
+    add(f"{hpfx}.decoder.embed.weight", "pred.embed.weight")
+    for i in range(pred_n_layers):
+        add(f"{hpfx}.decoder.lstm.weight_ih_l{i}", f"pred.lstm.{i}.Wx")
+        add(f"{hpfx}.decoder.lstm.weight_hh_l{i}", f"pred.lstm.{i}.Wh")
+        b_ih = get_f32(f"{hpfx}.decoder.lstm.bias_ih_l{i}")
+        b_hh = get_f32(f"{hpfx}.decoder.lstm.bias_hh_l{i}")
+        add_arr(f"pred.lstm.{i}.bias", b_ih + b_hh)
+
+    add(f"{hpfx}.joint.enc.weight", "joint.enc.weight")
+    add(f"{hpfx}.joint.enc.bias", "joint.enc.bias")
+    add(f"{hpfx}.joint.pred.weight", "joint.pred.weight")
+    add(f"{hpfx}.joint.pred.bias", "joint.pred.bias")
+    add(f"{hpfx}.joint.joint_net.1.weight", "joint.out.weight")
+    add(f"{hpfx}.joint.joint_net.1.bias", "joint.out.bias")
+
+    # Every checkpoint tensor is either written above or known to be unused:
+    # the RoPE tables (rebuilt at load, see fill_zapformer_rope_tables) and
+    # the head not selected. Anything else is a module the graph would drop.
+    left = sorted(
+        k for k in sd_keys - consumed
+        if "rope_bank" not in k and not (k.startswith("model.heads.") and not k.startswith(f"model.heads.{head}."))
+    )
+    if left:
+        raise ValueError(
+            f"{len(left)} checkpoint tensors are not converted, e.g. {', '.join(left[:5])}; the checkpoint has "
+            "modules the Zapformer graph does not implement"
+        )
+
+    print(f"Added {n_added} tensors ({bytes_out / (1024 * 1024):.1f} MB)")
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    print(f"Done. Wrote {out_path} ({out_path.stat().st_size / (1024 * 1024):.1f} MB)")
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(description="Convert ai-sage/GigaAM-v4 to GGUF.")
+    p.add_argument(
+        "model",
+        help=f"{REPO_ID}, fetched at the commit pinned in scripts/lib/gigaam_v4_hf.py "
+             f"({REVISION[:12]}), or a local directory with model.safetensors, "
+             "config.json and *_tokenizer.model from that commit",
+    )
+    p.add_argument("out_path", type=Path, nargs="?",
+                   help="Output .gguf path (default: models/gigaam-v4-<head>-rnnt/gigaam-v4-<head>-rnnt-F32.gguf)")
+    p.add_argument("--head", choices=HEADS, default="e2e", help="RNN-T head to export (default: e2e)")
+    args = p.parse_args(argv[1:])
+
+    local = Path(args.model).expanduser()
+    if local.is_dir():
+        model_dir = local.resolve()
+        print(f"Converting local directory {model_dir}; make sure it holds {REPO_ID}@{REVISION}")
+    elif args.model == REPO_ID:
+        model_dir = snapshot_dir()
+    else:
+        print(f"error: expected {REPO_ID} or a local directory, got {args.model!r}", file=sys.stderr)
+        return 2
+
+    out_path = args.out_path
+    if out_path is None:
+        slug = f"gigaam-v4-{args.head}-rnnt"
+        out_path = Path(__file__).resolve().parent.parent / "models" / slug / f"{slug}-F32.gguf"
+    convert(model_dir, out_path, args.head, REPO_ID)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

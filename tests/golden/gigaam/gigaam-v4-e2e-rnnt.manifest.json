@@ -1,0 +1,62 @@
+{
+  "schema": "transcribe-golden-manifest-v1",
+  "family": "gigaam",
+  "variant": "gigaam-v4-e2e-rnnt",
+  "source_model": {
+    "hf_repo": "ai-sage/GigaAM-v4",
+    "hf_revision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96"
+  },
+  "reference": {
+    "kind": "author_repo_gigaam",
+    "source": "https://huggingface.co/ai-sage/GigaAM-v4/blob/180301a192bb45bc2b2ca122e0d4aab24ffe7a96/modeling_gigaam.py",
+    "revision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96",
+    "entrypoint": "scripts/dump_reference_gigaam_v4_hf.py",
+    "env": "gigaam-v4",
+    "variant_key": "v4_e2e_rnnt",
+    "dump_args": ["--variant", "v4_e2e_rnnt"]
+  },
+  "expected_dtype": "float32",
+  "dtype_source": "manual",
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 64,
+    "hop_length": 160,
+    "fft_size": 320,
+    "win_length": 320,
+    "window": "hann_periodic",
+    "normalization": "none",
+    "center": false,
+    "mel_filterbank_norm": "htk",
+    "log_scale": "log(clamp(x, 1e-9, 1e9))"
+  },
+  "tokenizer_summary": {
+    "type": "sentencepiece",
+    "vocab_size": 1024,
+    "special_tokens": {
+      "blank": 1024
+    }
+  },
+  "capabilities": {
+    "languages": [
+      "ru",
+      "en"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "head_type": "rnnt",
+  "tolerance_file": "tests/tolerances/gigaam-v4.json",
+  "cases": [
+    {
+      "audio": "ru",
+      "language": "ru"
+    },
+    {
+      "audio": "fleurs-en",
+      "language": "en"
+    }
+  ]
+}

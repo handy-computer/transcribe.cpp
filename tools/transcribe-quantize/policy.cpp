@@ -369,9 +369,17 @@ ggml_type resolve_target_type(const Preset & preset, const std::string & name, i
                 // also uses "attn.o.weight" (decoder). All land in the same
                 // bump. Whisper additionally has self_attn / cross_attn
                 // out projections in the decoder under those exact names.
-                const bool is_attn_out = ends_with(name, "attn.linear_out.weight") ||
-                                         ends_with(name, "attn.out.weight") || ends_with(name, "attn.o.weight");
-                ggml_type  target      = is_attn_out ? preset.linear_attn_out : preset.linear_main;
+                const bool is_attn_out   = ends_with(name, "attn.linear_out.weight") ||
+                                           ends_with(name, "attn.out.weight") || ends_with(name, "attn.o.weight");
+                // gigaam Zapformer stage projections (enc.stages.<s>.proj /
+                // proj_out) take the same bump. The stage output is
+                // x + proj_out(-proj(x) + ...) with proj_out * proj ~= I, so
+                // the residual cancels; under Q4_K the product is ~10% off
+                // identity and the residual leaks (FLEURS en Q4_K_M 5.68% ->
+                // 5.23% with these 6 tensors at Q8_0, +2.75 MB).
+                const bool is_stage_proj = starts_with(name, "enc.stages.") && !contains(name, ".layers.") &&
+                                           (ends_with(name, ".proj.weight") || ends_with(name, ".proj_out.weight"));
+                ggml_type  target        = (is_attn_out || is_stage_proj) ? preset.linear_attn_out : preset.linear_main;
                 // Fall back when inner dim doesn't divide the chosen
                 // quant's block size. Same rule for both linear_main and
                 // linear_attn_out — without it, e.g. whisper-tiny's
