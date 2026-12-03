@@ -17,8 +17,7 @@ modes from the same GGUF weights:
 - Offline (`transcribe_run`): full attention over the whole clip up to
   120 s, as NeMo does; longer clips run the `[256, 256]` local-attention
   window, which matches NeMo's own window run and is as accurate as full
-  attention on TED-LIUM and Earnings-22
-  ([long-form validation](../../reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/unified-en-longform-validation.md)).
+  attention on TED-LIUM and Earnings-22.
   `TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S` moves the limit.
 - Streaming (`transcribe_stream_{begin,feed,finalize}` /
   `transcribe-cli --stream-chunk-ms N --stream-buf-{left,chunk,right}-ms N`):

@@ -205,16 +205,12 @@ tolerance and every transcript matches the reference verbatim.
 | Command | `uv run scripts/validate.py all --family parakeet --variant nemotron-labs-unified-asr-0.6b` |
 
 Tensor dumps come from the in-tree NeMo 2.8 environment
-(`scripts/envs/parakeet`). WER baselines come from stock NeMo 3.1
-(`scripts/envs/parakeet-nemo31`), the release that produced the
-checkpoint, running the model card's `transcribe(..., target_lang=...)`
-recipe. The two agree to 2.7e-5 on the encoder output and produce
+(`scripts/envs/parakeet`). Stock NeMo 3.1, the release that produced the
+checkpoint, agrees with it to 2.7e-5 on the encoder output and gives
 identical LibriSpeech transcripts.
 
-On FLEURS the F32 GGUF is within ±0.04 pp of NeMo 3.1 in all 25
-languages, with the language given and in `auto` mode; the per-language
-table is in
-[`fleurs-nemo-vs-cpp.md`](../../reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/fleurs-nemo-vs-cpp.md).
+On FLEURS the F32 GGUF is within ±0.04 pp of NeMo in all 25 languages,
+with the language given and in `auto` mode.
 
 ## Streaming
 

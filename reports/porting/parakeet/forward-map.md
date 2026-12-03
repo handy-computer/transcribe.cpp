@@ -146,21 +146,13 @@ Global TDT budget uses the existing implementation. Gate tensors cover mel,
 subsampler, positional encoding, blocks 0/12/23, block-0 residual stages,
 encoder final, blank embedding, LSTM states and first joint logits.
 
-- **`nemotron-labs-unified-asr-0.6b`**: 24 layers, d_model=1024, n_mels=128, `use_bias=true`, plain
-  RNN-T head (no TDT duration head), vocab 4095, `prompt_kernel` with 128
-  slots (118 dictionary entries; auto=127). It reuses the prompt-conditioned
-  RNN-T path first exercised by `nemotron-3.5-asr-streaming-0.6b`. The GGUF
-  keeps the native `att_context_style=chunked_limited_with_rc` with the same
-  `(L, C, R)` menu as `parakeet-unified-en-0.6b`: offline runs full attention
-  (no `[256, 256]` long-form window; NeMo's offline mode is full attention
-  too) and buffered streaming re-runs the encoder per `[left | chunk | right]`
-  window. The prompt MLP is applied to the whole window's encoder output on
-  every chunk, before the left frames are sliced off, exactly as NeMo's
-  buffered loop passes the language index to the model forward.
-  `conv_context_style=dcc` is stored by NeMo but never read at inference, so
-  the conv path is unchanged. Long-form numerical coverage
-  comes from `samples/ru-long-padded.wav`, whose mel frame count is divisible
-  by 8 so both sides emit 424 frames. CPU `run_batch` parity passes at 2/4/8.
-  On CUDA, batch requests for this variant execute through the serial
-  fallback after a `strcmp` fix in `transcribe_run_batch`; the parallel CUDA
-  graph is not claimed as supported.
+- **`nemotron-labs-unified-asr-0.6b`**: 24 layers, d_model=1024, n_mels=128,
+  `use_bias=true`, plain RNN-T head (vocab 4095), 128-slot language prompt
+  (118 dictionary keys, auto=127) on the `nemotron-3.5-asr-streaming-0.6b`
+  prompt path. The GGUF keeps `chunked_limited_with_rc` with the
+  parakeet-unified-en `(L, C, R)` menu: offline is full attention up to
+  120 s, buffered streaming re-runs the encoder per `[left | chunk | right]`
+  window with the prompt applied to the whole window. `conv_context_style=dcc`
+  is never read at inference. Long-clip tensor coverage uses
+  `samples/ru-long-padded.wav` (3392 mel frames, 424 encoder frames on both
+  sides).

@@ -167,42 +167,6 @@ def ingest_librispeech(repo: Path, args: argparse.Namespace) -> int:
 
 # -------- FLEURS adapter --------------------------------------------------
 
-def _fleurs_parquet_rows(config: str, split: str):
-    """Rows of one google/fleurs split read straight from the repo's
-    parquet-data/<config>/<split>-*.parquet, or None when that file is not
-    available. Downloads only the requested split (~0.5 GB for test) and
-    builds no datasets arrow cache, unlike load_dataset (which fetches and
-    materializes every split, ~2.7 GB per language). Yields the same row
-    fields the loader path uses; audio bytes decode via soundfile exactly
-    as datasets' Audio feature does."""
-    import io
-
-    try:
-        from huggingface_hub import hf_hub_download
-        path = hf_hub_download("google/fleurs", repo_type="dataset",
-                               filename=f"parquet-data/{config}/{split}-00000-of-00001.parquet")
-    except Exception as e:  # noqa: BLE001 - any miss falls back to load_dataset
-        print(f"parquet-data for {config}/{split} unavailable ({type(e).__name__}); "
-              f"falling back to load_dataset")
-        return None
-    import pyarrow.parquet as pq
-
-    print(f"reading {path}")
-
-    def rows():
-        pf = pq.ParquetFile(path)
-        for batch in pf.iter_batches(batch_size=64,
-                                     columns=["path", "audio", "transcription"]):
-            for row in batch.to_pylist():
-                data, sr = sf.read(io.BytesIO(row["audio"]["bytes"]), dtype="float32")
-                if data.ndim > 1:
-                    data = data.mean(axis=1)
-                yield {"path": row["path"], "transcription": row["transcription"],
-                       "audio": {"array": data, "sampling_rate": sr}}
-
-    return rows()
-
-
 def ingest_fleurs(repo: Path, args: argparse.Namespace) -> int:
     lang = args.lang.lower()
     config = FLEURS_LANGS.get(lang)
@@ -222,15 +186,13 @@ def ingest_fleurs(repo: Path, args: argparse.Namespace) -> int:
               f"Pass --force to regenerate.")
         return 0
 
-    ds = _fleurs_parquet_rows(config, args.split)
-    if ds is None:
-        print(f"loading google/fleurs[{config}] split={args.split}")
-        # Defer the heavy import so --help is snappy and a librispeech-only
-        # invocation doesn't initialize HF datasets state.
-        from datasets import load_dataset
+    print(f"loading google/fleurs[{config}] split={args.split}")
+    # Defer the heavy import so --help is snappy and a librispeech-only
+    # invocation doesn't initialize HF datasets state.
+    from datasets import load_dataset
 
-        ds = load_dataset("google/fleurs", config, split=args.split,
-                          trust_remote_code=True)
+    ds = load_dataset("google/fleurs", config, split=args.split,
+                      trust_remote_code=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     entries: list[dict] = []
@@ -722,55 +684,6 @@ def ingest_mtedx_midform(repo: Path, args: argparse.Namespace) -> int:
     return 0
 
 
-# -------- Earnings-22 full calls (long-form) ------------------------------
-#
-# https://huggingface.co/datasets/distil-whisper/earnings22 config "full":
-# 125 whole earnings calls (14.6 min to 2 h, 16-44.1 kHz), one punctuated,
-# cased reference per call. Takes the --count shortest calls so a long-form
-# reference sweep stays tractable. Resampled to 16 kHz with librosa (soxr),
-# not the linear interpolation write_wav_16k_mono uses for 16 kHz sources.
-
-def ingest_earnings22_full(repo: Path, args: argparse.Namespace) -> int:
-    out_dir = repo / "samples/wer/earnings22-full"
-    manifest = repo / f"samples/wer/earnings22-full-{args.count}.manifest.jsonl"
-    if manifest.exists() and not args.force:
-        print(f"OK already exists: {manifest}. Pass --force to regenerate.")
-        return 0
-    from datasets import load_dataset
-    import librosa
-
-    print("loading distil-whisper/earnings22 config=full split=test")
-    ds = load_dataset("distil-whisper/earnings22", "full", split="test")
-    lengths = [float(x) for x in ds["file_length"]]
-    order = sorted(range(len(ds)), key=lambda i: lengths[i])[: args.count]
-    out_dir.mkdir(parents=True, exist_ok=True)
-    entries: list[dict] = []
-    for i in order:
-        row = ds[i]
-        utt_id = f"earnings22-{row['file_id']}"
-        wav_path = out_dir / f"{utt_id}.wav"
-        if not wav_path.exists():
-            audio = row["audio"]
-            data = np.asarray(audio["array"], dtype=np.float32)
-            sr = int(audio["sampling_rate"])
-            if data.ndim > 1:
-                data = data.mean(axis=0 if data.shape[0] < data.shape[-1] else 1)
-            if sr != 16000:
-                data = librosa.resample(data, orig_sr=sr, target_sr=16000, res_type="soxr_hq")
-            write_wav_16k_mono(data, 16000, wav_path)
-        entries.append({
-            "id": utt_id,
-            "audio": str(wav_path),
-            "ref_text": " ".join(row["transcription"].split()),
-            "language": "en",
-            "duration_s": lengths[i],
-        })
-    write_manifest(entries, manifest)
-    print(f"manifest: {manifest}")
-    print(f"  {len(entries)} calls, {sum(e['duration_s'] for e in entries) / 60:.1f} min")
-    return 0
-
-
 # -------- Dispatch --------------------------------------------------------
 
 SOURCES = {
@@ -781,7 +694,6 @@ SOURCES = {
     "mtedx-longform": ingest_mtedx_longform,
     "librispeech-chapters": ingest_librispeech_chapters,
     "mtedx-midform": ingest_mtedx_midform,
-    "earnings22-full": ingest_earnings22_full,
 }
 
 
@@ -793,7 +705,7 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = p.add_subparsers(dest="source", required=True,
-                           metavar="{librispeech,fleurs,eka-medical-asr,tedlium-longform,mtedx-longform,librispeech-chapters,mtedx-midform,earnings22-full}")
+                           metavar="{librispeech,fleurs,eka-medical-asr,tedlium-longform,mtedx-longform,librispeech-chapters,mtedx-midform}")
 
     p_ls = sub.add_parser("librispeech",
                           help="LibriSpeech split (English-only).")
@@ -851,14 +763,6 @@ def main() -> int:
     p_mm.add_argument("--lang", required=True,
                       help="one of " + ", ".join(MTEDX_LANGS))
     p_mm.add_argument("--force", action="store_true",
-                      help="Regenerate even if manifest already exists.")
-
-    p_ef = sub.add_parser("earnings22-full",
-                          help="distil-whisper/earnings22 'full': the N "
-                               "shortest whole earnings calls (long-form).")
-    p_ef.add_argument("--count", type=int, default=3,
-                      help="number of shortest calls to take (default 3)")
-    p_ef.add_argument("--force", action="store_true",
                       help="Regenerate even if manifest already exists.")
 
     args = p.parse_args()
