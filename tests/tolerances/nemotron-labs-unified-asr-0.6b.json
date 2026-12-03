@@ -2,7 +2,7 @@
   "_comment": [
     "Finalized for nemotron-labs-unified-asr-0.6b against the NeMo 2.8.0rc0 oracle at git pin 6967f48fda2a, F32 CPU, four cases.",
     "Checkpoint producer is NeMo 3.1.0+7be3e2bf6; the in-tree pinned reference runtime is 2.8.0rc0.",
-    "The GGUF keeps the native chunked_limited_with_rc style, whose offline mode is full attention (no long-form window), so the oracle runs the native style with no dump_args (it used --offline-only --att-context 256,256 while the PR forced 'regular').",
+    "The GGUF keeps the native chunked_limited_with_rc style, whose offline mode is full attention up to 120 s (the [256, 256] window above; every golden case is shorter), so the oracle runs the native style with no dump_args (it used --offline-only --att-context 256,256 while the PR forced 'regular').",
     "The long case uses samples/ru-long-padded.wav (3392 mel frames) so both sides produce 424 encoder frames and every long-form activation is value-compared.",
     "Conv-heavy FastConformer intermediates carry larger CPU drift (pre_encode, block 0/12); output-adjacent tensors stay tight.",
     "Positional table: both sides dump 2T-1 rows under full attention; shape_optional is kept as a guard and skips value comparison only when shapes differ.",

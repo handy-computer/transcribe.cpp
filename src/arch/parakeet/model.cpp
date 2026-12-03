@@ -239,16 +239,19 @@ bool fill_prompt_one_hot(std::vector<float> &         out,
     return true;
 }
 
-// Offline full-attention limit for chunked_limited_with_rc (unified) GGUFs.
-// Offline, NeMo runs these checkpoints with full attention: work and memory
-// grow with T^2, so long audio runs the Regular-local [256, 256] window
-// (kLongformAttContext, NeMo's rel_pos_local_attn) instead. Up to this many
-// seconds the encoder runs full attention and matches NeMo's offline output
-// on every standard eval set (LibriSpeech and FLEURS clips are <= 35 s);
-// above it the window keeps memory and time linear in length, and NeMo's
-// [256, 256] window is as accurate on long audio (nemotron-labs-unified:
-// TED-LIUM 3.46% vs 3.50% full, Earnings-22 16.19% vs 17.53%). Measured
-// encoder time, M4 Max, Q8_0, Metal / CPU, full attention vs window:
+}  // namespace
+
+// Offline full-attention limit for chunked_limited_with_rc (unified) GGUFs
+// (kOfflineFullAttentionMaxSeconds, weights.h). Offline, NeMo runs these
+// checkpoints with full attention: work and memory grow with T^2, so long
+// audio runs the Regular-local [256, 256] window (kLongformAttContext,
+// NeMo's rel_pos_local_attn) instead. Up to the limit the encoder runs full
+// attention and matches NeMo's offline output on every standard eval set
+// (LibriSpeech and FLEURS clips are <= 35 s); above it the window keeps
+// memory and time linear in length, and NeMo's [256, 256] window is as
+// accurate on long audio (nemotron-labs-unified: TED-LIUM 3.46% vs 3.50%
+// full, Earnings-22 16.19% vs 17.53%). Measured encoder time, M4 Max, Q8_0,
+// Metal / CPU, full attention vs window:
 //    2 min  0.45 / 4.5 s   vs  0.39 / 2.6 s   (compute buffer 0.5 GB both)
 //    5 min  1.9  / 17 s    vs  1.0  / 6.7 s   (1.3 GB both)
 //   10 min  6.6  / 50 s    vs  2.0  / 14 s    (2.6 GB both)
@@ -256,33 +259,45 @@ bool fill_prompt_one_hot(std::vector<float> &         out,
 // Flash attention keeps C++ memory near-linear either way, so the limit is
 // set by time: 2 min keeps exact NeMo parity for dictation-length input at
 // under 2x the windowed CPU cost.
-// TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S=<seconds> overrides it per run
-// (0 windows every clip longer than the [256, 256] band).
-constexpr double kOfflineFullAttentionMaxSeconds = 120.0;
-
-double offline_full_attention_max_seconds() {
-    if (const char * v = transcribe::env::str("TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S"); v != nullptr) {
-        char *       end = nullptr;
-        const double s   = std::strtod(v, &end);
-        if (end != v && s >= 0.0 && std::isfinite(s)) {
-            return s;
-        }
-        log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
-                "parakeet: ignoring TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S=\"%s\" (want seconds >= 0)", v);
+double parse_full_attention_max_seconds(const char * value) {
+    if (value == nullptr || value[0] == '\0') {
+        return kOfflineFullAttentionMaxSeconds;
     }
+    char *       end = nullptr;
+    const double s   = std::strtod(value, &end);
+    if (end != value && *end == '\0' && std::isfinite(s) && s >= 0.0) {
+        return s;
+    }
+    log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+            "parakeet: ignoring TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S=\"%s\" (want seconds >= 0); using %.0f s",
+            value, kOfflineFullAttentionMaxSeconds);
     return kOfflineFullAttentionMaxSeconds;
 }
 
-// The hparams an offline (one-shot) encode of n_samples runs with: the
-// model's own, or for a unified GGUF longer than the full-attention limit,
-// the Regular-local [256, 256] copy. Streaming never calls this.
-const ParakeetHParams & offline_hparams(const ParakeetModel * pm, int64_t n_samples) {
-    if (!pm->hparams_longform.has_value()) {
-        return pm->hparams;
-    }
-    const double limit = offline_full_attention_max_seconds() * static_cast<double>(pm->hparams.fe_sample_rate);
-    return static_cast<double>(n_samples) > limit ? *pm->hparams_longform : pm->hparams;
+double offline_full_attention_max_seconds() {
+    return parse_full_attention_max_seconds(transcribe::env::str("TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S"));
 }
+
+bool offline_runs_windowed(const ParakeetModel * pm, int64_t n_samples, double max_seconds) {
+    if (!pm->hparams_longform.has_value()) {
+        return false;
+    }
+    // Up to kLongformAttContext encoder frames the [256, 256] band covers
+    // every (q, k) pair and the encoder builds the full-attention graph
+    // anyway, so a limit below that span (the override at 0) leaves those
+    // clips on the model's own hparams and in the batched path.
+    const double samples_per_frame =
+        static_cast<double>(pm->hparams.enc_subsampling_factor) * static_cast<double>(pm->hparams.fe_hop_length);
+    const double band_samples  = static_cast<double>(kLongformAttContext) * samples_per_frame;
+    const double limit_samples = max_seconds * static_cast<double>(pm->hparams.fe_sample_rate);
+    return static_cast<double>(n_samples) > std::max(limit_samples, band_samples);
+}
+
+const ParakeetHParams & offline_hparams(const ParakeetModel * pm, int64_t n_samples, double max_seconds) {
+    return offline_runs_windowed(pm, n_samples, max_seconds) ? *pm->hparams_longform : pm->hparams;
+}
+
+namespace {
 
 // Fuse inference-time BatchNorm into scale + bias tensors:
 //   BN eval: y = (x - mean) / sqrt(var + eps) * weight + bias
@@ -1219,14 +1234,17 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
                                      int                           n_samples,
                                      const transcribe_run_params * params,
                                      const MultitalkerPass *       mt) {
-    // Unified GGUFs run long offline clips windowed (offline_hparams).
-    const ParakeetHParams & hp_run = offline_hparams(pm, n_samples);
+    // Unified GGUFs run long offline clips windowed (offline_hparams). The
+    // override is read once per run.
+    const double full_attention_max_s =
+        pm->hparams_longform.has_value() ? offline_full_attention_max_seconds() : kOfflineFullAttentionMaxSeconds;
+    const ParakeetHParams & hp_run = offline_hparams(pm, n_samples, full_attention_max_s);
     if (&hp_run != &pm->hparams) {
         log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
                 "parakeet: %.1f s is past the %.0f s full-attention limit; offline encoder uses local attention "
                 "[%d, %d]",
-                static_cast<double>(n_samples) / static_cast<double>(pm->hparams.fe_sample_rate),
-                offline_full_attention_max_seconds(), kLongformAttContext, kLongformAttContext);
+                static_cast<double>(n_samples) / static_cast<double>(pm->hparams.fe_sample_rate), full_attention_max_s,
+                kLongformAttContext, kLongformAttContext);
     }
 
     // Pre-run abort check (the single observation point on this path).
@@ -2275,11 +2293,14 @@ transcribe_status run_batch(transcribe_session *          session,
     // paths, so batched and serial results match. That includes a unified
     // GGUF's clip past the full-attention limit: its windowed encoder config
     // differs from the batch graph's.
+    const double full_attention_max_s =
+        pm->hparams_longform.has_value() ? offline_full_attention_max_seconds() : kOfflineFullAttentionMaxSeconds;
     bool any_longform = false;
     for (int i = 0; i < n; ++i) {
         any_longform =
-            any_longform || (pcm[i] != nullptr && n_samples[i] > 0 &&
-                             (needs_longform(pm, n_samples[i]) || &offline_hparams(pm, n_samples[i]) != &pm->hparams));
+            any_longform ||
+            (pcm[i] != nullptr && n_samples[i] > 0 &&
+             (needs_longform(pm, n_samples[i]) || offline_runs_windowed(pm, n_samples[i], full_attention_max_s)));
     }
     if (any_longform) {
         for (int i = 0; i < n; ++i) {
@@ -3508,6 +3529,24 @@ transcribe_status resolve_buffered_stream_geom(const ParakeetModel *            
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
+    // Every chunk re-encodes the whole [left | chunk | right] window with
+    // full attention, so one window is capped at the offline full-attention
+    // limit (kOfflineFullAttentionMaxSeconds). int64 throughout: the
+    // relaxed tuple takes caller-sized fields.
+    const int64_t samples_per_frame =
+        static_cast<int64_t>(pm->hparams.enc_subsampling_factor) * static_cast<int64_t>(pm->hparams.fe_hop_length);
+    const int64_t window_frames =
+        static_cast<int64_t>(L_frames) + static_cast<int64_t>(C_frames) + static_cast<int64_t>(R_frames);
+    const int64_t window_cap_samples =
+        static_cast<int64_t>(kOfflineFullAttentionMaxSeconds * static_cast<double>(pm->hparams.fe_sample_rate));
+    if (samples_per_frame <= 0 || window_frames > window_cap_samples / samples_per_frame) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                "parakeet buffered: requested (L, C, R) = (%d, %d, %d) encoder frames spans more than the %.0f s "
+                "buffered-window limit (left + chunk + right)",
+                L_frames, C_frames, R_frames, kOfflineFullAttentionMaxSeconds);
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
     auto contains = [](const std::vector<int32_t> & v, int x) -> bool {
         for (auto y : v) {
             if (y == x) {
@@ -3613,7 +3652,8 @@ transcribe_status stream_validate(const transcribe_session *       session,
 
     // Prompt-conditioned models resolve the language on every chunk; reject
     // a hint outside the prompt dictionary at begin rather than at the first
-    // feed.
+    // feed. The generic gate (accepts_language) already refuses these; this
+    // is defense in depth for callers that reach the hook directly.
     if (pm->hparams.has_prompt) {
         const char * lang_hint = (run_params != nullptr) ? run_params->language : nullptr;
         if (resolve_prompt_id(pm->hparams, lang_hint) < 0) {
@@ -3689,16 +3729,16 @@ transcribe_status stream_begin(transcribe_session *             session,
             return st;
         }
 
-        const int subsampling_factor = pm->hparams.enc_subsampling_factor;
-        const int hop                = pm->hparams.fe_hop_length;
-        const int samples_per_frame  = subsampling_factor * hop;
+        const int     subsampling_factor = pm->hparams.enc_subsampling_factor;
+        const int     hop                = pm->hparams.fe_hop_length;
+        const int64_t samples_per_frame  = static_cast<int64_t>(subsampling_factor) * static_cast<int64_t>(hop);
 
         pc->buf_left_frames     = L_frames;
         pc->buf_chunk_frames    = C_frames;
         pc->buf_right_frames    = R_frames;
-        pc->buf_samples_left    = L_frames * samples_per_frame;
-        pc->buf_samples_chunk   = C_frames * samples_per_frame;
-        pc->buf_samples_right   = R_frames * samples_per_frame;
+        pc->buf_samples_left    = static_cast<int64_t>(L_frames) * samples_per_frame;
+        pc->buf_samples_chunk   = static_cast<int64_t>(C_frames) * samples_per_frame;
+        pc->buf_samples_right   = static_cast<int64_t>(R_frames) * samples_per_frame;
         pc->buf_next_audio_read = 0;
         pc->buf_ctx_left        = 0;
         pc->buf_ctx_chunk       = 0;

@@ -88,7 +88,25 @@ the scaled mask to -3e4 before the F16 cast. Rows with a real key are
 unchanged (exp(-3e4 - max) underflows to 0 exactly as -inf does; batched
 encoder tensors are identical with and without the clamp on CPU); rows with
 no real key stay finite and are dropped by the graph as before.
-Single-utterance graphs build no key-pad mask and are untouched.
+Graphs without a key-pad mask (single non-kestrel utterances) are untouched.
+Kestrel-masked parakeet-ultra builds a key-pad mask even for one utterance
+(its in-graph length masking), so the clamp runs there too; it is exact for
+it as well, since every row of a single utterance has a real key.
+
+The PR author (patricksamuelevans, 1f5487cd) found the same root cause
+independently, including that nemotron-3.5-asr-streaming-0.6b's dense
+chunked batches hit it, and fixed it with finite -1e4 sentinels at each mask
+source (the shared key-pad util, the band padding and the parakeet chunked
+masks). That commit is kept in history; the source changes are folded into
+the single clamp above, which covers the same cases without touching the
+shared util other families use. Modal L4, 512 LibriSpeech test-clean
+utterances, unsorted, Q8_0, WER batch 1 / batch 8:
+
+| Build | nemotron-labs-unified | nemotron-3.5-asr-streaming | parakeet-tdt-0.6b-v3 |
+| --- | --- | --- | --- |
+| no fix | 1.35 / 1.35 | 2.15 / 45.0 (283 empty) | 1.58 / 9.76 |
+| sentinels (1f5487cd) only | 1.35 / 1.35 | 2.15 / 2.13 | 1.58 / 1.56 |
+| clamp only (this PR) | 1.35 / 1.35 | 2.15 / 2.13 | 1.58 / 1.56 |
 
 Evidence:
 - Modal L4, nemotron-labs-unified-asr-0.6b Q8_0, 512 LibriSpeech test-clean
@@ -152,3 +170,7 @@ Modal sweep), tests, docs.
   rejected, detected language empty), `transcribe_parakeet_real_smoke`.
 - Batch: see the evidence above; CPU batch 2/4/8 also byte-equal to the frozen
   golden `tests/golden/batch/nemotron-labs-unified-asr-0.6b.cpu.json`.
+
+## Squash commit trailer
+
+Co-authored-by: patricksamuelevans <patricksamuel2107@gmail.com>

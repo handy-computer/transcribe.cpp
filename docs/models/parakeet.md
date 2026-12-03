@@ -7,8 +7,10 @@ head), classical RNN-T, or CTC — and a TDT+CTC hybrid that ships both
 heads in one checkpoint. All variants take 16 kHz mono PCM through a
 mel frontend; English-only across the family, except
 `parakeet-tdt-0.6b-v3`, Moondream's post-trained `parakeet-ultra`, Oruk's
-retune `orukeet` and the German fine-tune `parakeet-primeline`, which
-cover 25 European languages.
+retune `orukeet`, the German fine-tune `parakeet-primeline` and the RNN-T
+`nemotron-labs-unified-asr-0.6b` (language-prompted, offline and buffered
+streaming; see [its page](nemotron-labs-unified-asr-0.6b.md)), which cover 25
+European languages.
 
 For the architecture deep-dive, validation contract, and porting notes,
 see the family doc at
@@ -62,23 +64,24 @@ WER is on LibriSpeech test-clean for the **Q8_0** preset, measured by
 transcribe.cpp's WER pipeline. See each per-variant doc for the full
 quant matrix and the comparison to NVIDIA's self-reported numbers.
 
-<!-- catalog:family variants=parakeet-tdt-0.6b-v2,parakeet-ultra,parakeet-tdt-0.6b-v3,orukeet,phonon-2,parakeet-primeline,parakeet-tdt-1.1b,parakeet-tdt_ctc-110m,parakeet-tdt_ctc-1.1b,parakeet-rnnt-0.6b,parakeet-rnnt-1.1b,parakeet-ctc-0.6b,parakeet-ctc-1.1b,parakeet-unified-en-0.6b -->
-| Variant                    | Params | Languages                  | Q8_0 size | Benchmark                    |  Q8_0 | Capabilities                | Doc |
+<!-- catalog:family variants=parakeet-tdt-0.6b-v2,parakeet-ultra,parakeet-tdt-0.6b-v3,orukeet,phonon-2,parakeet-primeline,parakeet-tdt-1.1b,parakeet-tdt_ctc-110m,parakeet-tdt_ctc-1.1b,parakeet-rnnt-0.6b,parakeet-rnnt-1.1b,parakeet-ctc-0.6b,parakeet-ctc-1.1b,parakeet-unified-en-0.6b,nemotron-labs-unified-asr-0.6b -->
+| Variant                          | Params | Languages                  | Q8_0 size | Benchmark                    |  Q8_0 | Capabilities                | Doc |
 | --- | ---: | --- | ---: | --- | ---: | --- | --- |
-| `parakeet-tdt-0.6b-v2`     |   618M | en                         |    730 MB | LibriSpeech test-clean (WER) | 1.69% | token timestamps            | [parakeet-tdt-0.6b-v2.md](parakeet-tdt-0.6b-v2.md) |
-| `parakeet-ultra`           |   627M | 25 languages + auto-detect |    740 MB | LibriSpeech test-clean (WER) | 1.80% | token timestamps            | [parakeet-ultra.md](parakeet-ultra.md) |
-| `parakeet-tdt-0.6b-v3`     |   627M | 25 languages + auto-detect |    740 MB | LibriSpeech test-clean (WER) | 1.94% | token timestamps            | [parakeet-tdt-0.6b-v3.md](parakeet-tdt-0.6b-v3.md) |
-| `orukeet`                  |   627M | 25 languages + auto-detect |    740 MB | LibriSpeech test-clean (WER) | 1.86% | token timestamps            | [orukeet.md](orukeet.md) |
-| `phonon-2`                 |   627M | en                         |    740 MB | LibriSpeech test-clean (WER) | 2.15% | token timestamps            | [phonon-2.md](phonon-2.md) |
-| `parakeet-primeline`       |   627M | 25 languages + auto-detect |    740 MB | FLEURS de (WER)              | 5.98% | token timestamps            | [parakeet-primeline.md](parakeet-primeline.md) |
-| `parakeet-tdt-1.1b`        |   1.1B | en                         |   1.27 GB | LibriSpeech test-clean (WER) | 1.38% | token timestamps            | [parakeet-tdt-1.1b.md](parakeet-tdt-1.1b.md) |
-| `parakeet-tdt_ctc-110m`    |   114M | en                         |    135 MB | LibriSpeech test-clean (WER) | 2.43% | token timestamps            | [parakeet-tdt_ctc-110m.md](parakeet-tdt_ctc-110m.md) |
-| `parakeet-tdt_ctc-1.1b`    |   1.1B | en                         |   1.27 GB | LibriSpeech test-clean (WER) | 1.87% | token timestamps            | [parakeet-tdt_ctc-1.1b.md](parakeet-tdt_ctc-1.1b.md) |
-| `parakeet-rnnt-0.6b`       |   617M | en                         |    730 MB | LibriSpeech test-clean (WER) | 1.62% | token timestamps            | [parakeet-rnnt-0.6b.md](parakeet-rnnt-0.6b.md) |
-| `parakeet-rnnt-1.1b`       |   1.1B | en                         |   1.27 GB | LibriSpeech test-clean (WER) | 1.46% | token timestamps            | [parakeet-rnnt-1.1b.md](parakeet-rnnt-1.1b.md) |
-| `parakeet-ctc-0.6b`        |   609M | en                         |    722 MB | LibriSpeech test-clean (WER) | 1.87% | token timestamps            | [parakeet-ctc-0.6b.md](parakeet-ctc-0.6b.md) |
-| `parakeet-ctc-1.1b`        |   1.1B | en                         |   1.26 GB | LibriSpeech test-clean (WER) | 1.85% | token timestamps            | [parakeet-ctc-1.1b.md](parakeet-ctc-1.1b.md) |
-| `parakeet-unified-en-0.6b` |   618M | en                         |    731 MB | LibriSpeech test-clean (WER) | 1.60% | streaming, token timestamps | [parakeet-unified-en-0.6b.md](parakeet-unified-en-0.6b.md) |
+| `parakeet-tdt-0.6b-v2`           |   618M | en                         |    730 MB | LibriSpeech test-clean (WER) | 1.69% | token timestamps            | [parakeet-tdt-0.6b-v2.md](parakeet-tdt-0.6b-v2.md) |
+| `parakeet-ultra`                 |   627M | 25 languages + auto-detect |    740 MB | LibriSpeech test-clean (WER) | 1.80% | token timestamps            | [parakeet-ultra.md](parakeet-ultra.md) |
+| `parakeet-tdt-0.6b-v3`           |   627M | 25 languages + auto-detect |    740 MB | LibriSpeech test-clean (WER) | 1.94% | token timestamps            | [parakeet-tdt-0.6b-v3.md](parakeet-tdt-0.6b-v3.md) |
+| `orukeet`                        |   627M | 25 languages + auto-detect |    740 MB | LibriSpeech test-clean (WER) | 1.86% | token timestamps            | [orukeet.md](orukeet.md) |
+| `phonon-2`                       |   627M | en                         |    740 MB | LibriSpeech test-clean (WER) | 2.15% | token timestamps            | [phonon-2.md](phonon-2.md) |
+| `parakeet-primeline`             |   627M | 25 languages + auto-detect |    740 MB | FLEURS de (WER)              | 5.98% | token timestamps            | [parakeet-primeline.md](parakeet-primeline.md) |
+| `parakeet-tdt-1.1b`              |   1.1B | en                         |   1.27 GB | LibriSpeech test-clean (WER) | 1.38% | token timestamps            | [parakeet-tdt-1.1b.md](parakeet-tdt-1.1b.md) |
+| `parakeet-tdt_ctc-110m`          |   114M | en                         |    135 MB | LibriSpeech test-clean (WER) | 2.43% | token timestamps            | [parakeet-tdt_ctc-110m.md](parakeet-tdt_ctc-110m.md) |
+| `parakeet-tdt_ctc-1.1b`          |   1.1B | en                         |   1.27 GB | LibriSpeech test-clean (WER) | 1.87% | token timestamps            | [parakeet-tdt_ctc-1.1b.md](parakeet-tdt_ctc-1.1b.md) |
+| `parakeet-rnnt-0.6b`             |   617M | en                         |    730 MB | LibriSpeech test-clean (WER) | 1.62% | token timestamps            | [parakeet-rnnt-0.6b.md](parakeet-rnnt-0.6b.md) |
+| `parakeet-rnnt-1.1b`             |   1.1B | en                         |   1.27 GB | LibriSpeech test-clean (WER) | 1.46% | token timestamps            | [parakeet-rnnt-1.1b.md](parakeet-rnnt-1.1b.md) |
+| `parakeet-ctc-0.6b`              |   609M | en                         |    722 MB | LibriSpeech test-clean (WER) | 1.87% | token timestamps            | [parakeet-ctc-0.6b.md](parakeet-ctc-0.6b.md) |
+| `parakeet-ctc-1.1b`              |   1.1B | en                         |   1.26 GB | LibriSpeech test-clean (WER) | 1.85% | token timestamps            | [parakeet-ctc-1.1b.md](parakeet-ctc-1.1b.md) |
+| `parakeet-unified-en-0.6b`       |   618M | en                         |    731 MB | LibriSpeech test-clean (WER) | 1.60% | streaming, token timestamps | [parakeet-unified-en-0.6b.md](parakeet-unified-en-0.6b.md) |
+| `nemotron-labs-unified-asr-0.6b` |   627M | 25 languages + auto-detect |    740 MB | LibriSpeech test-clean (WER) | 1.69% | streaming, token timestamps | [nemotron-labs-unified-asr-0.6b.md](nemotron-labs-unified-asr-0.6b.md) |
 <!-- /catalog -->
 
 \* `parakeet-primeline` is scored on FLEURS German (862 utterances),

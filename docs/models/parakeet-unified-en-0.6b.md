@@ -15,7 +15,12 @@ This port runs the model in both **offline** and **buffered streaming**
 modes from the same GGUF weights:
 
 - Offline (`transcribe_run`): the full audio is consumed in one pass
-  with full attention.
+  with full attention up to 120 s; longer clips run NeMo's `[256, 256]`
+  local-attention window (`TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S`
+  moves the limit). On TED-LIUM and Earnings-22 the window matches NeMo's
+  window run and is as accurate as full attention or better (TED 3.14%,
+  Earnings-22 14.38% vs 15.61% full); see the
+  [long-form validation](../../reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/unified-en-longform-validation.md).
 - Streaming (`transcribe_stream_{begin,feed,finalize}` /
   `transcribe-cli --stream-chunk-ms N --stream-buf-{left,chunk,right}-ms N`):
   per-chunk encoder forward passes over a sliding `[left | chunk |

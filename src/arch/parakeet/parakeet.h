@@ -85,6 +85,21 @@ void compute_chunked_limited_window_mask(float * out_buf, int T, int T_alloc, in
 // n*chunk_size - left.
 void compute_local_window_mask(float * out_buf, int T, int T_alloc, int chunk_size, int left, int right);
 
+// Offline full-attention switch for unified (chunked_limited_with_rc)
+// GGUFs; see kOfflineFullAttentionMaxSeconds. parse_full_attention_max_seconds
+// takes a TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S value (seconds >= 0, the
+// whole string a number; anything else falls back to the default with a
+// WARN); offline_full_attention_max_seconds reads the environment.
+struct ParakeetModel;
+double                  parse_full_attention_max_seconds(const char * value);
+double                  offline_full_attention_max_seconds();
+// True when an offline encode of n_samples runs the windowed copy
+// (hparams_longform): unified GGUFs only, and only past both the limit and
+// the [256, 256] band span (shorter clips build the full-attention graph
+// either way).
+bool                    offline_runs_windowed(const ParakeetModel * pm, int64_t n_samples, double max_seconds);
+const ParakeetHParams & offline_hparams(const ParakeetModel * pm, int64_t n_samples, double max_seconds);
+
 // Family defaults — applied before transcribe::read_capability_kv runs
 // (KV present overrides, KV absent leaves the default). Defined in
 // capabilities.cpp. There is no per-variant resolver: variant identity
@@ -366,9 +381,9 @@ struct ParakeetSession final : public transcribe_session {
     int32_t buf_left_frames     = 0;  // L (expected)
     int32_t buf_chunk_frames    = 0;  // C
     int32_t buf_right_frames    = 0;  // R
-    int32_t buf_samples_left    = 0;  // L * encoder_frame2audio_samples
-    int32_t buf_samples_chunk   = 0;
-    int32_t buf_samples_right   = 0;
+    int64_t buf_samples_left    = 0;  // L * encoder_frame2audio_samples
+    int64_t buf_samples_chunk   = 0;
+    int64_t buf_samples_right   = 0;
     // Next sample index in stream_pcm_buffer to feed (= NeMo's
     // `left_sample` at the start of the next step). 0 at stream_begin;
     // advances by num_new_samples after each emit.

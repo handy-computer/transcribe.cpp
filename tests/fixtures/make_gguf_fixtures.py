@@ -2493,6 +2493,43 @@ def emit_fixtures(out_dir: Path) -> None:
         ),
     )
 
+    # Prompt-conditioned buffered-streaming variant
+    # (nemotron-labs-unified-style): the buffered fixture's
+    # chunked_limited_with_rc menus plus the prompt fixture's dictionary and
+    # MLP. Exercises stream_begin's language gate and the offline
+    # full-attention switch (hparams_longform) on a unified-style model.
+    _write(
+        out_dir / "tokenizer_minimal_prompt_buffered.gguf",
+        _build_full_gguf(
+            GGUF_MAGIC,
+            [
+                _pack_kv_string("general.architecture", "parakeet"),
+                _pack_kv_string("stt.variant", "rnnt-prompt-buffered-toy"),
+                _pack_kv_bool("stt.capability.streaming", True),
+                _pack_kv_bool("stt.capability.lang_detect", True),
+                _pack_kv_array_string("general.languages", ["en", "es"]),
+                _pack_kv_string("stt.parakeet.encoder.att_context_style",
+                                "chunked_limited_with_rc"),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_left_choices",  [70]),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_chunk_choices", [1, 2, 7, 13]),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_right_choices", [0, 1, 2, 4, 7, 13]),
+                _pack_kv_uint32("stt.parakeet.prompt.num_prompts", n_prompts),
+                _pack_kv_uint32("stt.parakeet.prompt.hidden", prompt_h),
+                _pack_kv_string("stt.parakeet.prompt.field", "target_lang"),
+                _pack_kv_string("stt.parakeet.prompt.activation", "relu"),
+                _pack_kv_array_string("stt.parakeet.prompt.dictionary.locales", [k for k, _ in prompt_dict]),
+                _pack_kv_array_int32("stt.parakeet.prompt.dictionary.indices", [v for _, v in prompt_dict]),
+                _pack_kv_uint32("stt.parakeet.prompt.auto_id", 3),
+                *tokenizer_kv,
+                *parakeet_hparams_kv,
+            ],
+            parakeet_tensors + prompt_tensors,
+        ),
+    )
+
     # Granite Speech 5.0 TurboCTC minimal fixture. The tokenizer is
     # decode-only for this CTC family, so an empty merge table is legal.
     granite5_ctc_tokenizer_kv = [

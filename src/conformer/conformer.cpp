@@ -918,9 +918,7 @@ ggml_tensor * rel_pos_mhsa(ggml_context *      ctx,
             // band padding, dense chunked mask) reaches no real key has every
             // entry masked, and the F16 cast turns the -1e30 key-pad sentinel
             // into -inf. This is the one place every such mask meets the F16
-            // cast, so it is the single fix for all of them (PR #286's
-            // 1f5487cd diagnosed the same NaN and fixed it with finite
-            // sentinels at each source instead).
+            // cast, so one clamp here covers all of them.
             // Flash kernels without a zero-rowsum guard (CUDA) emit 0/0 =
             // NaN for such rows; the NaN reaches real frames through the
             // conv (NaN * 0 mask) and the next layer's padded keys, so the

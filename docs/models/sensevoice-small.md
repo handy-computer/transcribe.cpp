@@ -129,7 +129,9 @@ build/bin/transcribe-cli \
 ```
 
 Pass `--language zh` / `yue` / `ja` / `ko` (or omit for auto-detection) for
-the other supported languages.
+the other supported languages. `--language auto` is accepted too and selects
+the same auto-detection prompt as omitting the flag (it is not listed among
+the advertised languages).
 
 ```bash
 # Keep <|en|><|HAPPY|><|Speech|><|withitn|>… in the output text:

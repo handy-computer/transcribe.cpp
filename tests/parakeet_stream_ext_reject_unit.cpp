@@ -9,7 +9,8 @@
 //   < -1   caller bug; transcribe_stream_begin returns INVALID_ARG
 //    0     a real requested value (left/right; the buffered chunk must be >= 1 frame)
 //   > 0    cache-aware: must be in the menu; buffered: must be an exact frame
-//          multiple (off-menu tuples are accepted); otherwise INVALID_ARG
+//          multiple (off-menu tuples are accepted) and left + chunk + right
+//          must fit the 120 s window cap; otherwise INVALID_ARG
 //
 // Two paths use this rule:
 //
@@ -224,7 +225,9 @@ void test_buffered_zero_is_real_value() {
 
 // Buffered tuples outside the training menu run as requested (NeMo's
 // buffered loop accepts any context; the unified cards recommend off-menu
-// rows such as 70/2/5 frames). Only chunk = 0 is rejected.
+// rows such as 70/2/5 frames). chunk = 0 and windows past the 120 s cap are
+// rejected. The toy encoder cannot run compute, so feeding an off-menu
+// tuple is covered by parakeet_unified_real_smoke (70/3/5).
 void test_buffered_off_menu_accepted_chunk_zero_rejected() {
     struct transcribe_model *   model = nullptr;
     struct transcribe_session * ctx   = nullptr;
@@ -268,6 +271,14 @@ void test_buffered_off_menu_accepted_chunk_zero_rejected() {
     bool idle = false;
     CHECK(begin(70, 0, 13, &idle) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(idle);
+
+    // One [left | chunk | right] window is capped at the offline
+    // full-attention limit (120 s); a huge field must be rejected, not
+    // overflow the int32 sample count.
+    idle = false;
+    CHECK(begin(2000000000, 1, 0, &idle) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(idle);
+    CHECK(begin(70, 2000000000, 2000000000, nullptr) == TRANSCRIBE_ERR_INVALID_ARG);
 
     transcribe_model_free(model);
 }

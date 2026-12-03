@@ -384,9 +384,10 @@ VARIANT_PROFILES: dict[str, dict] = {
     # nemotron-3.5 sibling). Vocab is 4095; the prompt dictionary carries
     # 118 keys including aliases and auto=127. Like parakeet-unified-en-0.6b
     # the GGUF keeps the native chunked_limited_with_rc style and its
-    # (L, C, R) menu: offline runs full attention (no long-form window,
-    # matching NeMo) and the runtime advertises buffered streaming with the
-    # language prompt applied per chunk.
+    # (L, C, R) menu: offline runs full attention up to 120 s (matching
+    # NeMo; the runtime's [256, 256] window above) and the runtime
+    # advertises buffered streaming with the language prompt applied per
+    # chunk.
     "nemotron-labs-unified-asr-0.6b": {
         "variant": "nemotron-labs-unified-asr-0.6b",
         "display_name": "Nemotron Labs Unified ASR",
@@ -1701,8 +1702,17 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
         # can silently convert a different checkpoint.
         pinned = revision or profile.get("hf_revision")
         if pinned and not Path(model_spec).exists() and "/" in model_spec and not model_spec.endswith(".nemo"):
-            from huggingface_hub import hf_hub_download
+            from huggingface_hub import hf_hub_download, list_repo_files
+            # NeMo repos usually ship <repo-name>.nemo; fall back to the
+            # repo's only .nemo when the name differs.
             filename = f"{model_spec.split('/')[-1]}.nemo"
+            nemo_files = [f for f in list_repo_files(model_spec, revision=pinned) if f.endswith(".nemo")]
+            if filename not in nemo_files:
+                if len(nemo_files) != 1:
+                    raise SystemExit(
+                        f"error: {model_spec}@{pinned} has {len(nemo_files)} .nemo files "
+                        f"({nemo_files}); pass the .nemo path explicitly")
+                filename = nemo_files[0]
             model_spec = str(hf_hub_download(model_spec, filename, revision=pinned))
             print(f"[revision] resolved pinned .nemo: {model_spec}")
         model = load_nemo_model(model_spec, prefer_direct=prefer_direct)

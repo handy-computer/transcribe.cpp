@@ -92,7 +92,10 @@ TRANSCRIBE_API void transcribe_parakeet_stream_ext_init(struct transcribe_parake
  *          TRANSCRIBE_ERR_INVALID_ARG; the runtime never silently floors.
  *
  * Any resolved tuple with left >= 0, chunk >= 1 and right >= 0 frames
- * is accepted (chunk = 0 returns TRANSCRIBE_ERR_INVALID_ARG). The
+ * is accepted (chunk = 0 returns TRANSCRIBE_ERR_INVALID_ARG), up to a
+ * window cap: every chunk re-encodes the whole left + chunk + right
+ * window with full attention, so a window longer than 120 s of audio
+ * (the offline full-attention limit) returns TRANSCRIBE_ERR_INVALID_ARG. The
  * model's training menu
  * (stt.parakeet.encoder.att_chunk_{left,chunk,right}_choices) only
  * supplies the defaults; a tuple outside it runs as requested and is
