@@ -96,10 +96,15 @@ void apply_family_invariants(transcribe_model & model);
 // data buffer; the destructor frees it, invalidating every borrowed
 // ggml_tensor* in `weights`.
 struct ParakeetModel final : public transcribe_model {
-    Tokenizer       tok;
-    ParakeetHParams hparams;
-    ParakeetWeights weights;
-    ggml_context *  ctx_meta = nullptr;
+    Tokenizer                      tok;
+    ParakeetHParams                hparams;
+    // chunked_limited_with_rc (unified) GGUFs only: `hparams` with the
+    // offline encoder switched to the Regular-local [256, 256] window, used
+    // for offline runs longer than the full-attention threshold (see
+    // offline_hparams in model.cpp). Unset for every other style.
+    std::optional<ParakeetHParams> hparams_longform;
+    ParakeetWeights                weights;
+    ggml_context *                 ctx_meta = nullptr;
 
     // Runtime backend plan, resolved at load() via
     // load_common::init_backends (see transcribe-backend.h). plan's

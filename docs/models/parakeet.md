@@ -111,8 +111,21 @@ graph, so their output is identical to full attention; beyond that, encoder
 time and memory grow linearly with length instead of quadratically, so a
 25-minute talk runs on a 16 GB laptop and multi-hour recordings fit.
 `parakeet-tdt_ctc-1.1b` ships its own `[128, 128]` window and
-`parakeet-ultra` keeps full attention inside its 30 s segments; the streaming
-variants keep their chunked attention.
+`parakeet-ultra` keeps full attention inside its 30 s segments; the cache-aware
+streaming variants keep their chunked attention.
+
+The unified checkpoints (`parakeet-unified-en-0.6b`,
+`nemotron-labs-unified-asr-0.6b`) run full attention offline, as NeMo does, up
+to 2 minutes, so every standard eval set (LibriSpeech, FLEURS) matches NeMo's
+offline output exactly. Longer clips switch to the same `[256, 256]` window;
+an INFO log line says so. NeMo's own full attention needs 43 GB at 14 min and
+runs out of memory past about 21 min on a 128 GB Mac, and its `[256, 256]`
+window is as accurate on long audio (nemotron-labs-unified: TED-LIUM 3.46%
+vs 3.50%, Earnings-22 16.19% vs 17.53%). The C++ full-attention encoder stays
+near-linear in memory, but its time grows quadratically (M4 Max CPU: 17 s at
+5 min vs 6.7 s windowed; 233 s vs 30 s at 20 min).
+`TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S` moves the limit. Buffered
+streaming is unaffected.
 
 The port matches NeMo with the same window at tensor level (encoder blocks
 and `enc.final` within the family tolerances; six variants on a 70 s clip,

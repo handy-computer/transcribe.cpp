@@ -5,7 +5,7 @@ Candidate GGUF release for issue #250.
 - Family: `parakeet`
 - Upstream: `nvidia/nemotron-labs-unified-asr-0.6b` at `023ce907267a09a308a5cb69239447cb3d0c1597`
 - License: OpenMDW-1.1
-- Runtime: offline full-context attention (no long-form window, as in NeMo) and buffered streaming with the language prompt on every chunk
+- Runtime: offline full attention up to 2 min (as in NeMo), the `[256, 256]` local window on longer audio (TED-LIUM 3.44%, Earnings-22 16.19%, matching NeMo's window), and buffered streaming with the language prompt on every chunk
 - GGUFs: `handy-computer/nemotron-labs-unified-asr-0.6b-gguf` (private until release; F32, F16, Q8_0, Q6_K, Q5_K_M, Q4_K_M, native style). The contributor's https://huggingface.co/evanslur/nemotron-labs-unified-asr-0.6b-gguf files are the PR's regular-style, offline-only conversions and do not stream
 
 ## Usage

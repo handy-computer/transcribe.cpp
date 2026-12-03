@@ -272,3 +272,46 @@ time excluding load:
 
 Each chunk re-encodes the whole 5.6 s left + chunk + right window, so cost
 scales with 1/C; both settings keep up with real time on both backends.
+
+## Long-form offline: full attention up to 2 min, then [256, 256]
+
+Decision from nlu-base's NeMo study (`reference-multilingual-longform.md`):
+NeMo's full attention needs 43 GB at 14 min and runs out of memory past
+~21 min; its [256, 256] window is as accurate (TED 3.46 vs 3.50, Earnings
+16.19 vs 17.53) and bounded. Implemented for every chunked_limited_with_rc
+GGUF (this model and parakeet-unified-en): `ParakeetModel::hparams_longform`
+is the hparams copy with the offline encoder switched to Regular-local
+`kLongformAttContext` (now in weights.h); `offline_hparams(pm, n_samples)`
+picks it above `kOfflineFullAttentionMaxSeconds` = 120 s (env
+`TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S`, read per run). One-shot runs use
+it (INFO log when windowed); `run_batch` sends a batch containing such a clip
+through the per-utterance path so batch == serial. Streaming is untouched.
+
+C++ full attention vs window, Q8_0, M4 Max (encoder ms; compute buffer from
+the scheduler log; process footprint from `/usr/bin/time -l`):
+
+| Length | Metal full | Metal window | CPU full | CPU window | Buffer full / window | CPU footprint full / window |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| 30 s | 101 | 101 | 884 | 630 | 0.13 / 0.20 GB | 0.78 / 0.84 GB |
+| 1 min | 192 | 221 | 1918 | 1331 | 0.26 / 0.27 GB | 0.91 / 0.91 GB |
+| 2 min | 448 | 386 | 4484 | 2574 | 0.52 / 0.52 GB | 1.20 / 1.19 GB |
+| 5 min | 1886 | 1015 | 17094 | 6748 | 1.29 / 1.28 GB | 2.06 / 2.04 GB |
+| 10 min | 6632 | 1994 | 49531 | 14128 | 2.58 / 2.55 GB | 3.49 / 3.46 GB |
+| 20 min | 26856 | 3985 | 233276 | 30365 | 7.79 / 5.10 GB | 9.12 / 6.30 GB |
+
+Flash attention keeps C++ memory near-linear even with full attention (unlike
+NeMo), so time sets the limit: CPU full attention is 1.7x the window at 2 min,
+2.5x at 5 min, 7.7x at 20 min. 120 s keeps exact NeMo parity on every
+standard eval set (LibriSpeech, FLEURS <= 35 s) and on dictation-length input
+at under 2x the windowed CPU cost.
+
+Gates (F32, Metal):
+- TED-LIUM long-form (11 talks; every talk is > 120 s or < 20.5 s, so all run
+  the window or a band-covered graph): C++ 3.44% vs NeMo local256 3.46%;
+  10/11 talks word-identical, DanielKahneman (18 min) differs by 15 words
+  (scattered greedy flips).
+- Earnings-22 full x3: 16.19% = NeMo local256 16.19% (1 word differs).
+- `validate.py all` 20/20 on all four cases (ru-long-padded 33.9 s stays full
+  attention); LibriSpeech test-clean full 1.7017% (unchanged); CPU batch
+  golden 2/4/8 OK; Metal batch_parity with a 5 min clip in the list OK;
+  ctest 100/100 + parakeet real-model tests pass.

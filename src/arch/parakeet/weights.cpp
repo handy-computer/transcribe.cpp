@@ -539,7 +539,6 @@ transcribe_status read_parakeet_hparams(const gguf_context * gguf, ParakeetHPara
     // ships with. kestrel-masked checkpoints (parakeet-ultra) keep full
     // attention: they cut long audio at pauses and their contract is
     // kestrel's output. The streaming styles keep their trained menus.
-    constexpr int kLongformAttContext = 256;
     if (hp.enc_att_context_style == ParakeetHParams::AttContextStyle::Regular && hp.enc_att_context_left < 0 &&
         hp.enc_att_context_right < 0 && !hp.kestrel_length_masking) {
         hp.enc_att_context_left  = kLongformAttContext;

@@ -34,6 +34,23 @@ language and batch sections (`nlu-lang`). Integrated on
   `target_lang`); the WER runner now restores the prompt model class; both
   scripts run under NeMo 2.8 and 3.1.
 
+### Long audio: full attention up to 2 min, then the [256, 256] window
+
+NeMo's offline full attention is quadratic (43 GB at 14 min, out of memory
+past ~21 min) and no more accurate on long audio than its `rel_pos_local_attn
+[256, 256]` window (TED 3.46 vs 3.50, Earnings-22 16.19 vs 17.53). For
+chunked_limited_with_rc GGUFs (this model and parakeet-unified-en, which had
+the same blow-up) the offline encoder now runs full attention up to
+`kOfflineFullAttentionMaxSeconds` = 120 s and the existing Regular-local
+`kLongformAttContext` window above it (`TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S`
+overrides). No new attention mode: the long clip simply runs the hparams the
+full-attention parakeets already use. C++ memory stays near-linear either way
+(flash attention), so the limit is set by time: CPU full attention costs 1.7x
+the window at 2 min and 7.7x at 20 min. LibriSpeech/FLEURS clips stay
+bit-for-bit on the NeMo-matching path; TED-LIUM C++ 3.44% vs NeMo window
+3.46%, Earnings-22 16.19% = 16.19%. A batch containing a clip past the limit
+runs per utterance.
+
 ### Reference (NeMo 3.1)
 
 Stock NeMo Speech 3.1 (the checkpoint's producer line, env
