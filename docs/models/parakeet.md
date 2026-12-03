@@ -7,10 +7,8 @@ head), classical RNN-T, or CTC — and a TDT+CTC hybrid that ships both
 heads in one checkpoint. All variants take 16 kHz mono PCM through a
 mel frontend; English-only across the family, except
 `parakeet-tdt-0.6b-v3`, Moondream's post-trained `parakeet-ultra`, Oruk's
-retune `orukeet`, the German fine-tune `parakeet-primeline` and the RNN-T
-`nemotron-labs-unified-asr-0.6b` (language-prompted, offline and buffered
-streaming; see [its page](nemotron-labs-unified-asr-0.6b.md)), which cover 25
-European languages.
+retune `orukeet`, the German fine-tune `parakeet-primeline` and
+`nemotron-labs-unified-asr-0.6b`, which cover 25 European languages.
 
 For the architecture deep-dive, validation contract, and porting notes,
 see the family doc at
@@ -118,17 +116,12 @@ time and memory grow linearly with length instead of quadratically, so a
 streaming variants keep their chunked attention.
 
 The unified checkpoints (`parakeet-unified-en-0.6b`,
-`nemotron-labs-unified-asr-0.6b`) run full attention offline, as NeMo does, up
-to 2 minutes, so every standard eval set (LibriSpeech, FLEURS) matches NeMo's
-offline output exactly. Longer clips switch to the same `[256, 256]` window;
-an INFO log line says so. NeMo's own full attention needs 43 GB at 14 min and
-runs out of memory past about 21 min on a 128 GB Mac, and its `[256, 256]`
-window is as accurate on long audio (nemotron-labs-unified: TED-LIUM 3.46%
-vs 3.50%, Earnings-22 16.19% vs 17.53%). The C++ full-attention encoder stays
-near-linear in memory, but its time grows quadratically (M4 Max CPU: 17 s at
-5 min vs 6.7 s windowed; 233 s vs 30 s at 20 min).
-`TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S` moves the limit. Buffered
-streaming is unaffected.
+`nemotron-labs-unified-asr-0.6b`) run full attention offline, as NeMo
+does, up to 120 s, so LibriSpeech and FLEURS match NeMo's offline output
+exactly. Longer clips switch to the same `[256, 256]` window, which is as
+accurate on long-form sets (TED-LIUM, Earnings-22) and keeps encoder time
+linear. `TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S` moves the limit;
+buffered streaming is unaffected.
 
 The port matches NeMo with the same window at tensor level (encoder blocks
 and `enc.final` within the family tolerances; six variants on a 70 s clip,
@@ -183,11 +176,8 @@ All Parakeet variants support:
   CTC also exposes frame-level alignment).
 
 **Buffered streaming** is supported on `parakeet-unified-en-0.6b` and
-`nemotron-labs-unified-asr-0.6b` (with its language prompt applied on
-every chunk). The default `(L, C, R)` is the highest-accuracy row of the
-training menu, `(70, 13, 13)` (2.08s lookahead); any tuple with
-`C >= 1` and `L, R >= 0` frames runs, including published rows outside
-the training menu such as `(70, 2, 5)`. See
+`nemotron-labs-unified-asr-0.6b`, from 160ms lookahead at `(70, 1, 1)`
+to 2.08s at the default `(70, 13, 13)`. See
 [parakeet-unified-en-0.6b.md](parakeet-unified-en-0.6b.md#streaming)
 for the per-config WER and the `--stream-buf-{left,chunk,right}-ms`
 CLI surface. The cache-aware `nemotron-*-streaming` variants stream

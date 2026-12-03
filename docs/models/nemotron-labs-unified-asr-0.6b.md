@@ -3,63 +3,62 @@
 <!-- catalog:intro -->
 Upstream: [`nvidia/nemotron-labs-unified-asr-0.6b`](https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b) at [`023ce90`](https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b/commit/023ce90).
 
-Transcribes speech in 25 European languages, with capital letters and punctuation. One model does both: whole recordings offline, and live audio with latency from 2 seconds down to 160 ms. You tell it the language (`--language de`), or let it work it out (`auto`). Recordings of any length work. It does not translate.
-<!-- /catalog -->
-
-Other Parakeet models are on the [Parakeet page](parakeet.md).
-
-<!-- catalog:pin -->
-Licensed OpenMDW-1.1. Ported from upstream commit [`023ce90`](https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b/commit/023ce90), pinned 2026-11-29. Validated against the NeMo 3.1 (stock card recipe) reference at transcribe.cpp commit [`c19938cd`](https://github.com/handy-computer/transcribe.cpp/tree/c19938cd) on 2026-12-03.
+Multilingual speech-to-text covering 25 European languages, with punctuation and capitalization. A FastConformer encoder with a language-prompt-conditioned RNN-T decoder, trained as a unified streaming/offline model. The source language is selected per call (--language de, fr, ...) or left to the model (auto). This port runs both offline and buffered streaming modes. Does not translate.
 <!-- /catalog -->
 
 ## What it's for
 
-One model for two jobs in 25 European languages: transcribing whole
-recordings offline, and transcribing live audio as it arrives. Output has
-capital letters and punctuation, with token- and word-level timestamps.
-It is NVIDIA's multilingual follow-up to
-[parakeet-unified-en-0.6b](parakeet.md), with the language passed to the
-encoder as a prompt.
+Multilingual speech-to-text covering 25 European languages with greedy
+RNN-T decoding. Outputs cased, punctuated transcripts. Token- and
+word-level timestamps are available.
+
+The model is NVIDIA's multilingual counterpart to
+[parakeet-unified-en-0.6b](parakeet-unified-en-0.6b.md). The encoder
+output is concatenated with a one-hot language prompt and projected
+before the joint, so the source language is selected per call
+(`--language de`). Without a hint, or with `--language auto`, the model
+uses its language-agnostic prompt.
+
+This port runs the model in both **offline** and **buffered streaming**
+modes from the same GGUF weights:
+
+- Offline (`transcribe_run`): full attention over the whole clip up to
+  120 s, as NeMo does; longer clips run the `[256, 256]` local-attention
+  window. See [Input limits](#input-limits).
+- Streaming (`transcribe_stream_{begin,feed,finalize}` /
+  `transcribe-cli --stream-chunk-ms N --stream-buf-{left,chunk,right}-ms N`):
+  the same buffered `[left | chunk | right]` driver as
+  parakeet-unified-en-0.6b, with the language prompt applied to every
+  chunk. Lookahead latency ranges from 160 ms to 2.08 s. See
+  [Streaming](#streaming).
 
 See NVIDIA's [model card](https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b)
-for training data, intended use and their own benchmark tables.
+for training data, intended use, and upstream evaluation results.
 
-## Languages
+<!-- catalog:pin -->
+Licensed OpenMDW-1.1. Ported from upstream commit [`023ce90`](https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b/commit/023ce90), pinned 2026-11-29. Validated against the NeMo reference at transcribe.cpp commit [`c19938cd`](https://github.com/handy-computer/transcribe.cpp/tree/c19938cd) on 2026-12-03.
+<!-- /catalog -->
 
-`bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk`,
-as bare codes: `--language de`.
+## Input limits
 
-- **`auto`.** Omitting `--language` or passing `--language auto` selects the
-  model's language-agnostic prompt. The model picks the language itself; it
-  does not report which one it picked (`transcribe_detected_language` stays
-  empty).
-- **Aliases.** Region forms that NeMo maps to the same prompt as a listed
-  code are accepted: `en-US`, `English`, `fr-FR`, `de-DE`, `pt-PT`, `it-IT`,
-  and so on.
-- **Rejected codes.** The model inherits a 118-entry prompt table from
-  nemotron-3.5, but only the prompts for the 25 languages and `auto` were
-  trained. Codes that land on an untrained prompt return
-  `TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE` instead of silently degrading:
-  `es-ES`, `en-GB`, `pt-BR` and `fr-CA` among them. Use `es`, `en`, `pt`,
-  `fr`.
-
-**Pass the language for Greek, Russian, Bulgarian and Ukrainian.** In `auto`
-mode the model sometimes returns nothing for a clip in these languages, or
-writes Greek in Latin letters. NeMo does the same; with the language given,
-both problems go away.
-
-**Greek scores look worse than the transcripts are.** The tokenizer has no
-final sigma (ς), so the model writes "συμβουλέ" for "συμβουλές". Every such
-word counts as an error: on FLEURS Greek, ignoring the final sigma would cut
-the error rate by about half.
+No practical per-call length limit (`transcribe_capabilities.max_audio_ms == 0`).
+Offline clips up to 120 s run full attention and match NeMo's offline
+output; longer clips switch to the `[256, 256]` local-attention window
+(about ±20 s of context), and an INFO log line records the switch.
+Encoder time under full attention grows quadratically with length; the
+window keeps it linear. On long-form sets the window matches NeMo's own
+`[256, 256]` run (TED-LIUM 3.44% vs 3.46%, Earnings-22 16.19% vs 16.19%)
+and is as accurate as full attention. `TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S`
+moves the limit. Streaming is unaffected. See the
+[input-length contract](../input-limits.md).
 
 ## Download
 
-Use **Q8_0**. It matches the full-size file in every language at under a
-third of the size. F16 matches F32. Q6_K and Q5_K_M add a little
-error in a few languages. Q4_K_M costs about half a percentage point of
-word error rate on average across the 25 FLEURS languages (worst in
-Lithuanian, Hungarian, Latvian and Slovenian); on English it costs nothing.
+Q8_0 matches F32 on every FLEURS language. Mean FLEURS WER over the 25
+languages, against a 12.13% NeMo reference: F16 12.13%, Q8_0 12.12%,
+Q6_K 12.18%, Q5_K_M 12.22%, Q4_K_M 12.58%. Q4_K_M loses most in
+Lithuanian, Hungarian, Latvian and Slovenian (about +0.9 pp) and is
+unchanged on English.
 
 <!-- catalog:downloads -->
 | Quantization | Download |    Size | WER (LibriSpeech test-clean) |
@@ -77,15 +76,13 @@ WER on the full LibriSpeech test-clean split (2,620 utterances), batch size 8, t
 <!-- /catalog -->
 
 <!-- catalog:prose field=wer.notes -->
-WER is the share of words the model gets wrong. Lower is better. NVIDIA's own
-NeMo code scores 1.70% on the same LibriSpeech audio with this scorer; this port
-matches it. NVIDIA's card reports 1.38% because it counts joined and split
-compounds ("breakwater" vs "break water") as correct. On FLEURS the full-size
-file matches NeMo in all 25 languages. Greek looks worse than it is: the model
-cannot write the final sigma (ς), so every Greek word ending in it counts as wrong.
+Greedy RNN-T decoding, no external LM. NeMo reference baseline on the same
+manifest: 1.70%. NVIDIA's self-reported number on the same split is 1.38%; it is
+scored with the Open ASR Leaderboard normalizer, which counts joined and split
+compounds as matches, and the same NeMo output scores 1.38% under it.
 <!-- /catalog -->
 
-Accuracy on FLEURS, a test set of read speech, with the language given:
+FLEURS test, language given:
 
 <!-- catalog:accuracy -->
 **FLEURS test**
@@ -119,7 +116,7 @@ Accuracy on FLEURS, a test set of read speech, with the language given:
 | uk       | WER    |  9.31% |
 <!-- /catalog -->
 
-## Quick start
+## Quick Start
 
 ```bash
 cmake -B build
@@ -127,7 +124,7 @@ cmake --build build
 
 build/bin/transcribe-cli \
   -m models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf \
-  --language fr --timestamps word \
+  --language fr \
   samples/fleurs-fr.wav
 ```
 
@@ -137,55 +134,7 @@ If your audio is not already 16 kHz mono WAV, convert it first:
 ffmpeg -i input.mp3 -ar 16000 -ac 1 output.wav
 ```
 
-## Live audio (streaming)
-
-The streaming mode feeds the encoder a window of past audio (left context),
-the new chunk, and a little future audio (right context), and commits the
-chunk's text once the right context has arrived. Latency is chunk + right
-context. NVIDIA's card lists these settings:
-
-| Left | Chunk | Right | Latency |
-| ---: | ---: | ---: | ---: |
-| 5.6 s | 1.04 s | 1.04 s | 2.08 s (default) |
-| 5.6 s | 0.56 s | 0.56 s | 1.12 s |
-| 5.6 s | 0.16 s | 0.40 s | 0.56 s |
-| 5.6 s | 0.08 s | 0.24 s | 0.32 s |
-| 5.6 s | 0.08 s | 0.16 s | 0.24 s |
-| 5.6 s | 0.08 s | 0.08 s | 0.16 s |
-
-Pick a row with `--stream-buf-left-ms`, `--stream-buf-chunk-ms` and
-`--stream-buf-right-ms` (`--stream-chunk-ms` sets how much audio the CLI
-feeds per call):
-
-```bash
-build/bin/transcribe-cli \
-  -m models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf \
-  --language fr --stream-chunk-ms 500 \
-  --stream-buf-left-ms 5600 --stream-buf-chunk-ms 560 --stream-buf-right-ms 560 \
-  samples/fleurs-fr.wav
-```
-
-Any value that is a multiple of 80 ms works (chunk at least 80 ms). The
-model was trained on a menu of left 5.6 s, chunk 0.08 / 0.16 / 0.56 /
-1.04 s and right 0 / 0.08 / 0.16 / 0.24 / 0.32 / 0.56 / 1.04 s; values off
-that menu (such as the card's own 0.40 s right context) run and log an INFO
-line. The library API takes the same three values through
-`transcribe_parakeet_buffered_stream_ext`.
-
-Pass the language when streaming at low latency. In the first chunks there
-is too little speech for `auto` to tell the language, and early words can
-come out in the wrong one.
-
-## Long recordings
-
-Offline, clips up to 2 minutes use full attention over the whole clip, as
-NeMo does. Longer clips switch to a sliding `[256, 256]` window (about ±20 s
-of context), which NeMo also uses for long audio and which is as accurate
-there, while keeping time and memory linear in length. Set
-`TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S=<seconds>` to move the switch
-point (`0` windows every clip longer than 20.5 s). Streaming is unaffected.
-
-## Speed
+## Performance
 
 ### Apple M4 Max
 
@@ -202,7 +151,7 @@ Compute latency (mel + encode + decode), speedup over realtime in parentheses; p
 Apple M4 Max: transcribe.cpp `049e0c13` on 2026-12-03.
 <!-- /catalog -->
 
-### AMD Ryzen 7 PRO 4750U
+### AMD Ryzen 7 4750U Pro
 
 <!-- catalog:perf machine=ryzen-4750u -->
 Compute latency (mel + encode + decode), speedup over realtime in parentheses; profile `asr-publication-v2`: mean over 3 iterations after 1 warmup.
@@ -219,7 +168,7 @@ AMD Ryzen 7 PRO 4750U (Radeon RADV RENOIR): transcribe.cpp `205af375` on 2026-12
 
 ### Apple M1
 
-No base Apple M4 was available, so these Apple M1 numbers stand in for it.
+No base Apple M4 was available; the Apple M1 stands in for it.
 
 <!-- catalog:perf machine=m1 -->
 Compute latency (mel + encode + decode), speedup over realtime in parentheses; profile `asr-publication-v2`: mean over 3 iterations after 1 warmup.
@@ -234,48 +183,160 @@ Compute latency (mel + encode + decode), speedup over realtime in parentheses; p
 Apple M1 (stand-in for the base Apple M4): transcribe.cpp `c19938cd` on 2026-12-03.
 <!-- /catalog -->
 
-To run the benchmark yourself:
+Benchmark reproduction:
 
 ```bash
 uv run scripts/bench/run.py --profile --models nemotron-labs-unified-asr-0.6b
 ```
 
-## For developers
+## Numerical Validation
 
-This port is checked against NVIDIA's NeMo, layer by layer, with
-`scripts/validate.py`, and transcript by transcript on LibriSpeech and on
-FLEURS in all 25 languages, with and without the language
-([comparison](../../reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/fleurs-nemo-vs-cpp.md)).
-Streaming is checked chunk by chunk against NeMo's buffered streaming
-script. The [family doc](../porting/families/parakeet.md) has the details.
+transcribe.cpp is validated tensor-by-tensor against NeMo on
+`samples/jfk.wav`, `fleurs-fr.wav`, `fleurs-es.wav` and
+`ru-long-padded.wav` (33.9 s, padded so both sides produce 424 encoder
+frames) via `scripts/validate.py`. All compared tensors fall within
+tolerance and every transcript matches the reference verbatim.
 
 | Field | Value |
 | --- | --- |
-| Reference | NeMo (`nvidia/nemotron-labs-unified-asr-0.6b` @ `023ce90`): tensor dumps from the in-tree NeMo 2.8 env (`scripts/envs/parakeet`), transcripts from stock NeMo 3.1 running the card's `transcribe(..., target_lang=...)` recipe (`scripts/envs/parakeet-nemo31`) |
+| Reference | NeMo, `nvidia/nemotron-labs-unified-asr-0.6b` |
 | Dump script | `scripts/dump_reference_parakeet_nemo.py` |
 | Manifest | `tests/golden/parakeet/nemotron-labs-unified-asr-0.6b.manifest.json` |
-| Tolerances | `tests/tolerances/nemotron-labs-unified-asr-0.6b.json` |
+| Command | `uv run scripts/validate.py all --family parakeet --variant nemotron-labs-unified-asr-0.6b` |
 
-Convert the original model, quantize it, and validate:
+Tensor dumps come from the in-tree NeMo 2.8 environment
+(`scripts/envs/parakeet`). WER baselines come from stock NeMo 3.1
+(`scripts/envs/parakeet-nemo31`), the release that produced the
+checkpoint, running the model card's `transcribe(..., target_lang=...)`
+recipe. The two agree to 2.7e-5 on the encoder output and produce
+identical LibriSpeech transcripts.
+
+On FLEURS the F32 GGUF is within ±0.04 pp of NeMo 3.1 in all 25
+languages, with the language given and in `auto` mode; the per-language
+table is in
+[`fleurs-nemo-vs-cpp.md`](../../reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/fleurs-nemo-vs-cpp.md).
+
+## Streaming
+
+Buffered streaming reuses the parakeet-unified-en-0.6b driver; see
+[its Streaming section](parakeet-unified-en-0.6b.md#streaming) for the
+chunk geometry and end-of-stream handling. The language prompt is
+applied to the whole `[left | chunk | right]` window on every chunk, as
+in NeMo's `speech_to_text_streaming_infer_rnnt.py`.
+
+The runtime `(L, C, R)` is set with `--stream-buf-left-ms`,
+`--stream-buf-chunk-ms` and `--stream-buf-right-ms` (library:
+`transcribe_parakeet_buffered_stream_ext`), in multiples of the 80 ms
+encoder frame. The training menu is `L ∈ {70}`, `C ∈ {1, 2, 7, 13}`,
+`R ∈ {0, 1, 2, 3, 4, 7, 13}` frames, and the default is `(70, 13, 13)`.
+Any tuple with `C >= 1` and `L, R >= 0` frames runs; an off-menu tuple
+is logged at INFO level. A window longer than 120 s is rejected.
+
+NVIDIA's recommended settings:
+
+| `(L, C, R)` frames | `(left, chunk, right)` | Lookahead latency |
+| ------------------ | ---------------------- | ----------------: |
+| `(70, 13, 13)`     | `5.60 / 1.04 / 1.04 s` | 2.08 s (default) |
+| `(70, 7, 7)`       | `5.60 / 0.56 / 0.56 s` |            1.12 s |
+| `(70, 2, 5)`       | `5.60 / 0.16 / 0.40 s` |            560ms |
+| `(70, 1, 3)`       | `5.60 / 0.08 / 0.24 s` |            320ms |
+| `(70, 1, 2)`       | `5.60 / 0.08 / 0.16 s` |            240ms |
+| `(70, 1, 1)`       | `5.60 / 0.08 / 0.08 s` |            160ms |
+
+`(70, 2, 5)` is outside the training menu; NeMo's buffered loop accepts
+it, and so does this port.
+
+```bash
+build/bin/transcribe-cli \
+  -m models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf \
+  --language fr --stream-chunk-ms 560 \
+  --stream-buf-left-ms 5600 --stream-buf-chunk-ms 560 --stream-buf-right-ms 560 \
+  samples/fleurs-fr.wav
+```
+
+Per-chunk parity against NeMo holds on `jfk`, `fleurs-fr` and
+`fleurs-es` at `(70, 13, 13)`, `(70, 7, 7)`, `(70, 2, 5)` and
+`(70, 1, 1)`: bit-exact `audio_in` windows, encoder output within
+tolerance, and equal transcripts apart from a trailing period from the
+end-of-stream handling. WER at `(70, 7, 7)`, F32:
+
+| Set | NeMo | transcribe.cpp |
+| --- | ---: | ---: |
+| LibriSpeech test-clean, 512 utterances | 1.36% | 1.40% |
+| FLEURS fr, 256 utterances | 8.09% | 8.32% |
+
+The differences are end-of-stream punctuation and one casing change.
+
+Pass the language when streaming at low latency: the first chunks carry
+too little speech for `auto` to identify it.
+
+## Capabilities
+
+- **Languages:** `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`,
+  `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`,
+  `sk`, `sl`, `sv`, `uk`, selected via `--language <code>`. Region forms
+  that map to the same prompt as an advertised code (`en-US`, `fr-FR`,
+  `de-DE`, ...) are accepted but not advertised. The checkpoint carries
+  NeMo's 118-entry prompt dictionary, but only the 25 languages and
+  `auto` have trained prompts; other entries (`es-ES`, `en-GB`, `pt-BR`,
+  `fr-CA`, ...) return `TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE`.
+- **Language detection:** `auto` (or no hint) selects the
+  language-agnostic prompt. The model emits no language tag, so
+  `transcribe_detected_language` stays empty.
+- **Punctuation & capitalization:** native (PnC).
+- **Timestamps:** token- and word-level. Word times match NeMo's
+  `transcribe(..., timestamps=True)` on `jfk`, `fleurs-fr` and
+  `fleurs-es` (63/63 words, 0 ms difference).
+- **Streaming:** buffered, see [Streaming](#streaming).
+- **Batching:** `transcribe_run_batch` text equals the serial path on
+  CPU and Metal (F32, F16) and gives the same WER on CUDA.
+- **Translation / diarization / VAD:** not supported.
+
+## Known limitations
+
+- `auto` mode is weaker on Greek and Cyrillic. On FLEURS it returns empty
+  transcripts for some clips (el 20, ru 10, bg 6, uk 4) and writes part
+  of the Greek output in Latin script; NeMo behaves the same. Mean FLEURS
+  WER rises from 12.13% to 13.24%, and Greek from 29.1% to 45.5%. Pass
+  the language for these.
+- The tokenizer has no final sigma (ς), so every Greek word ending in it
+  is scored as an error. Ignoring the final sigma would roughly halve the
+  Greek WER.
+- Published latency numbers cover the offline path. On the Ryzen 7 PRO
+  4750U, Q8_0 streams at 2.5× realtime on CPU and 4.3× on Vulkan at
+  `(70, 13, 13)`, and 1.5× / 2.4× at `(70, 7, 7)`; every chunk re-encodes
+  the 5.6 s left context.
+
+## Reproduction
+
+### Convert
+
+The converter downloads the `.nemo` at the profile's pinned revision.
+
+```bash
+uv run --project scripts/envs/parakeet \
+  scripts/convert-parakeet.py nvidia/nemotron-labs-unified-asr-0.6b
+```
+
+### Quantize
+
+```bash
+build/bin/transcribe-quantize \
+  models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-F32.gguf \
+  models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf \
+  --quant Q8_0
+```
+
+### Validate
+
+Pass the pinned `.nemo` with `--model`; a bare repo id resolves the
+default branch.
 
 ```bash
 hf download nvidia/nemotron-labs-unified-asr-0.6b nemotron-labs-unified-asr-0.6b.nemo \
   --revision 023ce907267a09a308a5cb69239447cb3d0c1597 \
   --local-dir ./upstream-nemotron-labs-unified-asr-0.6b
 
-uv run --project scripts/envs/parakeet scripts/convert-parakeet.py \
-  nvidia/nemotron-labs-unified-asr-0.6b \
-  --revision 023ce907267a09a308a5cb69239447cb3d0c1597
-
-build/bin/transcribe-quantize \
-  models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-F32.gguf \
-  models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf \
-  --quant Q8_0
-
 uv run scripts/validate.py all --family parakeet --variant nemotron-labs-unified-asr-0.6b \
-  --model ./upstream-nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b.nemo \
-  --gguf models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-F32.gguf
+  --model ./upstream-nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b.nemo
 ```
-
-Pass the downloaded `.nemo` with `--model`: a bare repo id resolves the
-default branch and is not pinned to the validated revision.

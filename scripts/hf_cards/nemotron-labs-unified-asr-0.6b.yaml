@@ -7,7 +7,7 @@ pin_date: 2026-11-29
 # Validation pin for the most recent upload. Updated on each release;
 # older HF revisions carry whatever value was current at their upload time.
 validation:
-  reference: NeMo 3.1 (stock card recipe)
+  reference: NeMo
   commit: c19938cd
   date: 2026-12-03
 
@@ -24,13 +24,11 @@ tags:
   - multilingual
 
 summary: |
-  Transcribes speech in 25 European languages, with capital letters and punctuation. One model does both: whole recordings offline, and live audio with latency from 2 seconds down to 160 ms. You tell it the language (`--language de`), or let it work it out (`auto`). Recordings of any length work. It does not translate.
+  Multilingual speech-to-text covering 25 European languages, with punctuation and capitalization. A FastConformer encoder with a language-prompt-conditioned RNN-T decoder, trained as a unified streaming/offline model. The source language is selected per call (--language de, fr, ...) or left to the model (auto). This port runs both offline and buffered streaming modes. Does not translate.
 
 wer:
   notes: |
-    WER is the share of words the model gets wrong. Lower is better. NVIDIA's own
-    NeMo code scores 1.70% on the same LibriSpeech audio with this scorer; this port
-    matches it. NVIDIA's card reports 1.38% because it counts joined and split
-    compounds ("breakwater" vs "break water") as correct. On FLEURS the full-size
-    file matches NeMo in all 25 languages. Greek looks worse than it is: the model
-    cannot write the final sigma (ς), so every Greek word ending in it counts as wrong.
+    Greedy RNN-T decoding, no external LM. NeMo reference baseline on the same
+    manifest: 1.70%. NVIDIA's self-reported number on the same split is 1.38%; it is
+    scored with the Open ASR Leaderboard normalizer, which counts joined and split
+    compounds as matches, and the same NeMo output scores 1.38% under it.

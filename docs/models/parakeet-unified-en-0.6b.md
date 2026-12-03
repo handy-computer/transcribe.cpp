@@ -14,25 +14,23 @@ punctuated transcripts. Token- and word-level timestamps are available.
 This port runs the model in both **offline** and **buffered streaming**
 modes from the same GGUF weights:
 
-- Offline (`transcribe_run`): the full audio is consumed in one pass
-  with full attention up to 120 s; longer clips run NeMo's `[256, 256]`
-  local-attention window (`TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S`
-  moves the limit). On TED-LIUM and Earnings-22 the window matches NeMo's
-  window run and is as accurate as full attention or better (TED 3.14%,
-  Earnings-22 14.38% vs 15.61% full); see the
-  [long-form validation](../../reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/unified-en-longform-validation.md).
+- Offline (`transcribe_run`): full attention over the whole clip up to
+  120 s, as NeMo does; longer clips run the `[256, 256]` local-attention
+  window, which matches NeMo's own window run and is as accurate as full
+  attention on TED-LIUM and Earnings-22
+  ([long-form validation](../../reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/unified-en-longform-validation.md)).
+  `TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S` moves the limit.
 - Streaming (`transcribe_stream_{begin,feed,finalize}` /
   `transcribe-cli --stream-chunk-ms N --stream-buf-{left,chunk,right}-ms N`):
   per-chunk encoder forward passes over a sliding `[left | chunk |
   right]` PCM window with the `chunked_limited_with_rc` 3-tuple
   attention mask, plus an RNN-T-state-carrying greedy decoder across
-  chunks. The runtime `(L, C, R)` tuple is selected at `stream_begin`;
-  the model's training menu (`L ∈ {70}`, `C ∈ {1, 2, 7, 13}`,
+  chunks. The runtime `(L, C, R)` tuple is selected at `stream_begin`.
+  The model's training menu (`L ∈ {70}`, `C ∈ {1, 2, 7, 13}`,
   `R ∈ {0, 1, 2, 3, 4, 7, 13}` encoder frames at the 80ms
-  post-subsample rate) supplies the default, and any tuple with
-  `C >= 1` and `L, R >= 0` frames runs as requested (an off-menu tuple
-  is logged at INFO level, as NeMo's loop accepts any context). All six
-  published `(L, C, R)` configurations are supported; see the [Streaming](#streaming) section below for
+  post-subsample rate) supplies the default; any other tuple with
+  `C >= 1` and `L, R >= 0` frames also runs. All six published
+  `(L, C, R)` configurations are supported; see the [Streaming](#streaming) section below for
   the WER and per-chunk latency of each. Default is `(70, 13, 13)` =
   `5.6s / 1.04s / 1.04s` (2.08s lookahead) — the highest-accuracy
   tuple and the row NVIDIA reports the model card's streaming WER for.
@@ -150,7 +148,7 @@ attenuation through the encoder).
 
 Buffered streaming is supported for all six published `(L, C, R)`
 configurations from the model's training menu, and for any other tuple
-with `C >= 1` and `L, R >= 0` frames. The cpp driver
+with `C >= 1` and `L, R >= 0` frames up to a 120 s window. The cpp driver
 reproduces NeMo's reference inference loop
 (`speech_to_text_streaming_infer_rnnt.py`) per-chunk: identical
 chunk geometry, bit-exact `audio_in` windows, and the same
@@ -174,8 +172,8 @@ words on naturally ending clips.
 The runtime `(L, C, R)` is set via `--stream-buf-left-ms /
 --stream-buf-chunk-ms / --stream-buf-right-ms` (multiples of the
 80ms post-subsample frame; the chunk must be at least one frame).
-The table lists the published rows; off-menu tuples such as
-`(70, 2, 5)` (0.56 s) also run and match NeMo per chunk on jfk. Per-chunk lookahead latency is
+Tuples outside the training menu, such as `(70, 2, 5)` (560ms), run and
+are logged at INFO level. Per-chunk lookahead latency is
 `chunk + right` — the audio you must buffer before the chunk's
 tokens can be emitted.
 
