@@ -40,9 +40,24 @@ namespace transcribe::gigaam {
 // ---------------------------------------------------------------------------
 
 enum class HeadKind { RNNT, CTC };
+enum class EncoderKind { Conformer, Zapformer };
+
+struct ZapformerStageHParams {
+    int32_t            n_layers     = 0;
+    int32_t            dim          = 0;
+    int32_t            n_heads      = 0;
+    int32_t            qdim         = 0;
+    int32_t            vdim         = 0;
+    int32_t            ff_mult      = 0;
+    int32_t            conv_kernel  = 0;
+    int32_t            downsampling = 1;
+    float              input_scale  = 1.0f;
+    std::vector<float> residual_scales;  // length n_layers + 1
+};
 
 struct GigaamHParams {
-    HeadKind head_kind = HeadKind::RNNT;
+    HeadKind    head_kind    = HeadKind::RNNT;
+    EncoderKind encoder_kind = EncoderKind::Conformer;
 
     // Encoder (Conformer).
     int32_t     enc_n_layers           = 0;
@@ -59,6 +74,18 @@ struct GigaamHParams {
     // Conv module normalisation. GigaAM always ships "layer_norm" but
     // we read the KV so a future variant change is loud, not silent.
     std::string enc_conv_norm_type;
+
+    // Encoder (Zapformer, GigaAM-v4).
+    bool                               zap_causal_frontend = true;
+    int32_t                            zap_fe_channels[3]  = { 16, 32, 64 };
+    std::vector<ZapformerStageHParams> zap_stages;
+    float                              zap_out_norm_scale   = 0.2f;
+    float                              zap_out_norm_eps     = 0.1f;
+    float                              zap_rope_base        = 10000.0f;
+    // Largest stage downsampling factor, set by the loader once it has checked
+    // every factor is 1 or this value. Frames are padded to a multiple of it
+    // and long-form windows start on a multiple of it. 1 for Conformer.
+    int32_t                            zap_max_downsampling = 1;
 
     // RNN-T predictor + joint (HeadKind::RNNT only).
     int32_t     pred_hidden     = 0;
@@ -185,6 +212,67 @@ struct GigaamCtcHead {
     ggml_tensor * bias   = nullptr;  // [n_classes]
 };
 
+struct ZapformerFrontendWeights {
+    ggml_tensor * conv0_w = nullptr;   // [3, 3, 1, c0]
+    ggml_tensor * conv0_b = nullptr;   // [c0]
+    ggml_tensor * conv1_w = nullptr;   // [3, 3, c0, c1]
+    ggml_tensor * conv1_b = nullptr;   // [c1]
+    ggml_tensor * conv2_w = nullptr;   // [3, 3, c1, c2]
+    ggml_tensor * conv2_b = nullptr;   // [c2]
+
+    ggml_tensor * cn_dw_w  = nullptr;  // [k, k, 1, c2]
+    ggml_tensor * cn_dw_b  = nullptr;  // [c2]
+    ggml_tensor * cn_pw1_w = nullptr;  // [1, 1, c2, 3*c2]
+    ggml_tensor * cn_pw1_b = nullptr;  // [3*c2]
+    ggml_tensor * cn_pw2_w = nullptr;  // [1, 1, 3*c2, c2]
+    ggml_tensor * cn_pw2_b = nullptr;  // [c2]
+
+    ggml_tensor * out_w = nullptr;     // [c2 * freq_out, d_model]
+    ggml_tensor * out_b = nullptr;     // [d_model]
+};
+
+struct ZapformerLayerWeights {
+    ggml_tensor * ff1_in_w  = nullptr;
+    ggml_tensor * ff1_in_b  = nullptr;
+    ggml_tensor * ff1_out_w = nullptr;
+    ggml_tensor * ff1_out_b = nullptr;
+
+    ggml_tensor * attn_in_norm_w = nullptr;
+    ggml_tensor * attn_qk_in_w   = nullptr;
+    ggml_tensor * attn_qk_in_b   = nullptr;
+    ggml_tensor * attn_vg_in_w   = nullptr;
+    ggml_tensor * attn_vg_in_b   = nullptr;
+    ggml_tensor * attn_out_w     = nullptr;
+    ggml_tensor * attn_out_b     = nullptr;
+
+    // Populated only when stage conv_kernel > 0.
+    ggml_tensor * conv_in_w            = nullptr;
+    ggml_tensor * conv_in_b            = nullptr;
+    ggml_tensor * conv_dw_w            = nullptr;
+    ggml_tensor * conv_dw_b            = nullptr;
+    ggml_tensor * conv_weighted_mean_w = nullptr;
+    ggml_tensor * conv_out_w           = nullptr;
+    ggml_tensor * conv_out_b           = nullptr;
+
+    ggml_tensor * ff2_in_w  = nullptr;
+    ggml_tensor * ff2_in_b  = nullptr;
+    ggml_tensor * ff2_out_w = nullptr;
+    ggml_tensor * ff2_out_b = nullptr;
+
+    ggml_tensor * out_norm_w = nullptr;
+};
+
+struct ZapformerStageWeights {
+    ggml_tensor *                      proj_w = nullptr;  // [ds * d_model, dim], times OrthogonalLinear weight_scale
+    ggml_tensor *                      proj_out_w = nullptr;  // [dim, ds * d_model] (transposed)
+    std::vector<ZapformerLayerWeights> layers;
+};
+
+struct ZapformerWeights {
+    ZapformerFrontendWeights           frontend;
+    std::vector<ZapformerStageWeights> stages;
+};
+
 struct GigaamWeights {
     // Baked frontend buffers (always present).
     ggml_tensor * frontend_mel_filterbank = nullptr;  // [n_freq_bins, n_mels]
@@ -192,6 +280,7 @@ struct GigaamWeights {
 
     GigaamPreEncode          pre_encode;
     std::vector<GigaamBlock> blocks;
+    ZapformerWeights         zapformer;
     GigaamPredictor          predictor;
     GigaamJoint              joint;
     GigaamCtcHead            ctc_head;

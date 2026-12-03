@@ -251,6 +251,10 @@ if (!cpu) throw new Error("CPU device is not registered");
 const exact = await TranscribeModel.load("model.gguf", { device: cpu });
 ```
 
+Device objects are process-local. To find a device again in another process,
+save its `deviceUuid` when it has one (Vulkan, CUDA), else its `deviceId` (the PCI bus
+id), not its index.
+
 `backend` defaults to `"auto"` (best accelerator, else CPU). A missing Vulkan
 loader/driver degrades silently to CPU; an explicit backend that cannot be
 satisfied raises a `BackendError`.

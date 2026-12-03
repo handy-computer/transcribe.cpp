@@ -608,6 +608,15 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_streaming_buffered.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_cohere_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_granite5_ctc_minimal.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_minimal.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_odd_qdim.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_even_conv_kernel.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_zero_downsampling.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_intermediate_downsampling.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_mixed_qdim.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_symmetric_frontend.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_short_stage_array.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_squeezeformer.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_qwen3_asr_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_q8_0.gguf
@@ -865,6 +874,31 @@ if(TRANSCRIBE_UV)
 endif()
 
 # -----------------------------------------------------------------------------
+# GigaAM-v4 (Zapformer) fixture loader smoke
+# -----------------------------------------------------------------------------
+
+if(TRANSCRIBE_UV)
+    add_executable(transcribe_gigaam_smoke
+        gigaam_smoke.cpp)
+
+    target_link_libraries(transcribe_gigaam_smoke PRIVATE transcribe ggml)
+
+    target_include_directories(transcribe_gigaam_smoke PRIVATE
+        ${CMAKE_SOURCE_DIR}/src)
+
+    target_compile_definitions(transcribe_gigaam_smoke PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+
+    transcribe_apply_warnings(transcribe_gigaam_smoke)
+    add_dependencies(transcribe_gigaam_smoke fixtures)
+
+    add_test(NAME transcribe_gigaam_smoke
+        COMMAND transcribe_gigaam_smoke)
+    set_tests_properties(transcribe_gigaam_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+endif()
+
+# -----------------------------------------------------------------------------
 # ecapa_tdnn (LANGID role) fixture smoke
 # -----------------------------------------------------------------------------
 
@@ -986,6 +1020,24 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     add_test(NAME transcribe_granite5_ctc_e2e_smoke
         COMMAND transcribe_granite5_ctc_e2e_smoke)
     set_tests_properties(transcribe_granite5_ctc_e2e_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
+    # GigaAM-v4 (Zapformer) public-ABI transcript gate, single and batched.
+    add_executable(transcribe_gigaam_v4_e2e_smoke
+        gigaam_v4_e2e_smoke.cpp)
+
+    # ggml for gguf.h: the test reads general.file_type to pick its checks.
+    target_link_libraries(transcribe_gigaam_v4_e2e_smoke
+        PRIVATE transcribe transcribe-common-example ggml)
+
+    target_compile_definitions(transcribe_gigaam_v4_e2e_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+
+    transcribe_apply_warnings(transcribe_gigaam_v4_e2e_smoke)
+
+    add_test(NAME transcribe_gigaam_v4_e2e_smoke
+        COMMAND transcribe_gigaam_v4_e2e_smoke)
+    set_tests_properties(transcribe_gigaam_v4_e2e_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
 
     # Real-model GigaAM workspace-retention regression.

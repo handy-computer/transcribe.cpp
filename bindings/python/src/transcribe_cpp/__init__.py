@@ -55,7 +55,7 @@ from .errors import (
     raise_for_status,
 )
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 # String-enum types, exported so callers (and type checkers) can name them.
 Backend = Literal["auto", "cpu", "metal", "vulkan", "cpu_accel", "cuda", "rocm"]
@@ -332,7 +332,7 @@ class BackendDevice:
     kind: str  # "cpu" | "accel" | "metal" | "vulkan" | "cuda" | "rocm" | "sycl" | "gpu" | "unknown"
     # Vendor-agnostic class: "cpu" | "gpu" | "igpu" | "accel", or "unknown" for a
     # value reported by a runtime newer than this binding (tell such devices
-    # apart by device_id / name, not by this axis).
+    # apart by device_uuid / device_id / name, not by this axis).
     device_type: str
     device_id: Optional[str]  # stable hw id (PCI bus id), or None (e.g. Metal)
     memory_total: int  # reported capacity in bytes, or 0 if unreported
@@ -343,8 +343,11 @@ class BackendDevice:
     # Registry index for display. Exact model selection uses the BackendDevice
     # itself; indices are process-local and not stable across driver updates.
     index: Optional[int] = None
-    # Opaque process-local native device handle. Applications persist device_id,
-    # never this value.
+    # Device UUID (lower-case 8-4-4-4-12 hex), or None (Vulkan and CUDA report
+    # one). Not guaranteed unique; see transcribe_device_info in transcribe.h.
+    device_uuid: Optional[str] = None
+    # Opaque process-local native device handle. Applications persist
+    # device_uuid or device_id, never this value.
     _handle: Optional[int] = field(default=None, repr=False, compare=False)
 
     def __eq__(self, other: object) -> bool:
@@ -369,6 +372,7 @@ def _backend_device_from_raw(dev, handle: Optional[int], index: Optional[int] = 
         memory_total=int(dev.memory_total),
         memory_free=int(dev.memory_free),
         index=index,
+        device_uuid=_decode(dev.device_uuid) if dev.device_uuid else None,
         _handle=handle,
     )
 

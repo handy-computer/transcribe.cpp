@@ -1,0 +1,32 @@
+# Spec for the HF README of handy-computer/gigaam-v4-e2e-rnnt-gguf.
+# Prose only; numbers and metadata come from catalog/<variant>.json. See README.md.
+
+pin_date: 2026-11-29
+
+# Validation pin for the most recent upload. Updated on each release;
+# older HF revisions carry whatever value was current at their upload time.
+validation:
+  reference: upstream `modeling_gigaam.py`
+  commit: 67a5bc43
+  date: 2026-12-03
+
+pipeline_tag: automatic-speech-recognition
+tags:
+  - gguf
+  - transcribe.cpp
+  - asr
+  - speech-to-text
+  - gigaam
+  - zapformer
+  - rnnt
+  - russian
+  - english
+
+summary: |
+  Transcribes Russian and English speech, with capital letters and punctuation. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Recordings of any length work. It does not transcribe live audio or translate.
+
+wer:
+  notes: |
+    WER is the share of words the model gets wrong. Lower is better. The original
+    PyTorch model scores 2.04% on the same audio. This port gets 6 more words wrong
+    out of about 53,000, almost all on recordings longer than 25 seconds.

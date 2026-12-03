@@ -37,6 +37,10 @@ struct EncoderDumps {
     // Block-0 sub-step taps (batch-drift localization).
     ggml_tensor *              block0_after_attn = nullptr;
     ggml_tensor *              block0_after_conv = nullptr;
+    // Zapformer stage outputs before the frame unstacking, ne=[ds * d_model,
+    // T_pad / ds, 1] = PyTorch ZapformerStack output (1, T_pad / ds, ds * D).
+    // Dumped as `enc.stage.<s>.out`; empty for the Conformer encoder.
+    std::vector<ggml_tensor *> zap_stage_outs;
 };
 
 struct EncoderBuild {
@@ -65,6 +69,16 @@ struct EncoderBuild {
     ggml_tensor * pre_encode_mask_s1_in = nullptr;  // after conv0 relu
     ggml_tensor * pre_encode_mask_s2_in = nullptr;  // after conv2 relu
 
+    // Zapformer odd-length tail masks (non-null only when T_orig is not
+    // divisible by max downsampling factor).
+    ggml_tensor * zap_valid_mask_in = nullptr;  // [1, T_pad, 1] f32: 1 real / 0 pad
+    ggml_tensor * zap_attn_mask_in  = nullptr;  // [T_pad, 1, 1, 1] f32: 0 real / -INF pad
+    int           zap_T_orig        = 0;
+    // Zapformer RoPE as one block-diagonal rotation per position, ne=[qdim,
+    // qdim, T_pad] f32 (a ggml_mul_mat src0); filled host-side by
+    // fill_zapformer_rope_tables after the compute buffer is allocated.
+    ggml_tensor * zap_rope_in       = nullptr;
+
     EncoderDumps  dumps{};
     ggml_cgraph * graph = nullptr;
 };
@@ -87,5 +101,10 @@ EncoderBuild build_encoder_graph(ggml_context *        compute_ctx,
                                  const char *          backend_name  = "",
                                  int                   n_batch       = 1,
                                  bool                  batch_var_len = false);
+
+// Fill eb's Zapformer RoPE rotations (no-op for Conformer graphs): rotation t
+// turns the adjacent lanes (2i, 2i + 1) by the cos/sin of the reference's
+// angle, rounded through F16 as the GigaAM-v4 checkpoint stores them.
+void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & hp);
 
 }  // namespace transcribe::gigaam

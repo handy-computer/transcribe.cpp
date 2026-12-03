@@ -30,8 +30,12 @@ def looks_like_repo_id(s: str) -> bool:
     return "/" in s and not Path(s).expanduser().exists()
 
 
-def download_snapshot(repo_id: str, revision: str | None = None) -> Path:
+def download_snapshot(repo_id: str, revision: str | None = None,
+                      allow_patterns: list[str] | None = None) -> Path:
     """Download an HF snapshot and return its local directory.
+
+    `allow_patterns` limits the download to those files (passed through to
+    `snapshot_download`); None fetches the whole repo.
 
     When `$TRANSCRIBE_MODELS_DIR` is set the snapshot lands in
     `<models_dir>/<slug>/`, or in `<models_dir>/<slug>@<revision>/` when
@@ -71,6 +75,7 @@ def download_snapshot(repo_id: str, revision: str | None = None) -> Path:
         resolved = snapshot_download(
             repo_id=repo_id,
             revision=revision,
+            allow_patterns=allow_patterns,
             local_dir=str(local_dir) if local_dir is not None else None,
         )
     except LocalEntryNotFoundError as e:

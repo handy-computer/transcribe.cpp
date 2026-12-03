@@ -1,0 +1,163 @@
+diff --git a/include/ggml-backend.h b/include/ggml-backend.h
+index d1a7b798..00065be8 100644
+--- a/include/ggml-backend.h
++++ b/include/ggml-backend.h
+@@ -181,6 +181,9 @@ extern "C" {
+         //   for PCI devices, this should be the lower-case PCI bus id formatted as "domain:bus:device.function" (e.g. "0000:c1:00.0")
+         //   if the id is unknown, this should be NULL
+         const char * device_id;
++        // device UUID (transcribe.cpp patch)
++        //   the 16 UUID bytes as lower-case "8-4-4-4-12" hex, or NULL if unknown; not guaranteed unique
++        const char * device_uuid;
+         // device capabilities
+         struct ggml_backend_dev_caps caps;
+     };
+diff --git a/src/ggml-backend-impl.h b/src/ggml-backend-impl.h
+index 482d6b33..3a912228 100644
+--- a/src/ggml-backend-impl.h
++++ b/src/ggml-backend-impl.h
+@@ -305,6 +305,35 @@ extern "C" {
+ #    define GGML_BACKEND_DL_SCORE_IMPL(score_fn)
+ #endif
+ 
++    // transcribe.cpp patch: 16 UUID bytes as "8-4-4-4-12" hex for ggml_backend_dev_props::device_uuid.
++    // Returns false if all zero (no UUID).
++    static inline bool ggml_backend_format_device_uuid(const unsigned char bytes[16], char out[37]) {
++        static const char hex[] = "0123456789abcdef";
++
++        bool all_zero = true;
++        for (int i = 0; i < 16; i++) {
++            if (bytes[i] != 0) {
++                all_zero = false;
++                break;
++            }
++        }
++        if (all_zero) {
++            out[0] = '\0';
++            return false;
++        }
++
++        int n = 0;
++        for (int i = 0; i < 16; i++) {
++            if (i == 4 || i == 6 || i == 8 || i == 10) {
++                out[n++] = '-';
++            }
++            out[n++] = hex[bytes[i] >> 4];
++            out[n++] = hex[bytes[i] & 0x0f];
++        }
++        out[n] = '\0';
++        return true;
++    }
++
+ #ifdef  __cplusplus
+ }
+ #endif
+diff --git a/src/ggml-backend-meta.cpp b/src/ggml-backend-meta.cpp
+index c442f603..47f6a20c 100644
+--- a/src/ggml-backend-meta.cpp
++++ b/src/ggml-backend-meta.cpp
+@@ -124,6 +124,7 @@ static void ggml_backend_meta_device_get_props(ggml_backend_dev_t dev, ggml_back
+     props->description = ggml_backend_meta_device_get_description(dev);
+     props->type        = ggml_backend_meta_device_get_type(dev);
+     props->device_id   = 0;
++    props->device_uuid = 0;
+ 
+     ggml_backend_meta_device_get_memory(dev, &props->memory_free, &props->memory_total);
+ 
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index c014bbe5..5ab72f78 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -6209,6 +6209,7 @@ struct ggml_backend_cuda_device_context {
+     std::string name;
+     std::string description;
+     std::string pci_bus_id;
++    std::string uuid;  // transcribe.cpp patch: see ggml_backend_dev_props::device_uuid; empty if unknown
+     int op_offload_min_batch_size;
+ };
+ 
+@@ -6356,6 +6357,7 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
+     props->description = ggml_backend_cuda_device_get_description(dev);
+     props->type        = ggml_backend_cuda_device_get_type(dev);
+     props->device_id   = ctx->pci_bus_id.empty() ? nullptr : ctx->pci_bus_id.c_str();
++    props->device_uuid = ctx->uuid.empty() ? nullptr : ctx->uuid.c_str();
+     ggml_backend_cuda_device_get_memory(dev, &props->memory_free, &props->memory_total);
+ 
+     const bool host_buffer = !ggml_cuda_pinned_memory_disabled();
+@@ -7130,6 +7132,17 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
+                 for (char & c : dev_ctx->pci_bus_id) {
+                     c = std::tolower(c);
+                 }
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++                // transcribe.cpp patch: same bytes as Vulkan's deviceUUID; HIP/MUSA UUIDs differ, so skip them
++                {
++                    cudaDeviceProp prop;
++                    CUDA_CHECK(cudaGetDeviceProperties(&prop, physical_id));
++                    char uuid[37];
++                    if (ggml_backend_format_device_uuid(reinterpret_cast<const unsigned char *>(prop.uuid.bytes), uuid)) {
++                        dev_ctx->uuid = uuid;
++                    }
++                }
++#endif
+                 dev_ctx->op_offload_min_batch_size = min_batch_size;
+ 
+                 ggml_backend_dev_t dev = new ggml_backend_device {
+diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
+index d34a7477..a1e52363 100644
+--- a/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1564,5 +1564,6 @@ struct ggml_backend_vk_device_context {
+     std::string description;
+     bool is_integrated_gpu;
+     std::string pci_bus_id;
++    std::string uuid;  // transcribe.cpp patch: see ggml_backend_dev_props::device_uuid; empty if unknown
+     int op_offload_min_batch_size;
+ };
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index dada781d..2d0ca690 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -16631,6 +16631,27 @@ static std::string ggml_backend_vk_get_device_pci_id(int device_idx) {
+     return std::string(pci_bus_id);
+ }
+ 
++// transcribe.cpp patch: deviceUUID for ggml_backend_dev_props::device_uuid; empty if none.
++static std::string ggml_backend_vk_get_device_uuid(int device_idx) {
++    GGML_ASSERT(device_idx >= 0 && device_idx < (int) vk_instance.device_indices.size());
++
++    vk::PhysicalDevice device = vk_instance.physical_devices[vk_instance.device_indices[device_idx]];
++
++    vk::PhysicalDeviceProperties2 props = {};
++    vk::PhysicalDeviceIDProperties id_props = {};
++
++    props.pNext = &id_props;
++
++    device.getProperties2(&props);
++
++    static_assert(VK_UUID_SIZE == 16, "deviceUUID is 16 bytes");
++    char uuid[37];
++    if (!ggml_backend_format_device_uuid(id_props.deviceUUID.data(), uuid)) {
++        return "";
++    }
++    return uuid;
++}
++
+ static const char * ggml_backend_vk_device_get_name(ggml_backend_dev_t dev) {
+     ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
+     return ctx->name.c_str();
+@@ -16669,6 +16690,7 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
+     props->description = ggml_backend_vk_device_get_description(dev);
+     props->type        = ggml_backend_vk_device_get_type(dev);
+     props->device_id   = ctx->pci_bus_id.empty() ? nullptr : ctx->pci_bus_id.c_str();
++    props->device_uuid = ctx->uuid.empty() ? nullptr : ctx->uuid.c_str();
+     ggml_backend_vk_device_get_memory(dev, &props->memory_free, &props->memory_total);
+     props->caps = {
+         /* .async                 = */ true,
+@@ -17523,6 +17545,7 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
+                 ctx->description = desc;
+                 ctx->is_integrated_gpu = ggml_backend_vk_get_device_type(i) == vk::PhysicalDeviceType::eIntegratedGpu;
+                 ctx->pci_bus_id = ggml_backend_vk_get_device_pci_id(i);
++                ctx->uuid = ggml_backend_vk_get_device_uuid(i);
+                 ctx->op_offload_min_batch_size = min_batch_size;
+                 devices.push_back(new ggml_backend_device {
+                     /* .iface   = */ ggml_backend_vk_device_i,

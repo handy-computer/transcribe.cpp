@@ -74,6 +74,7 @@ KvResult read_string_array_kv(const gguf_context * ctx, const char * key, std::v
 // Parakeet TDT durations KV (`stt.parakeet.tdt.durations`); generic
 // enough to live alongside the other low-level readers.
 KvResult read_int32_array_kv(const gguf_context * ctx, const char * key, std::vector<int32_t> & out);
+KvResult read_float32_array_kv(const gguf_context * ctx, const char * key, std::vector<float> & out);
 
 // ---------------------------------------------------------------------------
 // Higher-level required / optional KV helpers
