@@ -45,6 +45,11 @@ Usage:
                     with this flag, run.py fails loud. If --language is
                     omitted and the manifest has a single consistent
                     language, it is inferred automatically.
+                    --language auto runs language-agnostic: no hint reaches
+                    transcribe-cli (a null hint, the model's auto mode), while
+                    the manifest/dataset language is still stamped on the
+                    report header so score.py routes the normalizer/metric
+                    for the audio's real language.
     --itn MODE      off | on | default. Unset resolves per variant from the
                     GGUF's stt.variant (ITN_ON_VARIANTS): 'on' for
                     fun-asr-mlt-nano-2512, whose library default is ITN on and
@@ -237,7 +242,9 @@ def main() -> int:
     p.add_argument("--language", default=None,
                    help="BCP-47 code passed to transcribe-cli --language. "
                         "Auto-set from --dataset when applicable. "
-                        "If a manifest entry's language disagrees, fail loud.")
+                        "If a manifest entry's language disagrees, fail loud. "
+                        "'auto' sends no hint (the model's auto mode) and "
+                        "still scores in the manifest's language.")
     p.add_argument("--cli", type=Path,
                    default=repo / "build/bin/transcribe-cli",
                    help="transcribe-cli binary")
@@ -308,6 +315,11 @@ def main() -> int:
     # Resolve --dataset first (may run ingest.py). --dataset takes
     # precedence over --manifest; if neither is set fall back to the
     # historical default for backward compat.
+    # --language auto: language-agnostic run. The hint stays null; the
+    # scoring language is resolved below exactly as an explicit run would.
+    auto_language = (args.language or "").lower() == "auto"
+    if auto_language:
+        args.language = None
     if args.dataset:
         if args.manifest:
             print(f"warning: --dataset overrides --manifest", file=sys.stderr)
@@ -328,6 +340,8 @@ def main() -> int:
     out_path = args.out or derive_out_path(
         repo, args.model, args.manifest, args.timestamps, args.diarize
     )
+    if auto_language and args.out is None:
+        out_path = out_path.with_name(out_path.stem + ".lang-auto.jsonl")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Load manifest and build id→ref_text lookup.
@@ -397,7 +411,12 @@ def main() -> int:
     bs = args.batch_size if args.batch_size and args.batch_size > 1 else 1
     print(f"model:    {args.model}")
     print(f"manifest: {args.manifest} ({total} utterances)")
-    print(f"language: {args.language or '(default)'}")
+    # The language scored against (stamped on the report header) vs the hint
+    # sent to the model (none in auto mode).
+    score_language = args.language
+    hint_language = None if auto_language else args.language
+    print(f"language: {score_language or '(default)'}"
+          f"{' (auto mode: no hint sent)' if auto_language else ''}")
     print(f"itn:      {args.itn}")
     print(f"output:   {out_path}")
     print(f"mode:     batch (single process, model loads once); "
@@ -425,8 +444,8 @@ def main() -> int:
         cmd += ["--backend", args.backend]
     if args.kv_type:
         cmd += ["--kv-type", args.kv_type]
-    if args.language:
-        cmd += ["--language", args.language]
+    if hint_language:
+        cmd += ["--language", hint_language]
     cmd += ["--timestamps", args.timestamps]
     if args.diarize:
         cmd += ["--diarize"]
@@ -503,13 +522,13 @@ def main() -> int:
             # no-speech thresholds, condition_on_prev=off) are documented there
             # and recorded here as "decode": "greedy+default-fallback".
             if result.get("type") == "batch_header":
-                if args.language:
-                    result["language"] = args.language
+                if score_language:
+                    result["language"] = score_language
                 result["recipe"] = {
                     "timestamps": args.timestamps,
                     "diarize": args.diarize,
                     "itn": args.itn,
-                    "language": args.language or "auto-detect",
+                    "language": hint_language or "auto-detect",
                     "batch_size": bs,
                     "backend": args.backend or "default",
                     "kv_type": args.kv_type or "default",

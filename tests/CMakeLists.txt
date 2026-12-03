@@ -583,6 +583,7 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/corrupt_magic.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_v3.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_prompt.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_streaming.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_streaming_cache_aware.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer_minimal_streaming_buffered.gguf
@@ -749,6 +750,24 @@ if(TRANSCRIBE_UV)
         COMMAND transcribe_stream_capability_unit)
     set_tests_properties(transcribe_stream_capability_unit PROPERTIES
         SKIP_RETURN_CODE 77)
+
+    # -------------------------------------------------------------------------
+    # Source-language gate on a prompt-conditioned parakeet model
+    # -------------------------------------------------------------------------
+    #
+    # Toy one-hot language prompt fixture: unadvertised family aliases
+    # ("en-US", "English", "auto") pass the generic gate on run and
+    # run_batch; a dictionary key on an unadvertised slot ("es-ES") and
+    # unknown codes are UNSUPPORTED_LANGUAGE.
+    add_executable(transcribe_parakeet_prompt_language_unit
+        parakeet_prompt_language_unit.cpp)
+    target_link_libraries(transcribe_parakeet_prompt_language_unit PRIVATE transcribe)
+    target_compile_definitions(transcribe_parakeet_prompt_language_unit PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_parakeet_prompt_language_unit)
+    add_dependencies(transcribe_parakeet_prompt_language_unit fixtures)
+    add_test(NAME transcribe_parakeet_prompt_language_unit
+        COMMAND transcribe_parakeet_prompt_language_unit)
 
     # -------------------------------------------------------------------------
     # Parakeet streaming extension sentinel-reject regression

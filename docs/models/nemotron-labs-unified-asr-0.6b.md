@@ -14,7 +14,15 @@ Candidate GGUF release for issue #250.
 build/bin/transcribe-cli -m models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf --language fr --timestamps word samples/fleurs-fr.wav
 ```
 
-`auto` is expressed by omitting `--language`; literal `--language auto` is normalized to the same null hint.
+Languages: the card's 25 (`bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk`),
+advertised as bare codes. Omitting `--language` and `--language auto` both select the
+trained language-agnostic prompt slot (127). Region forms that select the same prompt slot
+as an advertised code (`en-US`, `English`, `fr-FR`, `de-DE`, `pt-PT`, ...) are accepted
+aliases. Other keys of the inherited 118-key prompt dictionary are rejected
+(`TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE`): their slots are untrained in this checkpoint, e.g.
+`es-ES` is slot 2 (init-level weights) while `es` is the trained Spanish slot 3; likewise
+`en-GB`, `pt-BR`, `fr-CA`. No `<lang-XX>` tokens exist, so `transcribe_detected_language`
+stays empty in auto mode.
 
 Buffered streaming (default `(L, C, R)` = 5.6 / 1.04 / 1.04 s; the card's
 other rows, e.g. 1.12 s and 0.56 s, are selected in milliseconds):

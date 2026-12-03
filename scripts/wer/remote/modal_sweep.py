@@ -914,6 +914,8 @@ def _dispatch(cells: list[dict], gpu: str, *, clean: bool = False, n_utts: int =
     for c, fut in futs:
         bs = c["bs"]
         slug = c["file"].replace(".gguf", "") + (f" b{bs}" if bs != 1 else "")
+        if (c.get("language") or "").lower() == "auto":
+            slug += " lang=auto"
         if c.get("att_context"):
             slug += " att=" + c["att_context"]
         try:
@@ -926,7 +928,8 @@ def _dispatch(cells: list[dict], gpu: str, *, clean: bool = False, n_utts: int =
                              stream_chunk_ms=stream_chunk_ms,
                              stream_att_right=stream_att_right,
                              n_utts=(n_utts if n_utts >= 0 else None),
-                             att_context=c.get("att_context", ""))
+                             att_context=c.get("att_context", ""),
+                             language=c.get("language", "") or "")
             s = res["summary"]
             rows.append((slug, c["dataset"], s["n_utts"], s["audio_s"],
                          s["wall_s"], s["rtf_wall"], str(path)))
@@ -981,6 +984,12 @@ def sweep(
 ) -> None:
     """Fan WER across one or more models on one dataset and GPU class.
 
+    --dataset     One spec or a comma-separated list (one cell per dataset),
+                  e.g. "fleurs:bg,fleurs:cs,fleurs:de".
+    --language    "" (default): each manifest's own language as an explicit
+                  hint. "auto": no hint (the model's language-agnostic mode),
+                  still scored in the manifest's language; hyps are tagged
+                  .lang-auto. Anything else: that hint for every dataset.
     --models      Comma-separated. Each entry is either a catalog variant
                   (e.g. "moonshine-base" -> catalog/moonshine-base.json)
                   or a HF repo path (e.g. "handy-computer/foo-gguf").
@@ -1003,11 +1012,15 @@ def sweep(
     specs = [s.strip() for s in models.split(",") if s.strip()]
     if not specs:
         raise SystemExit("--models is required (comma-separated)")
+    dataset_specs = [d.strip() for d in dataset.split(",") if d.strip()]
+    if not dataset_specs:
+        raise SystemExit("--dataset is required")
     quant_filter = [q.strip() for q in quants.split(",") if q.strip()] if quants else None
 
     print("==================== sweep config ====================")
     print(f"  models   = {specs}")
-    print(f"  dataset  = {dataset}")
+    print(f"  datasets = {dataset_specs}")
+    print(f"  language = {language or 'per-manifest explicit'}")
     print(f"  quants   = {quant_filter if quant_filter else 'all'}")
     print(f"  gpu      = {gpu}")
     print(f"  n_utts   = {'full manifest' if n_utts < 0 else n_utts}")
@@ -1037,12 +1050,13 @@ def sweep(
                 skipped.append((spec, f"no quants matched filter {quant_filter}"))
                 continue
         for f in fns:
-            for bs in sizes:
-                for att in att_contexts:
-                    cells.append({"repo": repo, "file": f, "dataset": dataset, "bs": bs,
-                                  "language": language, "timestamps": timestamps,
-                                  "publication_profile": publication_profile,
-                                  "backend": backend, "att_context": att})
+            for ds_spec in dataset_specs:
+                for bs in sizes:
+                    for att in att_contexts:
+                        cells.append({"repo": repo, "file": f, "dataset": ds_spec, "bs": bs,
+                                      "language": language, "timestamps": timestamps,
+                                      "publication_profile": publication_profile,
+                                      "backend": backend, "att_context": att})
     if skipped:
         print(">>> skipped (no cells generated):")
         for s, r in skipped:

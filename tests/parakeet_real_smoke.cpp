@@ -183,8 +183,10 @@ int main() {
         }
         if (is_v3 || is_unified) {
             CHECK(caps->supports_language_detect == true);
-            CHECK_EQ_INT(caps->n_languages, is_unified ? 28 : 25);
-            if (caps->n_languages >= 25 && caps->languages != nullptr) {
+            // nemotron-labs-unified advertises the card's 25 bare codes;
+            // region forms and "auto" are unadvertised prompt aliases.
+            CHECK_EQ_INT(caps->n_languages, 25);
+            if (caps->n_languages == 25 && caps->languages != nullptr) {
                 // Spot-check the first three from the converter's
                 // V3_LANGUAGES list. The full list is bg, hr, cs,
                 // da, nl, en, ... — alphabetical-ish.

@@ -167,6 +167,42 @@ def ingest_librispeech(repo: Path, args: argparse.Namespace) -> int:
 
 # -------- FLEURS adapter --------------------------------------------------
 
+def _fleurs_parquet_rows(config: str, split: str):
+    """Rows of one google/fleurs split read straight from the repo's
+    parquet-data/<config>/<split>-*.parquet, or None when that file is not
+    available. Downloads only the requested split (~0.5 GB for test) and
+    builds no datasets arrow cache, unlike load_dataset (which fetches and
+    materializes every split, ~2.7 GB per language). Yields the same row
+    fields the loader path uses; audio bytes decode via soundfile exactly
+    as datasets' Audio feature does."""
+    import io
+
+    try:
+        from huggingface_hub import hf_hub_download
+        path = hf_hub_download("google/fleurs", repo_type="dataset",
+                               filename=f"parquet-data/{config}/{split}-00000-of-00001.parquet")
+    except Exception as e:  # noqa: BLE001 - any miss falls back to load_dataset
+        print(f"parquet-data for {config}/{split} unavailable ({type(e).__name__}); "
+              f"falling back to load_dataset")
+        return None
+    import pyarrow.parquet as pq
+
+    print(f"reading {path}")
+
+    def rows():
+        pf = pq.ParquetFile(path)
+        for batch in pf.iter_batches(batch_size=64,
+                                     columns=["path", "audio", "transcription"]):
+            for row in batch.to_pylist():
+                data, sr = sf.read(io.BytesIO(row["audio"]["bytes"]), dtype="float32")
+                if data.ndim > 1:
+                    data = data.mean(axis=1)
+                yield {"path": row["path"], "transcription": row["transcription"],
+                       "audio": {"array": data, "sampling_rate": sr}}
+
+    return rows()
+
+
 def ingest_fleurs(repo: Path, args: argparse.Namespace) -> int:
     lang = args.lang.lower()
     config = FLEURS_LANGS.get(lang)
@@ -186,13 +222,15 @@ def ingest_fleurs(repo: Path, args: argparse.Namespace) -> int:
               f"Pass --force to regenerate.")
         return 0
 
-    print(f"loading google/fleurs[{config}] split={args.split}")
-    # Defer the heavy import so --help is snappy and a librispeech-only
-    # invocation doesn't initialize HF datasets state.
-    from datasets import load_dataset
+    ds = _fleurs_parquet_rows(config, args.split)
+    if ds is None:
+        print(f"loading google/fleurs[{config}] split={args.split}")
+        # Defer the heavy import so --help is snappy and a librispeech-only
+        # invocation doesn't initialize HF datasets state.
+        from datasets import load_dataset
 
-    ds = load_dataset("google/fleurs", config, split=args.split,
-                      trust_remote_code=True)
+        ds = load_dataset("google/fleurs", config, split=args.split,
+                          trust_remote_code=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     entries: list[dict] = []

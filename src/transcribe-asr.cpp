@@ -125,19 +125,11 @@ transcribe_status validate_run_params_common(const transcribe_session * session,
             return TRANSCRIBE_ERR_UNSUPPORTED_TIMESTAMPS;
         }
     }
-    if (params->language != nullptr && session->model->caps.n_languages > 0 &&
-        session->model->caps.languages != nullptr) {
-        bool found = false;
-        for (int i = 0; i < session->model->caps.n_languages; ++i) {
-            const char * entry = session->model->caps.languages[i];
-            if (entry != nullptr && std::strcmp(entry, params->language) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
-        }
+    // Source-language gate: the advertised languages plus any aliases or
+    // mode keywords ("auto") the family declared at load. Inert when the
+    // model advertises no languages.
+    if (params->language != nullptr && !session->model->accepts_language(params->language)) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
     }
     // Translation-target gate: for a TRANSLATE request naming a target
     // language, reject up front when the model advertises a target set
@@ -1638,17 +1630,8 @@ static transcribe_status transcribe_run_batch_impl(struct transcribe_session *  
     scratch_release.session = session;
     scratch_release.armed   = true;
 
-    // The unified multilingual RNN-T prompt graph has a CUDA variable-length
-    // batch discrepancy: batched decode changes hypotheses even though the
-    // serial path is exact. Keep the serial fallback on CUDA for this variant
-    // until the graph is fixed; CPU batch parity remains validated.
-    const char * variant           = transcribe_model_variant_string(session->model);
-    const bool   cuda_batch_unsafe = (session->model->backend.find("cuda") != std::string::npos ||
-                                      session->model->backend.find("CUDA") != std::string::npos) &&
-                                     variant != nullptr && std::strcmp(variant, "nemotron-labs-unified-asr-0.6b") == 0;
-
     // Fast path: a family with a batched compute graph owns the whole loop.
-    if (session->model->arch->run_batch != nullptr && !cuda_batch_unsafe) {
+    if (session->model->arch->run_batch != nullptr) {
         const transcribe_status st = session->model->arch->run_batch(session, pcm, n_samples, n, params);
         // On abort the hook may retain only completed results; synthesize any
         // missing slots so the result-set view always exposes n entries.
