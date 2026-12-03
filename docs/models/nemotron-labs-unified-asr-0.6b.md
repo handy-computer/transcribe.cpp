@@ -6,7 +6,7 @@ Candidate GGUF release for issue #250.
 - Upstream: `nvidia/nemotron-labs-unified-asr-0.6b` at `023ce907267a09a308a5cb69239447cb3d0c1597`
 - License: OpenMDW-1.1
 - Runtime: offline full-context attention (no long-form window, as in NeMo) and buffered streaming with the language prompt on every chunk
-- Candidate GGUFs: https://huggingface.co/evanslur/nemotron-labs-unified-asr-0.6b-gguf (six downloads, checksums, pinned license); these are the PR's regular-style, offline-only conversions and do not stream
+- GGUFs: `handy-computer/nemotron-labs-unified-asr-0.6b-gguf` (private until release; F32, F16, Q8_0, Q6_K, Q5_K_M, Q4_K_M, native style). The contributor's https://huggingface.co/evanslur/nemotron-labs-unified-asr-0.6b-gguf files are the PR's regular-style, offline-only conversions and do not stream
 
 ## Usage
 
@@ -44,7 +44,7 @@ low-latency streaming (the card's recommendation); no hint uses the
 - F32: 20/20 comparator tensors within tolerance on four cases (15 value comparisons on each short clip, 16 on the padded long clip); exact transcripts.
 - Word timestamps matched NeMo on 19/19 French words within 80 ms.
 - Full LibriSpeech test-clean WER, offline, F32 on M4 Max Metal with the native-style GGUF (full attention): 1.7017%, equal to stock NeMo 3.1 (1.7017%, 1.38% under the Open ASR Leaderboard scorer).
-- PR-era numbers with the `[256, 256]` long-form window (superseded; the window changed 23 of the 73 clips over 20.5 s), 2620 utterances, batch 1, CUDA: NeMo reference 1.7055%; F32 1.7055%, F16 1.7036%, Q8_0 1.7017%, Q6_K 1.6885%, Q5_K_M 1.7055%, Q4_K_M 1.6923%. Quantized GGUFs need regenerating from the native-style F32.
+- PR-era numbers with the `[256, 256]` long-form window (superseded; the window changed 23 of the 73 clips over 20.5 s), 2620 utterances, batch 1, CUDA: NeMo reference 1.7055%; F32 1.7055%, F16 1.7036%, Q8_0 1.7017%, Q6_K 1.6885%, Q5_K_M 1.7055%, Q4_K_M 1.6923%. The quantized GGUFs have since been regenerated from the native-style F32.
 - Buffered streaming at 1.12 s (70/7/7 frames): LibriSpeech test-clean-512 C++ F32 1.40% vs NeMo 1.36%; FLEURS fr-256 8.32% vs 8.09%. Per-chunk parity vs NeMo on en/fr/es at 2.08 / 1.12 / 0.56 / 0.16 s.
 
 Canonical publication remains pending: per-quant FLEURS results and the M4/M4 Max/Ryzen speed matrix.

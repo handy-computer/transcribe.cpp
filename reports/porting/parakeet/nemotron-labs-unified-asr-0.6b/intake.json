@@ -220,10 +220,7 @@
       "es",
       "sv",
       "ru",
-      "uk",
-      "en-US",
-      "fr-FR",
-      "es-ES"
+      "uk"
     ],
     "language_detection": true,
     "translation": false,
@@ -268,7 +265,7 @@
   "architecture_pattern": "encoder-transducer",
   "known_risks": [
     "Prompt-conditioned RNN-T with 128-d one-hot language vector concatenated to the 1024-d encoder output and projected through prompt_kernel MLP before the joint; converter must emit prompt weights and KV dictionary, C++ must gate on explicit language or null-hint auto.",
-    "Prompt dictionary includes many languages beyond the 25 advertised; advertise only the 25 supported bare codes plus signed-off aliases en-US/fr-FR/es-ES.",
+    "Prompt dictionary includes many languages beyond the 25 advertised; advertise only the 25 supported bare codes; region keys on the same slot (en-US, fr-FR, ...) and auto are unadvertised aliases, other slots (es-ES = slot 2, untrained) are rejected.",
     "Literal --language auto currently reaches the exact-match language gate; normalize it to a null hint if the CLI promises that spelling.",
     "No <lang-XX> tokens in this checkpoint's 4095-token SPM; observable for auto mode is a clean no-hint transcript, not a detected-language tag.",
     "Resolved: the GGUF keeps the native att_context_style=chunked_limited_with_rc and its (L, C, R) menu (the PR's offline_only profile forced regular attention and the [256, 256] long-form window); offline is full attention like NeMo and the oracle runs the native style with no dump_args. A 33.9 s clip covers long-form full attention.",

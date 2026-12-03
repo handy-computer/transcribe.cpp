@@ -192,3 +192,44 @@ uv run scripts/wer/run.py --model <gguf> --manifest <ls512> --language en --stre
 
 Open: quantized GGUFs and the CUDA batch fallback were produced from the
 regular-style conversion and need regenerating / rechecking.
+
+## Integration (nemotron-unified-full)
+
+`nlu-stream` + `nlu-lang` (ea98d1ce) + `nlu-base` (91dc841d) merged, then
+`origin/main` (GigaAM-v4 #285, parakeet 2-D pointwise conv load #282).
+Resolved: family-doc rows (nlu-lang's CUDA batch row + the streaming rows);
+intake and golden-manifest languages are the 25 bare codes.
+
+Verification on the merged tree (M4 Max):
+- clang-format check clean; default ctest 100/100; parakeet real-model tests
+  (real smoke: 25 languages + streaming, decoder smoke, prompt-language unit,
+  buffered EOS smoke on both unified models) pass.
+- `validate.py all`: 20/20 on all four cases, exact transcripts.
+- parakeet-unified-en jfk buffered parity at 70/7/7: all chunks OK, transcript
+  equal.
+- `batch_parity.py` 2/4/8 on the 8-clip list: CPU and Metal byte-equal to
+  serial. The golden changed on ja-long only (full attention instead of the
+  window) and was re-frozen from CPU; Metal matches it. CPU tensor parity at
+  batch 4 bit-exact.
+
+Conversion and quants (merged converter, NeMo 2.8 env, macOS):
+
+| File | Bytes | SHA256 |
+| --- | ---: | --- |
+| F32 | 2506964864 | `994283d557f12a6e792ec2131109ae3b883a3207066c037a75aa8619087d4f42` |
+| F16 | 1255980928 | `f6db5a525812823401d369654c83d0842527932ee384c24161b8d4ad99c94c8b` |
+| Q8_0 | 740361088 | `53af479a0b724cf53a4c60931bac1808f5cee6d3c0fe52bbd29a310ad8fd662c` |
+| Q6_K | 610686848 | `66a69231e2eb2f420a1749b9eaa52b26bb5376e3fd0c15c00e6508de42df581d` |
+| Q5_K_M | 549012352 | `d2c12832ead59a37f4702cc36fdbbc748b44aa7dba6c6fd41899d2675068c409` |
+| Q4_K_M | 485229440 | `60135c7fea8cfcce6df60da3edfc2de7cd372238b6dc32f8308d1e1b78eb3e21` |
+
+`uv run scripts/quantize-all.py models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-F32.gguf`
+(build with `-DTRANSCRIBE_BUILD_TOOLS=ON`). CLI smoke per file: jfk (no hint),
+fleurs-fr (`--language fr`) and buffered streaming fleurs-es at 70/7/7 give
+the same transcripts on all six files.
+
+Uploaded to the private repo `handy-computer/nemotron-labs-unified-asr-0.6b-gguf`
+(HF commit 4f829faf9c39d55175799affdd8f17a476638d86). `catalog/nemotron-labs-unified-asr-0.6b.json`
+seeded with `scripts/catalog/new_record.py` so `modal_sweep.py` resolves the
+slug; `catalog/check.py` still reports it incomplete (no speed rows, no
+`scripts/hf_cards/` card) until Stages 6-8.

@@ -61,10 +61,7 @@
       "es",
       "sv",
       "ru",
-      "uk",
-      "en-US",
-      "fr-FR",
-      "es-ES"
+      "uk"
     ],
     "language_detection": true,
     "translation": false,

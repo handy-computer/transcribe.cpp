@@ -1,10 +1,50 @@
 # PR #286 description draft (nemotron-labs-unified-asr-0.6b)
 
 Draft body for the final PR, in `.github/pull_request_template.md` order.
-Each workstream adds its own section; this file currently carries the
-language and batch sections (branch `nlu-lang`).
+Each workstream adds its own section; this file carries the attention
+style / streaming and reference sections (`nlu-stream`, `nlu-base`) and the
+language and batch sections (`nlu-lang`). Integrated on
+`nemotron-unified-full` with current `main`.
 
 ## Summary
+
+### Native attention style, full-context offline, buffered streaming
+
+- The converter no longer forces `regular` attention (`offline_only` is
+  gone). The GGUF keeps `att_context_style=chunked_limited_with_rc` with the
+  `(L, C, R)` menu L={70}, C={1,2,7,13}, R={0,1,2,3,4,7,13}, exactly like
+  parakeet-unified-en-0.6b. Offline is full attention, as in NeMo: the
+  `[256, 256]` long-form window the PR applied to clips over 20.5 s is gone
+  (it changed 23 of the 73 long LibriSpeech clips and was the whole source of
+  the PR's 1.7055%).
+- `supports_streaming=true`: the existing buffered path
+  (`emit_buffered_chunk`) now fills the language-prompt one-hot on every
+  chunk. It read uninitialized memory before. NeMo applies the prompt to the
+  whole `[left | chunk | right]` window's encoder output per chunk, then
+  slices the left frames; the C++ does the same. A language outside the
+  prompt dictionary is rejected at `stream_begin`.
+- Buffered `(L, C, R)`: any `L >= 0, C >= 1, R >= 0` frame tuple runs (the
+  menu supplies the default 70/13/13; an off-menu tuple logs INFO). The
+  card's 0.56 s row is 70/2/5 with R=5 untrained; NeMo accepts any tuple.
+  Applies to parakeet-unified-en as well.
+- `conv_context_style=dcc` is stored by NeMo and never read at inference;
+  the conv is plain symmetric [4, 4] on both sides.
+- Tooling: `--language` on `validate_buffered_streaming.py`, the dumper's
+  buffered branch and the buffered WER runner (mirrors NeMo's
+  `target_lang`); the WER runner now restores the prompt model class; both
+  scripts run under NeMo 2.8 and 3.1.
+
+### Reference (NeMo 3.1)
+
+Stock NeMo Speech 3.1 (the checkpoint's producer line, env
+`scripts/envs/parakeet-nemo31`) and the in-tree NeMo 2.8 pin agree: offline
+tensors within 2.7e-5 and identical hypotheses; LibriSpeech test-clean
+1.7017% under `score.py` (1.3774% under the Open ASR Leaderboard scorer,
+matching the card's 1.38). The card's buffered script under 3.1
+(`att_context_size_as_chunk=true`, `target_lang`) gives the same transcripts
+as the in-tree 2.8 buffered loop on jfk / fleurs-fr / fleurs-es at 2.08,
+1.12, 0.56 and 0.16 s. See `reference-baseline.md`.
+
 
 ### Batched encoding on CUDA: fully masked flash-attention rows (root cause and fix)
 
@@ -12,8 +52,10 @@ Batched (run_batch) encoding of a variable-length batch on CUDA can empty
 whole transcripts. It hits every conformer model that runs the Regular-local
 attention band in a batch, which since the [256, 256] long-form default
 includes every full-attention parakeet (tdt-0.6b-v2/v3, tdt-1.1b, rnnt/ctc,
-tdt_ctc-1.1b, ...), not only this variant. The PR's earlier variant-string
-serial fallback in `transcribe_run_batch` is removed.
+tdt_ctc-1.1b, ...). It hit this variant while the PR forced `regular`
+attention; with the native style restored it runs full attention and no
+longer builds the band, but the fix is generic. The PR's earlier
+variant-string serial fallback in `transcribe_run_batch` is removed.
 
 Cause: when a batch mixes clips whose encoder lengths differ by more than the
 band (about 20.5 s at [256, 256]), a padded query of a short utterance has no
@@ -71,6 +113,21 @@ scripts/wer (FLEURS parquet ingest, run.py --language auto, multi-dataset
 Modal sweep), tests, docs.
 
 ## Validation
+
+- Offline: `validate.py all` (native style, no dump_args) 20/20 tensors on
+  jfk / fleurs-fr / fleurs-es / ru-long-padded (424 frames, full attention),
+  exact transcripts. LibriSpeech test-clean full F32: 1.7017%, equal to
+  NeMo 3.1.
+- Streaming: per-chunk parity (`audio_in` bit-exact, prompted `enc_out`
+  within tolerance) and equal transcripts vs NeMo on en/fr/es at 2.08 /
+  1.12 / 0.56 (70/2/5) / 0.16 s, apart from a trailing `.` from the
+  documented end-of-stream lookahead. WER at 1.12 s: LibriSpeech
+  test-clean-512 C++ 1.40% vs NeMo 1.36%; FLEURS fr-256 8.32% vs 8.09%
+  (all differences are end-of-stream punctuation / one casing).
+  parakeet-unified-en jfk parity unchanged.
+- Batch: CPU and Metal batch 2/4/8 byte-equal to serial on the 8-clip list;
+  golden re-frozen (ja-long changes under full attention); CPU tensor
+  parity bit-exact at batch 4.
 
 - Unit: `transcribe_parakeet_prompt_language_unit` (toy prompt fixture:
   auto / en-US / English accepted on run and run_batch; es-ES, zz, "" rejected).

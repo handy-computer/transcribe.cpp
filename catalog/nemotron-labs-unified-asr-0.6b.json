@@ -1,0 +1,63 @@
+{
+  "schema": "transcribe-catalog-v1",
+  "variant": "nemotron-labs-unified-asr-0.6b",
+  "family": "parakeet",
+  "display_name": "Nemotron Labs Unified ASR",
+  "params": 626702592,
+  "license": {
+    "spdx": "other",
+    "display": "OpenMDW-1.1"
+  },
+  "upstream_repo": "nvidia/nemotron-labs-unified-asr-0.6b",
+  "upstream_commit": "023ce90",
+  "published_repo": "handy-computer/nemotron-labs-unified-asr-0.6b-gguf",
+  "docs_page": "nemotron-labs-unified-asr-0.6b.md",
+  "languages": [
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu",
+    "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru",
+    "uk"
+  ],
+  "language_tag_form": "bare-bcp47",
+  "long_form_strategy": "chunked-unbounded",
+  "capabilities": {
+    "transcribe": {"supported":true,"verified":true},
+    "translate": {"supported":false},
+    "lang_detect": {"supported":true,"verified":false},
+    "timestamps": {"supported":true,"verified":false,"granularities":["token"]},
+    "streaming": {
+      "supported": true,
+      "verified": true,
+      "note": "per-chunk parity and transcripts vs NeMo speech_to_text_streaming_infer_rnnt.py (target_lang) at 70-13-13, 70-7-7, 70-2-5, 70-1-1; language prompt applied per chunk",
+      "mode": "buffered",
+      "presets": [
+        {"name":"70-1-1","left_ms":5600,"chunk_ms":80,"right_ms":80,"lookahead_ms":160,"is_default":false},
+        {"name":"70-1-2","left_ms":5600,"chunk_ms":80,"right_ms":160,"lookahead_ms":240,"is_default":false},
+        {"name":"70-1-3","left_ms":5600,"chunk_ms":80,"right_ms":240,"lookahead_ms":320,"is_default":false},
+        {"name":"70-2-5","left_ms":5600,"chunk_ms":160,"right_ms":400,"lookahead_ms":560,"is_default":false},
+        {"name":"70-7-7","left_ms":5600,"chunk_ms":560,"right_ms":560,"lookahead_ms":1120,"is_default":false},
+        {"name":"70-13-13","left_ms":5600,"chunk_ms":1040,"right_ms":1040,"lookahead_ms":2080,"is_default":true}
+      ]
+    },
+    "diarize": {"supported":false},
+    "batching": {"supported":true,"verified":false},
+    "punctuation": {"supported":true,"verified":true}
+  },
+  "downloads": [
+    {"quant":"F32","filename":"nemotron-labs-unified-asr-0.6b-F32.gguf","size_bytes":2506964864},
+    {"quant":"F16","filename":"nemotron-labs-unified-asr-0.6b-F16.gguf","size_bytes":1255980928},
+    {"quant":"Q8_0","filename":"nemotron-labs-unified-asr-0.6b-Q8_0.gguf","size_bytes":740361088},
+    {"quant":"Q6_K","filename":"nemotron-labs-unified-asr-0.6b-Q6_K.gguf","size_bytes":610686848},
+    {"quant":"Q5_K_M","filename":"nemotron-labs-unified-asr-0.6b-Q5_K_M.gguf","size_bytes":549012352},
+    {"quant":"Q4_K_M","filename":"nemotron-labs-unified-asr-0.6b-Q4_K_M.gguf","size_bytes":485229440}
+  ],
+  "accuracy_benchmarks": [],
+  "headline_benchmark": {
+    "dataset": "librispeech",
+    "split": "test-clean",
+    "language": "en",
+    "metric": "wer",
+    "batch_size": null,
+    "timestamps": "none"
+  },
+  "speed_benchmarks": []
+}
