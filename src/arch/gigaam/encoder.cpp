@@ -702,6 +702,127 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
 
 }  // namespace
 
+// Streaming frontend: the offline graph's causal padding is replaced by the
+// cached rows of each conv input, so a feed consumes exactly 4 * chunk mel
+// frames and the caches carry the only cross-feed state. Feeding N chunks
+// equals the offline causal frontend over the same mel frames.
+ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                   ctx,
+                                                  const ZapformerFrontendWeights & fe,
+                                                  int64_t                          n_mels,
+                                                  int64_t                          chunk,
+                                                  bool                             direct_conv) {
+    ZapStreamFrontend sf{};
+    if (ctx == nullptr || fe.conv0_w == nullptr || fe.conv1_w == nullptr || fe.conv2_w == nullptr ||
+        fe.cn_dw_w == nullptr || fe.out_w == nullptr || n_mels <= 0 || chunk <= 0) {
+        return sf;
+    }
+
+    const int64_t T_mel = 4 * chunk;
+    const int64_t F     = n_mels;
+    const int64_t c0    = fe.conv0_w->ne[3];
+    const int64_t c1    = fe.conv1_w->ne[3];
+    const int64_t c2    = fe.conv2_w->ne[3];
+    // Conv2/conv3 stride 2 on both axes without frequency padding.
+    const int64_t F2    = (F - 3) / 2 + 1;
+    const int64_t F3    = (F2 - 3) / 2 + 1;
+    if (c0 <= 0 || c1 <= 0 || c2 <= 0 || F2 <= 0 || F3 <= 0) {
+        return sf;
+    }
+
+    sf.mel_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, T_mel, F, 1);
+    ggml_set_name(sf.mel_in, "zap.stream.mel");
+    ggml_set_input(sf.mel_in);
+
+    struct CacheSpec {
+        int64_t      w;
+        int64_t      rows;
+        int64_t      c;
+        const char * in_name;
+        const char * out_name;
+    };
+
+    const CacheSpec specs[4] = {
+        { F,  2, 1,  "zap.stream.cache0", "zap.stream.cache0.next" },
+        { F,  1, c0, "zap.stream.cache1", "zap.stream.cache1.next" },
+        { F2, 1, c1, "zap.stream.cache2", "zap.stream.cache2.next" },
+        { F3, 2, c2, "zap.stream.cache3", "zap.stream.cache3.next" },
+    };
+    for (int i = 0; i < 4; ++i) {
+        sf.cache_in[i] = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, specs[i].w, specs[i].rows, specs[i].c, 1);
+        ggml_set_name(sf.cache_in[i], specs[i].in_name);
+        ggml_set_input(sf.cache_in[i]);
+        sf.cache_rows[i] = specs[i].rows;
+    }
+
+    // Stage lengths: conv1 keeps 4 * chunk, conv2 halves, conv3 halves again,
+    // convnext keeps the conv3 length.
+    const int64_t valid_lens[4] = { T_mel, T_mel / 2, chunk, chunk };
+    for (int i = 0; i < 4; ++i) {
+        sf.valid_in[i] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, valid_lens[i]);
+        ggml_set_name(sf.valid_in[i], "zap.stream.frontend.valid");
+        ggml_set_input(sf.valid_in[i]);
+    }
+
+    auto tail_rows = [&](ggml_tensor * joined, int64_t rows, const char * name) {
+        ggml_tensor * v =
+            ggml_view_4d(ctx, joined, joined->ne[0], rows, joined->ne[2], joined->ne[3], joined->nb[1], joined->nb[2],
+                         joined->nb[3], static_cast<size_t>(joined->ne[1] - rows) * joined->nb[1]);
+        ggml_tensor * o = ggml_cont(ctx, v);
+        ggml_set_name(o, name);
+        ggml_set_output(o);
+        return o;
+    };
+
+    // [T_mel, F, 1] -> [W=F, H=T_mel, C=1, B=1].
+    ggml_tensor * x = ggml_cont(ctx, ggml_permute(ctx, sf.mel_in, 1, 0, 2, 3));
+    x               = ggml_reshape_4d(ctx, x, F, T_mel, 1, 1);
+
+    // Conv1: the causal left pad comes from the cache instead of zeros.
+    ggml_tensor * j = ggml_concat(ctx, sf.cache_in[0], x, 1);
+    sf.cache_out[0] = tail_rows(j, 2, specs[0].out_name);
+    x               = conf::conv_2d_f32(ctx, fe.conv0_w, j, 1, 1, /*p0=*/1, /*p1=*/0, 1, 1);
+    x               = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv0_b));
+    x               = ggml_mul(ctx, x, sf.valid_in[0]);
+
+    // Conv2/conv3: the left pad row comes from the cache, the right pad is
+    // gone; stride 2 keeps the chunk alignment.
+    j               = ggml_concat(ctx, sf.cache_in[1], x, 1);
+    sf.cache_out[1] = tail_rows(j, 1, specs[1].out_name);
+    x               = zap_conv_2d(ctx, fe.conv1_w, j, 2, 2, 0, 0, direct_conv);
+    x               = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv1_b));
+    x               = ggml_mul(ctx, x, sf.valid_in[1]);
+
+    j               = ggml_concat(ctx, sf.cache_in[2], x, 1);
+    sf.cache_out[2] = tail_rows(j, 1, specs[2].out_name);
+    x               = zap_conv_2d(ctx, fe.conv2_w, j, 2, 2, 0, 0, direct_conv);
+    x               = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv2_b));
+    x               = ggml_mul(ctx, x, sf.valid_in[2]);
+
+    // ConvNeXt: depthwise conv over the joined rows, residual on the
+    // uncached conv3 output.
+    ggml_tensor * res = x;
+    j                 = ggml_concat(ctx, sf.cache_in[3], x, 1);
+    sf.cache_out[3]   = tail_rows(j, 2, specs[3].out_name);
+    ggml_tensor * y   = conf::conv_2d_dw_direct_f32(ctx, fe.cn_dw_w, j, 1, 1, /*p0=*/1, /*p1=*/0, 1, 1);
+    y                 = conf::add_conv_bias(ctx, y, fe.cn_dw_b);
+    y                 = zap_conv_2d(ctx, fe.cn_pw1_w, y, 1, 1, 0, 0, direct_conv);
+    y                 = ggml_silu(ctx, conf::add_conv_bias(ctx, y, fe.cn_pw1_b));
+    y                 = zap_conv_2d(ctx, fe.cn_pw2_w, y, 1, 1, 0, 0, direct_conv);
+    y                 = conf::add_conv_bias(ctx, y, fe.cn_pw2_b);
+    x                 = ggml_add(ctx, res, y);
+
+    // Flatten and project exactly as build_zapformer_frontend does.
+    x = ggml_cont(ctx, ggml_permute(ctx, x, 0, 2, 1, 3));
+    x = ggml_reshape_3d(ctx, x, x->ne[0] * x->ne[1], x->ne[2], x->ne[3]);
+    x = ggml_add(ctx, ggml_mul_mat(ctx, fe.out_w, x), fe.out_b);
+    x = ggml_mul(ctx, x, sf.valid_in[3]);
+
+    ggml_set_name(x, "zap.stream.out");
+    ggml_set_output(x);
+    sf.out = x;
+    return sf;
+}
+
 // One stride-2 conv with symmetric (k-1)/2 padding: floor((in-1)/2)+1.
 // GigaAM's k=5/pad=2 and parakeet's k=3/pad=1 both reduce to this.
 static int pre_encode_t_out(int in) {
