@@ -3,23 +3,10 @@
 <!-- catalog:intro -->
 Upstream: [`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4) at [`180301a`](https://huggingface.co/ai-sage/GigaAM-v4/commit/180301a).
 
-Turns Russian and English speech into text, with capital letters and punctuation. It runs on your own computer, with no internet connection. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Long recordings work: audio longer than 25 seconds is split into overlapping pieces. It does not transcribe live audio as it is spoken, and it does not translate.
+Transcribes Russian and English speech, with capital letters and punctuation. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Recordings of any length work. It does not transcribe live audio or translate.
 <!-- /catalog -->
 
-## What it does
-
-- Transcribes Russian and English. You don't need to say which language
-  is spoken.
-- Adds capital letters and punctuation.
-- Handles long recordings.
-- Runs offline on CPU, or on a GPU (Metal, Vulkan, CUDA).
-
-It does not transcribe live audio as it comes in, translate, or give a
-time for each word.
-
-Other GigaAM models are listed on the [GigaAM page](gigaam.md). ai-sage's
-[model card](https://huggingface.co/ai-sage/GigaAM-v4) describes the
-training data.
+Other GigaAM models are on the [GigaAM page](gigaam.md).
 
 <!-- catalog:pin -->
 Licensed MIT. Ported from upstream commit [`180301a`](https://huggingface.co/ai-sage/GigaAM-v4/commit/180301a), pinned 2026-11-29. Validated against the upstream `modeling_gigaam.py` reference at transcribe.cpp commit [`67a5bc43`](https://github.com/handy-computer/transcribe.cpp/tree/67a5bc43) on 2026-12-03.
@@ -27,9 +14,8 @@ Licensed MIT. Ported from upstream commit [`180301a`](https://huggingface.co/ai-
 
 ## Download
 
-Most people should use **Q8_0**. It is as accurate as the full-size file
-at a quarter of the size. Q4_K_M is the smallest, but makes more mistakes,
-mostly in English. F32 and F16 are full precision, for development.
+Use **Q8_0**. It is as accurate as the full-size file at a quarter of the
+size. Q4_K_M is the smallest but makes more mistakes, mostly in English.
 
 <!-- catalog:downloads -->
 | Quantization | Download |   Size | WER (LibriSpeech test-clean) |
@@ -47,13 +33,12 @@ WER on the full LibriSpeech test-clean split (2,620 utterances), batch size 8, t
 <!-- /catalog -->
 
 <!-- catalog:prose field=wer.notes -->
-WER is the share of words the model gets wrong; lower is better. The original
+WER is the share of words the model gets wrong. Lower is better. The original
 PyTorch model scores 2.04% on the same audio. This port gets 6 more words wrong
-out of about 53,000. Almost all of the differences are on recordings longer than
-25 seconds, which transcribe.cpp splits into pieces.
+out of about 53,000, almost all on recordings longer than 25 seconds.
 <!-- /catalog -->
 
-Accuracy on FLEURS, a test set of read speech in many languages:
+Accuracy on FLEURS, a test set of read speech:
 
 <!-- catalog:accuracy -->
 **FLEURS test**
@@ -66,8 +51,6 @@ Accuracy on FLEURS, a test set of read speech in many languages:
 
 ## Quick start
 
-Build transcribe.cpp, then transcribe a file:
-
 ```bash
 cmake -B build
 cmake --build build
@@ -77,17 +60,7 @@ build/bin/transcribe-cli \
   samples/ru.wav
 ```
 
-The input must be a 16 kHz mono WAV file. To convert other audio:
-
-```bash
-ffmpeg -i input.mp3 -ar 16000 -ac 1 output.wav
-```
-
 ## Speed
-
-Time to transcribe two sample clips. The number in parentheses is how
-many times faster than real time: 100× means one minute of audio takes
-under a second.
 
 ### Apple M4 Max
 

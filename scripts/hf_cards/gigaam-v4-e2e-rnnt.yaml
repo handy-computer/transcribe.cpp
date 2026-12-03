@@ -23,11 +23,10 @@ tags:
   - english
 
 summary: |
-  Turns Russian and English speech into text, with capital letters and punctuation. It runs on your own computer, with no internet connection. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Long recordings work: audio longer than 25 seconds is split into overlapping pieces. It does not transcribe live audio as it is spoken, and it does not translate.
+  Transcribes Russian and English speech, with capital letters and punctuation. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Recordings of any length work. It does not transcribe live audio or translate.
 
 wer:
   notes: |
-    WER is the share of words the model gets wrong; lower is better. The original
+    WER is the share of words the model gets wrong. Lower is better. The original
     PyTorch model scores 2.04% on the same audio. This port gets 6 more words wrong
-    out of about 53,000. Almost all of the differences are on recordings longer than
-    25 seconds, which transcribe.cpp splits into pieces.
+    out of about 53,000, almost all on recordings longer than 25 seconds.
