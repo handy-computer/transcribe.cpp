@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ggml.h"
+#include "stream.h"
 
 #include <string>
 #include <utility>
@@ -129,5 +130,59 @@ ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                
                                                   int64_t                          n_mels,
                                                   int64_t                          chunk,
                                                   bool                             direct_conv);
+
+// Per-layer streaming caches. `query`/`value` hold the last left/ds frames of
+// the attention history, `mean` the same slice of the conv input, `conv` the
+// depthwise conv's past taps. Inputs are filled before compute; outputs carry
+// the same shapes and feed the next call. `conv_*` are null for a layer
+// without a conv module or with a context-free kernel (kernel 1).
+struct ZapStreamLayerIO {
+    ggml_tensor * query_in  = nullptr;
+    ggml_tensor * value_in  = nullptr;
+    ggml_tensor * mean_in   = nullptr;
+    ggml_tensor * conv_in   = nullptr;
+    ggml_tensor * query_out = nullptr;
+    ggml_tensor * value_out = nullptr;
+    ggml_tensor * mean_out  = nullptr;
+    ggml_tensor * conv_out  = nullptr;
+};
+
+// Per-stage streaming inputs: the band mask [n_keys, T_s], the RoPE rotations
+// for the history positions [qdim, qdim, n_keys], and the valid-frame mask
+// [1, T_s].
+struct ZapStreamStageIO {
+    int64_t       T_s       = 0;
+    int64_t       n_keys    = 0;
+    ggml_tensor * attn_mask = nullptr;
+    ggml_tensor * rope      = nullptr;
+    ggml_tensor * valid     = nullptr;
+};
+
+// Streaming encoder over one feed of `chunk` frontend frames: the frontend
+// plus every stage, wired with per-layer caches. `valid_in` is [1, chunk]
+// (1 real / 0 padding), shared by the stages; frames past the valid count must
+// be zero in the mel input too, because the conv mean would spread a NaN.
+// Caches must be zeroed before the first feed: the band mask's all-masked
+// fallback keeps a padded query finite, which assumes finite cached values.
+struct ZapStreamEncoder {
+    ZapStreamFrontend             frontend;
+    ggml_tensor *                 valid_in = nullptr;
+    std::vector<ZapStreamStageIO> stages;
+    std::vector<ZapStreamLayerIO> layers;         // in encoder layer order
+    ggml_tensor *                 out = nullptr;  // [d_model, chunk, 1]
+};
+
+ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
+                                                const GigaamWeights & w,
+                                                const GigaamHParams & hp,
+                                                int64_t               chunk,
+                                                StreamContext         geom,
+                                                bool                  direct_conv);
+
+// Fill `rope` (ne=[qdim, qdim, count]) with the rotations for positions
+// first, first + step, ... in *stage* frames, clamped at 0 as the reference
+// does. The offline table and the streaming history both use step=1; a stage
+// with downsampling d asks for first = position/d - cache_len.
+void fill_zapformer_stream_rope(ggml_tensor * rope, const GigaamHParams & hp, int64_t first, int64_t step);
 
 }  // namespace transcribe::gigaam

@@ -705,7 +705,9 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
 // Streaming frontend: the offline graph's causal padding is replaced by the
 // cached rows of each conv input, so a feed consumes exactly 4 * chunk mel
 // frames and the caches carry the only cross-feed state. Feeding N chunks
-// equals the offline causal frontend over the same mel frames.
+// equals the offline causal frontend over the same mel frames. The tail rows
+// are taken by count, not by valid count: only the final feed can be padded,
+// and its caches are never consumed.
 ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                   ctx,
                                                   const ZapformerFrontendWeights & fe,
                                                   int64_t                          n_mels,
@@ -997,15 +999,322 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
     return eb;
 }
 
-void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & hp) {
-    if (eb.zap_rope_in == nullptr) {
+// ---------------------------------------------------------------------------
+// Zapformer streaming encoder
+// ---------------------------------------------------------------------------
+//
+// Mirrors _stream_layer / _forward_chunk of the reference: attention over the
+// cached query/value history with the band mask, the conv module over the
+// cached mean window with chunk-local future taps, and per-stage downsampling.
+// All caches are graph inputs/outputs; the caller fills them from the previous
+// feed. A feed always carries exactly `chunk` frontend frames (the final feed
+// is zero-padded) so the graph shapes are static per context mode.
+
+namespace {
+
+ggml_tensor * stream_tail(ggml_context * ctx, ggml_tensor * t, int64_t rows, const char * name) {
+    if (rows <= 0) {
+        return nullptr;
+    }
+    ggml_tensor * v = ggml_view_4d(ctx, t, t->ne[0], rows, t->ne[2], t->ne[3], t->nb[1], t->nb[2], t->nb[3],
+                                   static_cast<size_t>(t->ne[1] - rows) * t->nb[1]);
+    ggml_tensor * o = ggml_cont(ctx, v);
+    if (name != nullptr) {
+        ggml_set_name(o, name);
+    }
+    ggml_set_output(o);
+    return o;
+}
+
+// Depthwise kernel as a contiguous [D, K] matrix: column k is tap k, which is
+// the layout build_zapformer_conv transposes into [K, 1, 1, D].
+ggml_tensor * build_dw_matrix(ggml_context * ctx, ggml_tensor * w, int kernel, int64_t D) {
+    ggml_tensor * k = w;
+    if (k->type != GGML_TYPE_F32) {
+        k = ggml_cast(ctx, k, GGML_TYPE_F32);
+    }
+    return ggml_cont(ctx, ggml_transpose(ctx, ggml_reshape_2d(ctx, k, kernel, D)));  // [D, K]
+}
+
+ggml_tensor * build_zapformer_stream_attn(ggml_context *                ctx,
+                                          ggml_tensor *                 history_q,
+                                          ggml_tensor *                 history_v,
+                                          ggml_tensor *                 rope,
+                                          ggml_tensor *                 attn_mask,
+                                          const ZapformerLayerWeights & lw,
+                                          const ZapformerStageHParams & shp,
+                                          int64_t                       n_past) {
+    const int64_t H      = shp.n_heads;
+    const int64_t qdim   = shp.qdim;
+    const int64_t vdim   = shp.vdim;
+    const int64_t dq     = H * qdim;
+    const int64_t dv     = H * vdim;
+    const int64_t n_keys = history_q->ne[1];
+    const int64_t T_q    = n_keys - n_past;
+    const float   scale  = 1.0f / std::sqrt(static_cast<float>(qdim));
+    if (T_q <= 0 || n_past < 0) {
+        return nullptr;
+    }
+
+    ggml_tensor * qk_norm = zap_rms_norm(ctx, history_q, lw.attn_in_norm_w);
+    ggml_tensor * qk      = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_qk_in_w, qk_norm), lw.attn_qk_in_b);
+    ggml_tensor * qk_rot  = ggml_mul_mat(ctx, rope, ggml_reshape_3d(ctx, qk, qdim, 2 * H, n_keys));
+    ggml_prec_set_src(qk_rot, GGML_PREC_F32, 1);
+
+    // q covers the current feed only; k covers the whole history.
+    ggml_tensor * q = ggml_view_4d(ctx, qk_rot, qdim, H, T_q, 1, qk_rot->nb[1], qk_rot->nb[2], qk_rot->nb[2] * T_q,
+                                   static_cast<size_t>(n_past) * qk_rot->nb[2]);
+    ggml_tensor * k = ggml_view_4d(ctx, qk_rot, qdim, H, n_keys, 1, qk_rot->nb[1], qk_rot->nb[2],
+                                   qk_rot->nb[2] * n_keys, static_cast<size_t>(dq) * ggml_element_size(qk_rot));
+
+    ggml_tensor * vg    = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_vg_in_w, history_v), lw.attn_vg_in_b);
+    ggml_tensor * v_raw = ggml_view_3d(ctx, vg, dv, n_keys, 1, vg->nb[1], vg->nb[2], 0);
+    ggml_tensor * g_in  = ggml_view_3d(ctx, vg, dv, n_keys, 1, vg->nb[1], vg->nb[2], dv * vg->nb[0]);
+    ggml_tensor * g_out = ggml_view_3d(ctx, vg, dv, n_keys, 1, vg->nb[1], vg->nb[2], 2 * dv * vg->nb[0]);
+    ggml_tensor * v     = ggml_mul(ctx, v_raw, ggml_sigmoid(ctx, g_in));
+    v                   = ggml_reshape_4d(ctx, v, vdim, H, n_keys, 1);
+
+    q = ggml_cont(ctx, ggml_permute(ctx, q, 0, 2, 1, 3));
+    k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
+    v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
+
+    // Manual SDPA: the mask is a per-(key, query) band, not expressible as the
+    // offline padding mask, and this path works on every backend.
+    ggml_tensor * kq    = ggml_mul_mat(ctx, k, q);
+    ggml_tensor * probs = ggml_soft_max_ext(ctx, ggml_add(ctx, kq, attn_mask), nullptr, scale, 0.0f);
+    ggml_tensor * v_t   = ggml_cont(ctx, ggml_permute(ctx, v, 1, 0, 2, 3));
+    ggml_tensor * o     = ggml_mul_mat(ctx, v_t, probs);
+    o                   = ggml_cont(ctx, ggml_permute(ctx, o, 0, 2, 1, 3));
+    o                   = ggml_reshape_3d(ctx, o, dv, T_q, 1);
+
+    ggml_tensor * g_slice =
+        ggml_view_3d(ctx, g_out, dv, T_q, 1, g_out->nb[1], g_out->nb[2], static_cast<size_t>(n_past) * g_out->nb[1]);
+    o = ggml_mul(ctx, o, ggml_sigmoid(ctx, g_slice));
+    return ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_out_w, o), lw.attn_out_b);
+}
+
+ggml_tensor * build_zapformer_stream_conv(ggml_context *                ctx,
+                                          ggml_tensor *                 x,
+                                          ggml_tensor *                 valid,
+                                          ggml_tensor *                 attn_mask,
+                                          ggml_tensor *                 mean_cache,
+                                          ggml_tensor *                 conv_cache,
+                                          const ZapformerLayerWeights & lw,
+                                          int                           kernel,
+                                          ggml_tensor **                mean_out,
+                                          ggml_tensor **                conv_out) {
+    const int64_t D         = x->ne[0];
+    const int64_t T         = x->ne[1];
+    const int64_t radius    = (kernel - 1) / 2;
+    const int64_t cache_len = mean_cache->ne[1];
+
+    ggml_tensor * cg   = ggml_add(ctx, ggml_mul_mat(ctx, lw.conv_in_w, x), lw.conv_in_b);
+    ggml_tensor * cx   = ggml_view_3d(ctx, cg, D, T, 1, cg->nb[1], cg->nb[2], 0);
+    ggml_tensor * gate = ggml_view_3d(ctx, cg, D, T, 1, cg->nb[1], cg->nb[2], D * cg->nb[0]);
+    cx                 = valid != nullptr ? ggml_mul(ctx, cx, valid) : ggml_cont(ctx, cx);
+
+    // Mean over the cached window. The mask is 0 / -INF, so exp(mask) is the
+    // 0/1 context indicator: masked keys drop out of both sums.
+    ggml_tensor * context   = ggml_exp(ctx, attn_mask);
+    ggml_tensor * history   = ggml_concat(ctx, mean_cache, cx, 1);
+    // sum[d, q] = sum_k history[d, k] * context[k, q]
+    ggml_tensor * history_t = ggml_cont(ctx, ggml_transpose(ctx, history));
+    ggml_tensor * sum       = ggml_mul_mat(ctx, history_t, context);
+    // count[q] = sum_k context[k, q]
+    ggml_tensor * ones      = ggml_fill(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, history->ne[1], 1), 1.0f);
+    ggml_tensor * count     = ggml_clamp(ctx, ggml_mul_mat(ctx, ones, context), 1.0f, 1e30f);
+    ggml_tensor * mean      = ggml_mul(ctx, ggml_div(ctx, sum, count), lw.conv_weighted_mean_w);
+
+    // Causal depthwise conv over [conv cache | x] with the first radius + 1
+    // taps, then the future taps of the same chunk (zero past its end).
+    ggml_tensor * joined = conv_cache != nullptr ? ggml_concat(ctx, conv_cache, cx, 1) : cx;
+    ggml_tensor * kmat   = build_dw_matrix(ctx, lw.conv_dw_w, kernel, D);  // [D, K]
+    const size_t  tap    = static_cast<size_t>(D) * ggml_element_size(kmat);
+    // The first radius + 1 taps are a contiguous prefix of the [D, K] buffer.
+    ggml_tensor * causal = ggml_permute(
+        ctx, ggml_reshape_4d(ctx, ggml_view_2d(ctx, kmat, D, radius + 1, tap, 0), D, 1, 1, radius + 1), 3, 1, 2, 0);
+    ggml_tensor * jw = ggml_permute(ctx, ggml_reshape_4d(ctx, joined, D, radius + T, 1, 1), 2, 0, 1, 3);
+    ggml_tensor * yw = ggml_conv_2d_dw_direct(ctx, causal, jw, 1, 1, 0, 0, 1, 1);
+    ggml_tensor * y  = ggml_reshape_3d(ctx, ggml_permute(ctx, yw, 1, 2, 0, 3), D, T, 1);
+    y                = ggml_add(ctx, y, lw.conv_dw_b);
+
+    ggml_tensor * zeros  = ggml_fill(ctx, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, D, radius, 1), 0.0f);
+    ggml_tensor * padded = ggml_concat(ctx, cx, zeros, 1);
+    for (int64_t j = 1; j <= radius; ++j) {
+        ggml_tensor * shifted =
+            ggml_view_3d(ctx, padded, D, T, 1, padded->nb[1], padded->nb[2], static_cast<size_t>(j) * padded->nb[1]);
+        ggml_tensor * w = ggml_view_3d(ctx, kmat, D, 1, 1, tap, tap, static_cast<size_t>(radius + j) * tap);
+        y               = ggml_add(ctx, y, ggml_mul(ctx, shifted, w));
+    }
+
+    y = ggml_add(ctx, y, mean);
+    y = ggml_mul(ctx, y, ggml_sigmoid(ctx, gate));
+    y = ggml_silu(ctx, y);
+
+    *mean_out = stream_tail(ctx, history, cache_len, "zap.stream.mean.next");
+    *conv_out = radius > 0 ? stream_tail(ctx, joined, radius, "zap.stream.conv.next") : nullptr;
+    return ggml_add(ctx, ggml_mul_mat(ctx, lw.conv_out_w, y), lw.conv_out_b);
+}
+
+ggml_tensor * build_zapformer_stream_layer(ggml_context *                ctx,
+                                           ggml_tensor *                 x,
+                                           ggml_tensor *                 rope,
+                                           ggml_tensor *                 attn_mask,
+                                           ggml_tensor *                 valid,
+                                           const ZapformerLayerWeights & lw,
+                                           const ZapformerStageHParams & shp,
+                                           int64_t                       n_past,
+                                           int64_t                       cache_len,
+                                           ggml_tensor *                 query_in,
+                                           ggml_tensor *                 value_in,
+                                           ggml_tensor *                 mean_in,
+                                           ggml_tensor *                 conv_in,
+                                           ZapStreamLayerIO *            io) {
+    ggml_tensor * residual = x;
+    ggml_tensor * qk       = x;
+
+    x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b));
+
+    ggml_tensor * history_q = ggml_concat(ctx, query_in, qk, 1);
+    ggml_tensor * history_v = ggml_concat(ctx, value_in, x, 1);
+    io->query_out           = stream_tail(ctx, history_q, cache_len, "zap.stream.query.next");
+    io->value_out           = stream_tail(ctx, history_v, cache_len, "zap.stream.value.next");
+
+    ggml_tensor * attn = build_zapformer_stream_attn(ctx, history_q, history_v, rope, attn_mask, lw, shp, n_past);
+    if (attn == nullptr) {
+        return nullptr;
+    }
+    x = ggml_add(ctx, x, attn);
+
+    if (shp.conv_kernel > 0) {
+        x = ggml_add(ctx, x,
+                     build_zapformer_stream_conv(ctx, x, valid, attn_mask, mean_in, conv_in, lw, shp.conv_kernel,
+                                                 &io->mean_out, &io->conv_out));
+        x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b));
+    }
+
+    ggml_tensor * blended = ggml_add(ctx, residual, ggml_scale(ctx, ggml_sub(ctx, x, residual), 0.25f));
+    return zap_rms_norm(ctx, blended, lw.out_norm_w);
+}
+
+}  // namespace
+
+ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
+                                                const GigaamWeights & w,
+                                                const GigaamHParams & hp,
+                                                int64_t               chunk,
+                                                StreamContext         geom,
+                                                bool                  direct_conv) {
+    ZapStreamEncoder se{};
+    if (ctx == nullptr || chunk <= 0 || geom.chunk <= 0 || geom.left < 0 || hp.zap_stages.empty() ||
+        w.zapformer.stages.size() != hp.zap_stages.size()) {
+        return se;
+    }
+
+    se.frontend = build_zapformer_stream_frontend(ctx, w.zapformer.frontend, hp.fe_num_mels, chunk, direct_conv);
+    if (se.frontend.out == nullptr) {
+        return ZapStreamEncoder{};
+    }
+    ggml_tensor * x       = se.frontend.out;
+    const int64_t d_model = x->ne[0];
+
+    se.valid_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, chunk);
+    ggml_set_name(se.valid_in, "zap.stream.valid");
+    ggml_set_input(se.valid_in);
+
+    for (size_t s = 0; s < hp.zap_stages.size(); ++s) {
+        const auto &  shp        = hp.zap_stages[s];
+        const auto &  sw         = w.zapformer.stages[s];
+        const int64_t ds         = shp.downsampling;
+        const bool    bad_kernel = shp.conv_kernel < 0 || (shp.conv_kernel > 0 && shp.conv_kernel % 2 == 0);
+        if (ds <= 0 || chunk % ds != 0 || shp.n_layers < 0 || shp.dim <= 0 || shp.n_heads <= 0 || shp.qdim <= 0 ||
+            shp.qdim % 2 != 0 || shp.vdim <= 0 || bad_kernel ||
+            shp.residual_scales.size() != static_cast<size_t>(shp.n_layers) + 1 ||
+            sw.layers.size() != static_cast<size_t>(shp.n_layers)) {
+            return ZapStreamEncoder{};
+        }
+        const int64_t T_s       = chunk / ds;
+        const int64_t cache_len = geom.left / ds;
+        const int64_t n_keys    = cache_len + T_s;
+        const int64_t radius    = shp.conv_kernel > 0 ? (shp.conv_kernel - 1) / 2 : 0;
+        // A zero-length window would make the band mask meaningless, and a
+        // kernel longer than the feed leaves no conv output.
+        if (cache_len <= 0 || (shp.conv_kernel > 0 && radius >= T_s)) {
+            return ZapStreamEncoder{};
+        }
+
+        ZapStreamStageIO st{};
+        st.T_s       = T_s;
+        st.n_keys    = n_keys;
+        st.attn_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_keys, T_s);
+        ggml_set_name(st.attn_mask, "zap.stream.attn_mask");
+        ggml_set_input(st.attn_mask);
+        st.rope = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, shp.qdim, shp.qdim, n_keys);
+        ggml_set_name(st.rope, "zap.stream.rope");
+        ggml_set_input(st.rope);
+        // valid frames at this stage: valid_in[t * ds]
+        ggml_tensor * grouped = ggml_reshape_3d(ctx, se.valid_in, ds, T_s, 1);
+        st.valid = ggml_view_3d(ctx, grouped, 1, T_s, 1, static_cast<size_t>(ds) * ggml_element_size(grouped),
+                                grouped->nb[2], 0);
+        se.stages.push_back(st);
+
+        // Padded frames must not leak into the grouped channels.
+        if (ds > 1) {
+            x = ggml_mul(ctx, x, se.valid_in);
+            x = ggml_reshape_3d(ctx, x, d_model * ds, T_s, 1);
+        }
+
+        ggml_tensor * stack_res = x;
+        x                       = ggml_mul_mat(ctx, sw.proj_w, x);
+        ggml_tensor * bypass    = ggml_scale(ctx, x, shp.residual_scales.front());
+        x                       = ggml_scale(ctx, x, shp.input_scale);
+
+        const int64_t D_layer = x->ne[0];
+        for (int l = 0; l < shp.n_layers; ++l) {
+            ZapStreamLayerIO lio{};
+            lio.query_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, D_layer, cache_len, 1);
+            lio.value_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, D_layer, cache_len, 1);
+            ggml_set_input(lio.query_in);
+            ggml_set_input(lio.value_in);
+            if (shp.conv_kernel > 0) {
+                lio.mean_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, D_layer, cache_len, 1);
+                ggml_set_input(lio.mean_in);
+            }
+            if (radius > 0) {
+                lio.conv_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, D_layer, radius, 1);
+                ggml_set_input(lio.conv_in);
+            }
+            x      = build_zapformer_stream_layer(ctx, x, se.stages[s].rope, se.stages[s].attn_mask, se.stages[s].valid,
+                                                  sw.layers[l], shp, cache_len, cache_len, lio.query_in, lio.value_in,
+                                                  lio.mean_in, lio.conv_in, &lio);
+            bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
+            se.layers.push_back(lio);
+        }
+
+        x = ggml_add(ctx, stack_res, ggml_mul_mat(ctx, sw.proj_out_w, bypass));
+        if (ds > 1) {
+            x = ggml_reshape_3d(ctx, x, d_model, chunk, 1);
+        }
+    }
+
+    x = ggml_rms_norm(ctx, x, hp.zap_out_norm_eps * hp.zap_out_norm_eps);
+    x = ggml_scale(ctx, x, hp.zap_out_norm_scale);
+
+    ggml_set_name(x, "zap.stream.encoded");
+    ggml_set_output(x);
+    se.out = x;
+    return se;
+}
+
+void fill_zapformer_stream_rope(ggml_tensor * rope, const GigaamHParams & hp, int64_t first, int64_t step) {
+    if (rope == nullptr) {
         return;
     }
-    const int64_t      qdim  = eb.zap_rope_in->ne[0];
+    const int64_t      qdim  = rope->ne[0];
     const int64_t      half  = qdim / 2;
-    const int64_t      T     = eb.zap_rope_in->ne[2];
+    const int64_t      count = rope->ne[2];
     const int64_t      per_t = qdim * qdim;
-    std::vector<float> rot(static_cast<size_t>(per_t * T), 0.0f);
+    std::vector<float> rot(static_cast<size_t>(per_t * count), 0.0f);
     // RoPETable in modeling_gigaam.py, in F32, then rounded through F16 as the
     // checkpoint stores it. Up to position 824 this equals the checkpoint's
     // tables bit for bit (two later entries differ by one F16 ulp); a window
@@ -1013,21 +1322,29 @@ void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & h
     for (int64_t i = 0; i < half; ++i) {
         const float inv_freq =
             1.0f / std::pow(hp.zap_rope_base, static_cast<float>(2 * i) / static_cast<float>(2 * half));
-        for (int64_t t = 0; t < T; ++t) {
-            const float angle                 = static_cast<float>(t) * inv_freq;
-            const float c                     = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::cos(angle)));
-            const float s                     = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::sin(angle)));
+        for (int64_t t = 0; t < count; ++t) {
+            const int64_t pos                 = std::max<int64_t>(0, first + t * step);
+            const float   angle               = static_cast<float>(pos) * inv_freq;
+            const float   c                   = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::cos(angle)));
+            const float   s                   = ggml_fp16_to_fp32(ggml_fp32_to_fp16(std::sin(angle)));
             // Element (k, j) of rotation t, at k + qdim * j, weighs input lane
             // k in output lane j: y[2i] = x[2i] c - x[2i+1] s and
             // y[2i+1] = x[2i] s + x[2i+1] c, as apply_rope computes them.
-            float *     r                     = rot.data() + t * per_t;
+            float *       r                   = rot.data() + t * per_t;
             r[2 * i + qdim * (2 * i)]         = c;
             r[2 * i + 1 + qdim * (2 * i)]     = -s;
             r[2 * i + qdim * (2 * i + 1)]     = s;
             r[2 * i + 1 + qdim * (2 * i + 1)] = c;
         }
     }
-    ggml_backend_tensor_set(eb.zap_rope_in, rot.data(), 0, rot.size() * sizeof(float));
+    ggml_backend_tensor_set(rope, rot.data(), 0, rot.size() * sizeof(float));
+}
+
+void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & hp) {
+    if (eb.zap_rope_in == nullptr) {
+        return;
+    }
+    fill_zapformer_stream_rope(eb.zap_rope_in, hp, 0, 1);
 }
 
 }  // namespace transcribe::gigaam
