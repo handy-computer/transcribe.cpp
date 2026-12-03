@@ -245,8 +245,8 @@ copied from the converted set, hashes match). Ingested with
 | Rig | State |
 | --- | --- |
 | AMD Ryzen 7 PRO 4750U (cpu, vulkan) | covered: 8/8 cells, thermally gated (Tctl < 55 C) |
-| Apple M4 Max (cpu, metal) | INCOMPLETE — pending (machine busy with other work) |
-| Apple M4 base (cpu, metal; profile target, model is under its 5 GiB cap) | INCOMPLETE — pending (no rig configured here) |
+| Apple M4 Max (cpu, metal) | INCOMPLETE at this point; covered later (8/8, see the M4 Max bench section) |
+| Apple M4 base (cpu, metal; profile target, model is under its 5 GiB cap) | no rig; owner-approved Apple M1 stand-in (speed_opt_in, 8/8) with a base-M4 speed exception |
 
 Ryzen 4750U xRT (compute), 3 iterations after 1 warmup:
 
@@ -350,7 +350,7 @@ workstreams). headline_benchmark = LibriSpeech test-clean, batch 8.
 - Ref-dtype gate (LibriSpeech test-clean, `score.py`): NeMo 3.1 stock 1.70
   (0.017017), C++ F32 1.70 (0.017017), max allowed 1.71: PASS; 4/2620
   hypotheses differ from NeMo. F16 1.70, Q8_0 1.69, Q6_K 1.70, Q5_K_M 1.71,
-  Q4_K_M 1.69 (pending quant review).
+  Q4_K_M 1.69. Quant review: owner signed off all six presets with the standard recipes (Q8_0 recommended; Q4_K_M costs ~0.45 pp mean on FLEURS, documented on the model page). A per-tensor Q4_K_M recipe search was tried and dropped: the best candidate recovered part of the gap at +32 MB, not worth a model-specific quant policy.
 - FLEURS Q8_0 profile cells (batch 8) vs the batch 1 sweep: mean 12.13 vs
   12.12, per language within +-0.14 (da +0.14 and mt +0.09 outside the paired
   CI, both batch noise). Against NeMo, no profile Q8_0 cell is outside the

@@ -60,8 +60,6 @@ third of the size. F16 matches F32. Q6_K and Q5_K_M add a little
 error in a few languages. Q4_K_M costs about half a percentage point of
 word error rate on average across the 25 FLEURS languages (worst in
 Lithuanian, Hungarian, Latvian and Slovenian); on English it costs nothing.
-<!-- PENDING owner sign-off: Q4_K_M quant review (FLEURS mean +0.45 pp vs NeMo;
-     reports/porting/parakeet/nemotron-labs-unified-asr-0.6b/fleurs-quants.md). -->
 
 <!-- catalog:downloads -->
 | Quantization | Download |    Size | WER (LibriSpeech test-clean) |
