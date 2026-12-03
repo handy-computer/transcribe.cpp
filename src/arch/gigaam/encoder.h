@@ -108,4 +108,26 @@ EncoderBuild build_encoder_graph(ggml_context *        compute_ctx,
 // angle, rounded through F16 as the GigaAM-v4 checkpoint stores them.
 void fill_zapformer_rope_tables(const EncoderBuild & eb, const GigaamHParams & hp);
 
+// Streaming frontend: one feed of 4 * chunk mel frames plus the four conv
+// input caches. `cache_in` tensors are graph inputs to fill before compute;
+// `cache_out` are outputs with the same shapes to copy back for the next feed.
+struct ZapStreamFrontend {
+    ggml_tensor * mel_in        = nullptr;  // [4 * chunk, n_mels, 1]
+    ggml_tensor * cache_in[4]   = {};
+    ggml_tensor * cache_out[4]  = {};
+    int64_t       cache_rows[4] = { 2, 1, 1, 2 };
+    // Per-stage valid masks [1, T_stage, 1, 1] (1 real / 0 pad), applied
+    // after each conv output so the final padded feed matches the reference.
+    ggml_tensor * valid_in[4]   = {};
+    ggml_tensor * out           = nullptr;  // [d_model, chunk, 1]
+};
+
+struct ZapformerFrontendWeights;
+
+ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                   ctx,
+                                                  const ZapformerFrontendWeights & fe,
+                                                  int64_t                          n_mels,
+                                                  int64_t                          chunk,
+                                                  bool                             direct_conv);
+
 }  // namespace transcribe::gigaam

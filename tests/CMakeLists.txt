@@ -1827,6 +1827,22 @@ transcribe_apply_warnings(transcribe_gigaam_stream_geometry_unit)
 add_test(NAME transcribe_gigaam_stream_geometry_unit COMMAND transcribe_gigaam_stream_geometry_unit)
 
 # -----------------------------------------------------------------------------
+# GigaAM-v4 streaming frontend: chunked feeds equal the offline causal frontend
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_gigaam_stream_frontend_unit
+    gigaam_stream_frontend_unit.cpp)
+
+target_link_libraries(transcribe_gigaam_stream_frontend_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_gigaam_stream_frontend_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_gigaam_stream_frontend_unit)
+
+add_test(NAME transcribe_gigaam_stream_frontend_unit COMMAND transcribe_gigaam_stream_frontend_unit)
+
+# -----------------------------------------------------------------------------
 # Tokenizer decode-only mode unit test
 # -----------------------------------------------------------------------------
 #
