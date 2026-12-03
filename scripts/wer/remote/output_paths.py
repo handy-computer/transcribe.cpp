@@ -41,6 +41,7 @@ def write_hyp(
     stream_att_right: int = -1,
     n_utts: int | None = None,
     att_context: str = "",
+    language: str = "",
 ) -> Path:
     out_dir = root / "reports" / "wer"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -52,6 +53,9 @@ def write_hyp(
     r_tag = "" if stream_att_right < 0 else f".r{stream_att_right}"
     subset_tag = "" if n_utts is None else f".n{n_utts}"
     att_tag = att_context_tag(att_context)
-    out_path = out_dir / f"{slug}.{ds}{bs_tag}{ts_tag}{stream_tag}{r_tag}{subset_tag}{att_tag}.jsonl"
+    # Explicit-language cells keep the plain (published) name; the
+    # language-agnostic auto mode is tagged so it never overwrites them.
+    lang_tag = ".lang-auto" if language.lower() == "auto" else ""
+    out_path = out_dir / f"{slug}.{ds}{bs_tag}{ts_tag}{stream_tag}{r_tag}{subset_tag}{att_tag}{lang_tag}.jsonl"
     out_path.write_text(hyp_jsonl)
     return out_path
