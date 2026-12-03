@@ -220,5 +220,131 @@ class SupportedConfigTest(unittest.TestCase):
             self.check({"lang_film": True})
 
 
+class StreamingContextsTest(unittest.TestCase):
+    def cfg(self, contexts=None, **enc):
+        cfg = copy.deepcopy(_V4_CFG)
+        cfg["encoder"].update(enc)
+        if contexts is not None:
+            cfg["streaming"] = {"contexts": contexts}
+        cfg["preprocessor"] = {"sample_rate": 16000, "hop_length": 160}
+        return cfg
+
+    @staticmethod
+    def contexts():
+        return [
+            {"future_context_ms": 160, "left_context": 32},
+            {"future_context_ms": 320, "left_context": 32},
+            {"future_context_ms": 640, "left_context": 32},
+        ]
+
+    def parse(self, cfg):
+        return convert_v4.streaming_contexts(cfg, cfg["encoder"], cfg["preprocessor"])
+
+    def test_the_v4_streaming_contexts_are_accepted(self):
+        cfg = self.cfg(self.contexts())
+        self.assertEqual(self.parse(cfg), (40, [160, 320, 640], [32, 32, 32]))
+
+    def test_a_checkpoint_without_streaming_config_is_offline(self):
+        self.assertEqual(self.parse(self.cfg(None)), (0, [], []))
+
+    def test_a_future_context_that_is_not_a_frame_multiple_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["future_context_ms"] = 150
+        with self.assertRaisesRegex(ValueError, r"multiple of the 40 ms"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_negative_left_context_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["left_context"] = -1
+        with self.assertRaisesRegex(ValueError, r"left_context is -1"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_window_that_disagrees_with_left_context_is_refused(self):
+        cfg = self.cfg(self.contexts(), window_size=[[-1, -1], [16, 0], [32, 0], [32, 0]])
+        with self.assertRaisesRegex(ValueError, r"window_size is \[16, 0\]"):
+            self.parse(cfg)
+
+    def test_a_chunk_size_that_disagrees_with_the_contexts_is_refused(self):
+        cfg = self.cfg(self.contexts(), chunk_size=[-1, 4, 8, 32])
+        with self.assertRaisesRegex(ValueError, r"chunk_size is \[-1, 4, 8, 32\]"):
+            self.parse(cfg)
+
+    def test_a_malformed_streaming_block_is_refused_with_a_value_error(self):
+        # None (and a missing key) means "no streaming config"; a list or a
+        # scalar is a malformed block.
+        self.assertEqual(self.parse(self.cfg(None)), (0, [], []))
+        for bad in ([], "x", 3):
+            cfg = self.cfg(None)
+            cfg["streaming"] = bad
+            with self.assertRaisesRegex(ValueError, r"cfg\.streaming must be a mapping"):
+                self.parse(cfg)
+        cfg = self.cfg(None)
+        cfg["streaming"] = {"contexts": {"future_context_ms": 160}}
+        with self.assertRaisesRegex(ValueError, r"must be a list of"):
+            self.parse(cfg)
+
+    def test_a_context_without_left_context_is_refused(self):
+        contexts = self.contexts()
+        del contexts[0]["left_context"]
+        with self.assertRaisesRegex(ValueError, r"has no left_context"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_non_integer_context_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["future_context_ms"] = [160]
+        with self.assertRaisesRegex(ValueError, r"not a pair of integers"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_zero_sample_rate_is_refused(self):
+        cfg = self.cfg(self.contexts())
+        cfg["preprocessor"]["sample_rate"] = 0
+        with self.assertRaisesRegex(ValueError, r"sample_rate is 0"):
+            self.parse(cfg)
+
+    def test_a_chunk_size_without_a_positive_entry_is_refused(self):
+        with self.assertRaisesRegex(ValueError, r"chunk_size is \[-1\]"):
+            self.parse(self.cfg(self.contexts(), chunk_size=[-1]))
+
+    def test_a_falsy_non_list_contexts_is_refused(self):
+        for bad in (0, {}, "", False):
+            cfg = self.cfg(None)
+            cfg["streaming"] = {"contexts": bad}
+            with self.assertRaisesRegex(ValueError, r"must be a list of"):
+                self.parse(cfg)
+
+    def test_a_null_chunk_size_is_refused(self):
+        with self.assertRaisesRegex(ValueError, r"chunk_size is null"):
+            self.parse(self.cfg(self.contexts(), chunk_size=None))
+
+    def test_a_window_entry_that_is_not_a_pair_is_refused(self):
+        cfg = self.cfg(self.contexts(), window_size=[[-1, -1], 32, [32, 0], [32, 0]])
+        with self.assertRaisesRegex(ValueError, r"expected a list of \[left, right\] pairs"):
+            self.parse(cfg)
+
+    def test_a_missing_hop_length_is_refused(self):
+        cfg = self.cfg(self.contexts())
+        del cfg["preprocessor"]["hop_length"]
+        with self.assertRaisesRegex(ValueError, r"hop_length is missing or not an integer"):
+            self.parse(cfg)
+
+    def test_a_chunk_beyond_the_loader_bound_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["future_context_ms"] = 20000  # 500 frames at 40 ms
+        with self.assertRaisesRegex(ValueError, r"the loader accepts at most 256"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_left_context_beyond_the_loader_bound_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["left_context"] = 512
+        cfg = self.cfg(contexts, window_size=[[-1, -1], [512, 0], [32, 0], [32, 0]])
+        with self.assertRaisesRegex(ValueError, r"left_context is 512 frames"):
+            self.parse(cfg)
+
+    def test_a_context_count_that_disagrees_with_the_windows_is_refused(self):
+        cfg = self.cfg(self.contexts()[:-1])
+        with self.assertRaisesRegex(ValueError, r"2 entries but .* describes 3"):
+            self.parse(cfg)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,20 @@ void check_valid_model(const transcribe_model * model) {
     CHECK_EQ(hp.pred_vocab, 16);
     CHECK_EQ(hp.joint_n_classes, 16);
 
+    // The converter carries cfg.streaming.contexts into the GGUF; the loader
+    // keeps them for the streaming graph.
+    CHECK(hp.has_streaming());
+    CHECK_EQ(hp.stream_frame_ms, 8);
+    CHECK_EQ(hp.stream_future_context_ms.size(), 3);
+    CHECK_EQ(hp.stream_left_context.size(), 3);
+    if (hp.stream_future_context_ms.size() == 3 && hp.stream_left_context.size() == 3) {
+        const int future[3] = { 160, 320, 640 };
+        for (size_t i = 0; i < 3; ++i) {
+            CHECK_EQ(hp.stream_future_context_ms[i], future[i]);
+            CHECK_EQ(hp.stream_left_context[i], 32);
+        }
+    }
+
     const auto & zw = gm->weights.zapformer;
     CHECK(zw.frontend.out_w != nullptr);
     if (zw.frontend.out_w != nullptr) {

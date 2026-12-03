@@ -829,6 +829,12 @@ GIGAAM_V4_HP = {
     "fe_n_fft":          64,
     "fe_win_length":     64,
     "fe_hop_length":     32,
+    # Streaming config the converter writes from cfg.streaming.contexts.
+    # The toy frontend is hop 32 at 16 kHz with subsampling 4, so its encoder
+    # frame is 8 ms; the loader rejects a frame_ms that disagrees.
+    "stream_frame_ms":            8,
+    "stream_future_context_ms":   [160, 320, 640],
+    "stream_left_context":        [32, 32, 32],
 }
 
 
@@ -863,6 +869,9 @@ def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[byte
         _pack_kv_float32("stt.gigaam.encoder.out_norm.scale", 0.2),
         _pack_kv_float32("stt.gigaam.encoder.out_norm.eps", 0.1),
         _pack_kv_float32("stt.gigaam.encoder.rope_base", 10000.0),
+        _pack_kv_uint32("stt.gigaam.streaming.frame_ms", hp["stream_frame_ms"]),
+        _pack_kv_array_int32("stt.gigaam.streaming.future_context_ms", hp["stream_future_context_ms"]),
+        _pack_kv_array_int32("stt.gigaam.streaming.left_context", hp["stream_left_context"]),
         _pack_kv_uint32("stt.gigaam.predictor.hidden", hp["pred_hidden"]),
         _pack_kv_uint32("stt.gigaam.predictor.n_layers", hp["pred_n_layers"]),
         _pack_kv_uint32("stt.gigaam.predictor.vocab", hp["vocab"]),
