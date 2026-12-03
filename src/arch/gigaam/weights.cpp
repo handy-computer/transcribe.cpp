@@ -13,6 +13,7 @@
 #include "transcribe-weights-util.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
@@ -332,10 +333,11 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
                             "gigaam: the streaming config needs both future_context_ms and left_context");
                     return TRANSCRIBE_ERR_GGUF;
                 }
-                if (future.empty() || future.size() != left.size()) {
+                if (future.empty() || future.size() != left.size() || (n_stages != 0 && future.size() > n_stages)) {
                     log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                            "gigaam: streaming arrays are empty or differ in length (%zu vs %zu)", future.size(),
-                            left.size());
+                            "gigaam: streaming arrays are empty, differ in length (%zu vs %zu), or name more "
+                            "bands than the encoder has stages (%zu)",
+                            future.size(), left.size(), n_stages);
                     return TRANSCRIBE_ERR_GGUF;
                 }
                 for (size_t i = 0; i < future.size(); ++i) {
@@ -470,6 +472,15 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
                     hp.joint_n_classes);
             return TRANSCRIBE_ERR_GGUF;
         }
+        // The decoder drives exactly one predictor LSTM layer. A larger count
+        // would be silently ignored; zero would leave the weight arrays empty
+        // and the decoder would index them.
+        if (hp.pred_n_layers != 1) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "gigaam: stt.gigaam.predictor.n_layers is %d, expected 1 (the decoder drives one LSTM layer)",
+                    hp.pred_n_layers);
+            return TRANSCRIBE_ERR_GGUF;
+        }
     } else {  // CTC
         if (auto st = read_required_u32_kv(gguf, "stt.gigaam.head.feat_in", kFamilyTag, hp.head_feat_in);
             st != TRANSCRIBE_OK) {
@@ -554,13 +565,40 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
         return st;
     }
 
+    // The mel frontend sizes its FFT buffers from n_fft, writes win_length
+    // samples into a 2*n_fft buffer and divides by hop_length. Validate that
+    // geometry here, for offline models too: a crafted GGUF with n_fft or
+    // hop_length 0 would otherwise reach the frontend and crash.
+    if (hp.fe_sample_rate <= 0 || hp.fe_n_fft <= 0 || hp.fe_win_length <= 0 || hp.fe_hop_length <= 0 ||
+        hp.fe_win_length > hp.fe_n_fft) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                "gigaam: invalid frontend geometry (sample_rate=%d n_fft=%d win_length=%d hop_length=%d)",
+                hp.fe_sample_rate, hp.fe_n_fft, hp.fe_win_length, hp.fe_hop_length);
+        return TRANSCRIBE_ERR_GGUF;
+    }
+
     // The streaming frame must be the frame the encoder actually produces:
     // otherwise the future context and the chunk size the graph derives from
     // it describe a different timeline than the audio. Checked here because the
     // frontend hparams are read above.
-    if (hp.has_streaming() && hp.fe_sample_rate > 0 && hp.enc_subsampling_factor > 0) {
-        const int64_t expected_ms =
-            static_cast<int64_t>(hp.fe_hop_length) * hp.enc_subsampling_factor * 1000 / hp.fe_sample_rate;
+    if (hp.has_streaming()) {
+        if (hp.enc_subsampling_factor <= 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "gigaam: the streaming config needs a positive encoder subsampling factor (got %d)",
+                    hp.enc_subsampling_factor);
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        const int64_t hop = hp.fe_hop_length;
+        const int64_t sub = hp.enc_subsampling_factor;
+        // hop and sub are int32; their product can exceed int64 before the
+        // divide, so bound it first.
+        if (hop > INT64_MAX / 1000 / sub) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "gigaam: frontend hop %lld and subsampling %lld overflow the streaming frame computation",
+                    static_cast<long long>(hop), static_cast<long long>(sub));
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        const int64_t expected_ms = hop * sub * 1000 / hp.fe_sample_rate;
         if (expected_ms != hp.stream_frame_ms) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                     "gigaam: stt.gigaam.streaming.frame_ms is %d, but the frontend produces a %lld ms frame",

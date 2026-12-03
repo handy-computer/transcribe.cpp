@@ -202,6 +202,21 @@ int main() {
     (void) tail_a;
     (void) tail_b;
 
+    // Write-back: the caller's state must move, not a local copy of it. Force
+    // a token on every frame (a joint bias makes class 0 win whatever the
+    // state) so the predictor state is committed; a decoder that mutates only
+    // copies would leave it at its zero initialization.
+    auto forced_w           = w;
+    forced_w.joint_enc_b[0] = 10.0f;
+    transcribe::gigaam::RnntDecodeState forced_state;
+    Result                              forced;
+    CHECK(transcribe::gigaam::decode_rnnt_stream(forced_w, hp, encoded.data(), 4, /*max_symbols=*/4, forced_state,
+                                                 forced.tokens, forced.frames) == TRANSCRIBE_OK);
+    // max_symbols_per_step=4 on each of 4 frames, and class 0 always wins.
+    CHECK_EQ_INT(forced.tokens.size(), 16);
+    CHECK(!all_zero(forced_state.h));
+    CHECK(!all_zero(forced_state.c));
+
     // A fresh state numbers its frames from zero; the carried one keeps
     // counting from the utterance start.
     transcribe::gigaam::RnntDecodeState fresh_state;
@@ -210,6 +225,38 @@ int main() {
                                                  /*max_symbols=*/4, fresh_state, tail_only.tokens,
                                                  tail_only.frames) == TRANSCRIBE_OK);
     CHECK_EQ_INT(fresh_state.frame_offset, T_total - 5);
+
+    // A carried token outside the predictor vocab would index past the
+    // embedding table; it must be refused before the loop runs.
+    transcribe::gigaam::RnntDecodeState bad_state = carried;
+    bad_state.prev_token                          = hp.pred_vocab;
+    Result ignored;
+    CHECK(transcribe::gigaam::decode_rnnt_stream(w, hp, encoded.data(), T_total, /*max_symbols=*/4, bad_state,
+                                                 ignored.tokens, ignored.frames) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(ignored.tokens.empty());
+    CHECK(ignored.frames.empty());
+    CHECK_EQ_INT(bad_state.frame_offset, carried.frame_offset);
+
+    // The same bound from below, and invalid input shapes, are refused the
+    // same way: nothing appended, the frame base untouched.
+    transcribe::gigaam::RnntDecodeState negative_state = carried;
+    negative_state.prev_token                          = -1;
+    CHECK(transcribe::gigaam::decode_rnnt_stream(w, hp, encoded.data(), T_total, /*max_symbols=*/4, negative_state,
+                                                 ignored.tokens, ignored.frames) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(ignored.tokens.empty());
+    CHECK_EQ_INT(negative_state.frame_offset, carried.frame_offset);
+
+    transcribe::gigaam::RnntDecodeState null_state;
+    CHECK(transcribe::gigaam::decode_rnnt_stream(w, hp, nullptr, 4, /*max_symbols=*/4, null_state, ignored.tokens,
+                                                 ignored.frames) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(ignored.tokens.empty());
+    CHECK_EQ_INT(null_state.frame_offset, 0);
+
+    transcribe::gigaam::RnntDecodeState empty_state;
+    CHECK(transcribe::gigaam::decode_rnnt_stream(w, hp, encoded.data(), 0, /*max_symbols=*/4, empty_state,
+                                                 ignored.tokens, ignored.frames) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(ignored.tokens.empty());
+    CHECK_EQ_INT(empty_state.frame_offset, 0);
 
     if (g_failures != 0) {
         std::fprintf(stderr, "gigaam_rnnt_stream_unit: %d failures\n", g_failures);
