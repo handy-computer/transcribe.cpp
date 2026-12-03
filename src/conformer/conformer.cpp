@@ -911,6 +911,18 @@ ggml_tensor * rel_pos_mhsa(ggml_context *      ctx,
     if (flash) {
         if (!split_flash_mask) {
             matrix_bd = ggml_scale(ctx, matrix_bd, scale);
+            // Variable-length batch: a padded query whose band (Regular-local
+            // or dense chunked) reaches no real key has every entry masked,
+            // and the F16 cast turns the -1e30 key-pad sentinel into -inf.
+            // Flash kernels without a zero-rowsum guard (CUDA) emit 0/0 =
+            // NaN for such rows; the NaN reaches real frames through the
+            // conv (NaN * 0 mask) and the next layer's padded keys, so the
+            // whole utterance decodes empty. Clamping to a finite floor keeps
+            // those rows finite (the graph drops them) and is exact for rows
+            // with a real key: exp(-3e4 - max) underflows to 0 like -inf.
+            if (params.attn_pad_mask != nullptr) {
+                matrix_bd = ggml_clamp(ctx, matrix_bd, -30000.0f, INFINITY);
+            }
             matrix_bd = ggml_cast(ctx, matrix_bd, GGML_TYPE_F16);
         }
 

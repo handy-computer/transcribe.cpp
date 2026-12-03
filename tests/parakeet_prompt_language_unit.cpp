@@ -74,16 +74,16 @@ int main() {
 
     transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
-    mp.backend                = TRANSCRIBE_BACKEND_CPU;
-    transcribe_model * model  = nullptr;
+    mp.backend               = TRANSCRIBE_BACKEND_CPU;
+    transcribe_model * model = nullptr;
     if (transcribe_model_load_file(path.c_str(), &mp, &model) != TRANSCRIBE_OK || model == nullptr) {
         std::fprintf(stderr, "parakeet_prompt_language_unit: load failed\n");
         return EXIT_FAILURE;
     }
     transcribe_session_params sp;
     transcribe_session_params_init(&sp);
-    sp.n_threads              = 1;
-    transcribe_session * ctx  = nullptr;
+    sp.n_threads             = 1;
+    transcribe_session * ctx = nullptr;
     if (transcribe_session_init(model, &sp, &ctx) != TRANSCRIBE_OK || ctx == nullptr) {
         std::fprintf(stderr, "parakeet_prompt_language_unit: session init failed\n");
         transcribe_model_free(model);
