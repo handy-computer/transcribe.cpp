@@ -19,6 +19,10 @@
   ],
   "language_tag_form": "bare-bcp47",
   "long_form_strategy": "chunked-unbounded",
+  "speed_opt_in": ["m1"],
+  "benchmark_exceptions": [
+    {"kind":"speed","match":{"machine":"m4"},"reason":"No base Apple M4 was available when this model was published; speed is published for the Apple M4 Max, the Ryzen 7 PRO 4750U, and an Apple M1 as a stand-in (speed_opt_in)."}
+  ],
   "capabilities": {
     "transcribe": {"supported":true,"verified":true},
     "translate": {"supported":false},
@@ -67,6 +71,14 @@
     {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q4_K_M","sample":"dots","sample_duration_s":35.332,"total_ms":1550.6,"xrt_compute":22.79,"wall_ms":1566.1,"xrt_wall":22.56,"load_ms":255.7,"mel_ms":14.7,"encode_ms":1146.3,"decode_ms":389.6,"engine_sha":"205af375","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
     {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q4_K_M","sample":"jfk","sample_duration_s":11.0,"total_ms":483.4,"xrt_compute":22.76,"wall_ms":496.0,"xrt_wall":22.18,"load_ms":257.6,"mel_ms":4.3,"encode_ms":391.8,"decode_ms":87.2,"engine_sha":"205af375","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
     {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q8_0","sample":"dots","sample_duration_s":35.332,"total_ms":1494.4,"xrt_compute":23.64,"wall_ms":1509.5,"xrt_wall":23.41,"load_ms":356.1,"mel_ms":14.4,"encode_ms":1090.5,"decode_ms":389.4,"engine_sha":"205af375","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
-    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":456.4,"xrt_compute":24.1,"wall_ms":468.9,"xrt_wall":23.46,"load_ms":365.2,"mel_ms":4.0,"encode_ms":364.8,"decode_ms":87.6,"engine_sha":"205af375","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null}
+    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":456.4,"xrt_compute":24.1,"wall_ms":468.9,"xrt_wall":23.46,"load_ms":365.2,"mel_ms":4.0,"encode_ms":364.8,"decode_ms":87.6,"engine_sha":"205af375","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"cpu","quant":"Q4_K_M","sample":"dots","sample_duration_s":35.332,"total_ms":2788.4,"xrt_compute":12.67,"wall_ms":2793.6,"xrt_wall":12.65,"load_ms":7695.4,"mel_ms":3.6,"encode_ms":2377.0,"decode_ms":407.8,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"cpu","quant":"Q4_K_M","sample":"jfk","sample_duration_s":11.0,"total_ms":881.2,"xrt_compute":12.48,"wall_ms":883.5,"xrt_wall":12.45,"load_ms":116.1,"mel_ms":1.3,"encode_ms":775.8,"decode_ms":104.2,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"cpu","quant":"Q8_0","sample":"dots","sample_duration_s":35.332,"total_ms":2618.9,"xrt_compute":13.49,"wall_ms":2624.8,"xrt_wall":13.46,"load_ms":318.5,"mel_ms":4.2,"encode_ms":2209.4,"decode_ms":405.2,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"cpu","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":957.8,"xrt_compute":11.48,"wall_ms":959.9,"xrt_wall":11.46,"load_ms":119.4,"mel_ms":1.2,"encode_ms":871.5,"decode_ms":85.2,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"metal","quant":"Q4_K_M","sample":"dots","sample_duration_s":35.332,"total_ms":1056.2,"xrt_compute":33.45,"wall_ms":1069.1,"xrt_wall":33.05,"load_ms":100.1,"mel_ms":3.5,"encode_ms":681.4,"decode_ms":371.3,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"metal","quant":"Q4_K_M","sample":"jfk","sample_duration_s":11.0,"total_ms":328.5,"xrt_compute":33.49,"wall_ms":334.9,"xrt_wall":32.85,"load_ms":64.9,"mel_ms":1.2,"encode_ms":209.6,"decode_ms":117.7,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"metal","quant":"Q8_0","sample":"dots","sample_duration_s":35.332,"total_ms":1050.3,"xrt_compute":33.64,"wall_ms":1066.9,"xrt_wall":33.12,"load_ms":67.6,"mel_ms":3.5,"encode_ms":648.7,"decode_ms":398.1,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null},
+    {"machine":"m1","backend":"metal","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":304.3,"xrt_compute":36.15,"wall_ms":310.6,"xrt_wall":35.41,"load_ms":68.7,"mel_ms":1.2,"encode_ms":197.8,"decode_ms":105.3,"engine_sha":"c19938cd","publication_profile":"asr-publication-v2","measured_on":"2026-12-03","thermal_gated":null}
   ]
 }
