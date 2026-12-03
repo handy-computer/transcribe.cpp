@@ -367,7 +367,10 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
     // conv_pad_mask no longer broadcasts and ggml aborts. Force the
     // batch-aware direct path at B > 1 regardless of backend policy or
     // TRANSCRIBE_CONV_NO_DIRECT_PW (correctness beats the perf override).
-    const bool direct_pw = policy.direct_pw || B > 1;
+    // A 2-D [in, out] kernel (the quantizable layout) has no k axis for
+    // im2col, so it forces the direct path too.
+    const bool direct_pw =
+        policy.direct_pw || B > 1 || ggml_n_dims(b.conv_pw1_w) == 2 || ggml_n_dims(b.conv_pw2_w) == 2;
 
     if (direct_pw) {
         // Pointwise conv 1 as direct mul_mat in [d_model, T, B] layout.
