@@ -37,8 +37,10 @@ bool file_exists(const char * path) {
     return ::stat(path, &st) == 0;
 }
 
-transcribe_status run_with(transcribe_session * ctx, const std::vector<float> & pcm, const char * lang,
-                           std::string * text) {
+transcribe_status run_with(transcribe_session *       ctx,
+                           const std::vector<float> & pcm,
+                           const char *               lang,
+                           std::string *              text) {
     transcribe_run_params rp;
     transcribe_run_params_init(&rp);
     rp.language                = lang;

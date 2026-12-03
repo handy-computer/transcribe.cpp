@@ -88,7 +88,7 @@ void test_stream_begin_language(transcribe_model * model) {
         }
         transcribe_run_params rp;
         transcribe_run_params_init(&rp);
-        rp.language = bad;
+        rp.language                = bad;
         const transcribe_status st = transcribe_stream_begin(ctx, &rp, nullptr);
         if (st != TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE) {
             std::fprintf(stderr, "FAIL: stream_begin(\"%s\") returned %s\n", bad, transcribe_status_string(st));
@@ -144,10 +144,10 @@ void test_switch(transcribe_model * unified, transcribe_model * plain) {
     if (!pm->hparams_longform.has_value()) {
         return;
     }
-    const int64_t sr   = pm->hparams.fe_sample_rate;
-    const int64_t band = static_cast<int64_t>(kLongformAttContext) * pm->hparams.enc_subsampling_factor *
-                         pm->hparams.fe_hop_length;
-    const int64_t lim  = static_cast<int64_t>(kOfflineFullAttentionMaxSeconds) * sr;
+    const int64_t sr = pm->hparams.fe_sample_rate;
+    const int64_t band =
+        static_cast<int64_t>(kLongformAttContext) * pm->hparams.enc_subsampling_factor * pm->hparams.fe_hop_length;
+    const int64_t lim = static_cast<int64_t>(kOfflineFullAttentionMaxSeconds) * sr;
 
     CHECK(!offline_runs_windowed(pm, lim, kOfflineFullAttentionMaxSeconds));
     CHECK(offline_runs_windowed(pm, lim + 1, kOfflineFullAttentionMaxSeconds));

@@ -43,8 +43,9 @@ bool file_exists(const std::string & path) {
     return ::stat(path.c_str(), &st) == 0;
 }
 
-void check_batch_equals_serial(transcribe_session * ctx, const std::vector<std::vector<float>> & clips,
-                               const char * env_value) {
+void check_batch_equals_serial(transcribe_session *                    ctx,
+                               const std::vector<std::vector<float>> & clips,
+                               const char *                            env_value) {
     if (env_value != nullptr) {
         ::setenv(kEnv, env_value, 1);
     } else {
