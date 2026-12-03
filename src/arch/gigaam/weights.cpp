@@ -51,6 +51,19 @@ transcribe_status read_language_conditioning(const gguf_context * gguf, GigaamHP
 
 }  // namespace
 
+namespace {
+
+// Upper bounds for the streaming hparams. The reference advertises 160..640 ms
+// of future context (4..16 frames) and a 32-frame left context. The context
+// bounds are in frames, because that is what the graph sizes a band mask from:
+// a millisecond bound alone would let a small frame_ms turn a modest value into
+// a huge frame count.
+constexpr int32_t  kMaxStreamChunkFrames = 256;
+constexpr int32_t  kMaxStreamLeftFrames  = 256;
+constexpr uint32_t kMaxStreamFrameMs     = 200;
+
+}  // namespace
+
 transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams & hp) {
     if (gguf == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
@@ -281,6 +294,66 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
         }
 
         int64_t total_layers = 0;
+
+        // Optional streaming config. A GGUF without these keys is offline
+        // only, which is every checkpoint that predates the streaming port.
+        // BadType is a converter bug, so it is an error rather than "absent".
+        {
+            uint32_t       frame_ms = 40;
+            const KvResult frame_kv = read_uint32_kv(gguf, "stt.gigaam.streaming.frame_ms", frame_ms);
+            if (frame_kv == KvResult::BadType) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: stt.gigaam.streaming.frame_ms is not a uint32");
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            if (frame_kv == KvResult::Ok) {
+                // Checked before the narrowing cast: 0xFFFFFFFF would
+                // otherwise become -1 and pass every later check as a
+                // negative divisor.
+                if (frame_ms == 0 || frame_ms > kMaxStreamFrameMs) {
+                    log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: stt.gigaam.streaming.frame_ms is %u, expected 1..%u",
+                            frame_ms, kMaxStreamFrameMs);
+                    return TRANSCRIBE_ERR_GGUF;
+                }
+                hp.stream_frame_ms = static_cast<int32_t>(frame_ms);
+            }
+
+            std::vector<int32_t> future;
+            std::vector<int32_t> left;
+            const KvResult future_kv = read_int32_array_kv(gguf, "stt.gigaam.streaming.future_context_ms", future);
+            const KvResult left_kv   = read_int32_array_kv(gguf, "stt.gigaam.streaming.left_context", left);
+            if (future_kv == KvResult::BadType || left_kv == KvResult::BadType) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                        "gigaam: stt.gigaam.streaming.future_context_ms and left_context must be i32 arrays");
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            if (future_kv == KvResult::Ok || left_kv == KvResult::Ok) {
+                if (future_kv != KvResult::Ok || left_kv != KvResult::Ok) {
+                    log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                            "gigaam: the streaming config needs both future_context_ms and left_context");
+                    return TRANSCRIBE_ERR_GGUF;
+                }
+                if (future.empty() || future.size() != left.size()) {
+                    log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                            "gigaam: streaming arrays are empty or differ in length (%zu vs %zu)", future.size(),
+                            left.size());
+                    return TRANSCRIBE_ERR_GGUF;
+                }
+                for (size_t i = 0; i < future.size(); ++i) {
+                    const int32_t chunk_frames = future[i] / hp.stream_frame_ms;
+                    if (future[i] <= 0 || future[i] % hp.stream_frame_ms != 0 || chunk_frames > kMaxStreamChunkFrames ||
+                        left[i] < 0 || left[i] > kMaxStreamLeftFrames) {
+                        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                                "gigaam: streaming context %zu is invalid (future=%d ms, left=%d frames, "
+                                "frame_ms=%d)",
+                                i, future[i], left[i], hp.stream_frame_ms);
+                        return TRANSCRIBE_ERR_GGUF;
+                    }
+                }
+                hp.stream_future_context_ms = std::move(future);
+                hp.stream_left_context      = std::move(left);
+            }
+        }
+
         hp.zap_stages.resize(n_stages);
         for (size_t s = 0; s < n_stages; ++s) {
             auto & st       = hp.zap_stages[s];
@@ -479,6 +552,21 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
     if (auto st = read_required_f32_kv(gguf, "stt.frontend.log_clamp_max", kFamilyTag, hp.fe_log_clamp_max);
         st != TRANSCRIBE_OK) {
         return st;
+    }
+
+    // The streaming frame must be the frame the encoder actually produces:
+    // otherwise the future context and the chunk size the graph derives from
+    // it describe a different timeline than the audio. Checked here because the
+    // frontend hparams are read above.
+    if (hp.has_streaming() && hp.fe_sample_rate > 0 && hp.enc_subsampling_factor > 0) {
+        const int64_t expected_ms =
+            static_cast<int64_t>(hp.fe_hop_length) * hp.enc_subsampling_factor * 1000 / hp.fe_sample_rate;
+        if (expected_ms != hp.stream_frame_ms) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "gigaam: stt.gigaam.streaming.frame_ms is %d, but the frontend produces a %lld ms frame",
+                    hp.stream_frame_ms, static_cast<long long>(expected_ms));
+            return TRANSCRIBE_ERR_GGUF;
+        }
     }
 
     return TRANSCRIBE_OK;
