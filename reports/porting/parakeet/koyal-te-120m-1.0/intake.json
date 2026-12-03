@@ -1,0 +1,198 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "parakeet",
+  "hf_repo": "adalat-ai/koyal-te-120m-1.0",
+  "hf_revision": "1f301af81e7865326e204c6ad90772b4b50c0c03",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "config.json",
+      "status": "missing",
+      "detail": "NeMo .nemo archive only; model_config.yaml inside it is the config."
+    },
+    "preprocessor": {
+      "kind": "hf_file",
+      "path": "preprocessor_config.json",
+      "status": "missing",
+      "detail": "Inside .nemo as model.cfg.preprocessor: AudioToMelSpectrogramPreprocessor, 80 mels."
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "tokenizer_config.json",
+      "status": "missing",
+      "detail": "SentencePiece BPE inside .nemo, vocab_size=512, punctuation and digits in vocab."
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "missing"
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "generation_config.json",
+      "status": "missing"
+    },
+    "safetensors_metadata": {
+      "kind": "hf_api",
+      "path": "HfApi.get_safetensors_metadata",
+      "status": "missing",
+      "detail": "PyTorch state_dict inside .nemo"
+    },
+    "model_card": {
+      "kind": "hf_api",
+      "path": "https://huggingface.co/adalat-ai/koyal-te-120m-1.0",
+      "status": "found",
+      "detail": "Monolingual Telugu dictation model; rich-orthography output (punctuation, numerals); CC-BY-4.0; encoder warm-started from ai4bharat/MahaDhwani_pretrained_conformer."
+    },
+    "reference_modeling_code": {
+      "kind": "reference_code",
+      "path": "scripts/convert-parakeet.py, src/arch/parakeet/, src/conformer/",
+      "status": "found",
+      "detail": "Existing TDT path applies after pre_encode; pre_encode is NeMo ConvSubsampling with subsampling=striding."
+    }
+  },
+  "variants": [
+    {
+      "name": "koyal-te-120m-1.0",
+      "memory_gb": 0.5,
+      "files": [
+        "koyal-te-120m-1.0.nemo"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "architectures": [
+        "EncDecHybridRNNTCTCBPEModel"
+      ],
+      "model_type": "conformer_tdt_ctc",
+      "encoder.type": "ConformerEncoder (classic Conformer, not FastConformer)",
+      "encoder.n_layers": 17,
+      "encoder.d_model": 512,
+      "encoder.n_heads": 8,
+      "encoder.ff_expansion_factor": 4,
+      "encoder.conv_kernel_size": 31,
+      "encoder.subsampling": "striding",
+      "encoder.subsampling_factor": 4,
+      "encoder.self_attention_model": "rel_pos",
+      "encoder.att_context_size": [
+        -1,
+        -1
+      ],
+      "decoder.type": "RNNTDecoder (predictor)",
+      "decoder.pred_hidden": 640,
+      "decoder.pred_rnn_layers": 1,
+      "joint.type": "RNNTJoint (TDT)",
+      "joint.joint_hidden": 640,
+      "joint.durations": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "joint.num_extra_outputs": 5,
+      "ctc_decoder.type": "ConvASRDecoder",
+      "tokenizer.vocab_size": 512,
+      "tokenizer.has_punctuation_capitalization": true
+    },
+    "varying_across_variants": [
+      "tokenizer vocabulary (one language per variant)"
+    ]
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "config",
+    "evidence": "NeMo .nemo, PyTorch state_dict at float32; model_config.yaml declares no other precision.",
+    "details": {
+      "config_declared": null,
+      "header_distribution": {}
+    },
+    "expected_f32_tensors": []
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "hann_periodic",
+    "normalization": "per_feature",
+    "preemphasis": 0.97,
+    "dither": 1e-05,
+    "center": true,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": "slaney"
+  },
+  "tokenizer": {
+    "type": "sentencepiece",
+    "vocab_size": 512,
+    "special_tokens": {
+      "blank": 512
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": null
+  },
+  "capabilities": {
+    "languages": [
+      "te"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [
+      "token",
+      "word",
+      "segment"
+    ],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "FLEURS-RO test",
+      "language": "te",
+      "metric": "other",
+      "score": 17.81,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/adalat-ai/koyal-te-120m-1.0",
+      "notes": "WER_SCRIBE from the model card, 466 clips: scribe-eval alignment over all tokens, no text normalization, against rich-orthography references (adalat-ai/fleurs-ro)."
+    },
+    {
+      "dataset": "FLEURS-RO test",
+      "language": "te",
+      "metric": "wer",
+      "score": 24.49,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/adalat-ai/koyal-te-120m-1.0",
+      "notes": "jiwer WER on the same unnormalized text, from the model card."
+    },
+    {
+      "dataset": "FLEURS-RO test",
+      "language": "te",
+      "metric": "cer",
+      "score": 5.12,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/adalat-ai/koyal-te-120m-1.0",
+      "notes": "jiwer CER on the same unnormalized text, from the model card."
+    }
+  ],
+  "reference_framework": "nemo",
+  "reference_rationale": "Standard NeMo checkpoint with no custom code; same NeMo reference and dumper as the rest of the family.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "Classic Conformer, not FastConformer: pre_encode is NeMo `striding` (conv0 plus one full 3x3 stride-2 conv, 4x), not `dw_striding` (8x). Needs its own subsampling path; frames are 40 ms.",
+    "Long-form local-attention window is sized in frames; at 4x it must be 512 frames to cover the same 20.5 s as 256 frames at 8x.",
+    "Hybrid TDT + CTC head sharing the encoder; ship TDT only, as for tdt_ctc-110m. The variant name has no `tdt_ctc`, so the converter needs an explicit flag to drop the aux CTC head.",
+    "NeMo keeps a masked padding frame when the frame count is a multiple of 4, so the reference encoder dump is one frame longer there; pick golden clips that avoid it.",
+    "Punctuation and digits in vocab: WER depends on how the reference and normalizer treat them.",
+    "Standard parakeet TDT risks (joint duration, rel_pos shift, preemph ordering, per-feature norm, blank id)."
+  ],
+  "intake_gaps": [
+    {
+      "field": "tokenizer.vocab_sha256",
+      "reason": "Computed at convert time."
+    }
+  ]
+}

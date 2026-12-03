@@ -666,3 +666,36 @@ strict CPU-reference tensor tolerances. Packed compute, deployment
 quantization and publication readiness are not claimed. Detailed evidence is
 recorded in
 `reports/porting/parakeet/phonon-2/_porting-log.md`.
+
+## Koyal 120M classic-Conformer variants
+
+Source `adalat-ai/koyal-{hi,kn,ml,te}-120m-1.0`; NeMo reference, the shared
+`scripts/envs/parakeet` environment and
+`scripts/dump_reference_parakeet_nemo.py`. See
+[the variant documentation](../../models/koyal-120m.md) for reproduction and
+scope.
+
+These are the only variants in the family that are not FastConformer. The
+encoder is a classic NeMo Conformer (17 layers, d_model=512, kernel 31, 80
+mels) whose `pre_encode` is `striding`: conv0, then one more full 3x3
+stride-2 conv, 4x in time. FastConformer's `dw_striding` is conv0 plus two
+depthwise-separable pairs, 8x. Everything after `pre_encode` (the Conformer
+blocks, relative-position attention, the TDT decoder and joint, the BPE
+tokenizer) is the existing parakeet code, so they run on the parakeet path
+rather than as a new family.
+
+KV `stt.parakeet.encoder.subsampling=striding` selects the stack. The key is
+written only for striding; an absent key means `dw_striding`, so existing
+GGUFs load and convert unchanged. Frames are 40 ms instead of 80 ms, so the
+long-form local-attention window is 512 frames to keep the same 20.5 s.
+Striding with `chunked_limited` attention is rejected: causal striding is not
+implemented.
+
+The upstream checkpoints are hybrid TDT+CTC. The auxiliary CTC head is
+dropped at convert time, as for `tdt_ctc-110m`, through the profile flag
+`drop_aux_ctc`. Each model takes one language; a language hint is optional
+and any other language is an error.
+
+Each variant has its own golden manifest on an 11 s FLEURS clip in its
+language and passes with the shared `tests/tolerances/parakeet.json`
+(16/16 tensors, transcript exact).

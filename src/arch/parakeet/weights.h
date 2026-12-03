@@ -76,6 +76,17 @@ struct ParakeetHParams {
     int32_t enc_att_context_left     = -1;
     int32_t enc_att_context_right    = -1;
 
+    // pre_encode kind (stt.parakeet.encoder.subsampling string KV; absent =
+    // dw_striding). The encoder checks each kind's factor at graph build:
+    //   DwStriding — FastConformer: conv0 + 2 depthwise-separable pairs, 8x.
+    //   Striding   — classic Conformer: conv0 + one full conv (conv2), 4x
+    //     (koyal-*-120m-1.0).
+    enum class PreEncodeKind { DwStriding, Striding };
+    PreEncodeKind enc_pre_encode_kind = PreEncodeKind::DwStriding;
+
+    // Number of stride-2 conv stages in pre_encode (3 or 2).
+    int pre_encode_stages() const { return enc_pre_encode_kind == PreEncodeKind::Striding ? 2 : 3; }
+
     // Multi-lookahead training menu for cache-aware streaming models. A
     // flat GGUF int32 array [L0,R0,L1,R1,...]; index 0 is the default
     // (max-context) setting and always equals (enc_att_context_left,
@@ -265,9 +276,11 @@ struct ParakeetPreEncode {
     // dw_striding subsampling: 1 standard conv + 2 depthwise-separable
     // conv pairs = 8x time downsampling. Indices follow NeMo's
     // torch.nn.Sequential (1 and 4 are activation modules, skipped).
+    // striding subsampling (PreEncodeKind::Striding): conv0 and conv2 only,
+    // both full convs (conv2 in=channels); conv3/5/6 stay null.
     ggml_tensor * conv0_w = nullptr;  // [out=channels,        in=1,        kh=3, kw=3]
     ggml_tensor * conv0_b = nullptr;  // [channels]
-    ggml_tensor * conv2_w = nullptr;  // [out=channels,        in=1 (dw),   kh=3, kw=3]
+    ggml_tensor * conv2_w = nullptr;  // [out=channels,        in=1 (dw) or channels (striding), kh=3, kw=3]
     ggml_tensor * conv2_b = nullptr;  // [channels]
     ggml_tensor * conv3_w = nullptr;  // [out=channels,        in=channels, kh=1, kw=1]
     ggml_tensor * conv3_b = nullptr;  // [channels]

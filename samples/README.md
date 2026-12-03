@@ -24,12 +24,20 @@ and is recorded here so each clip can be traced back.
 | --- | ---: | --- | --- |
 | `ar-short.wav` | 11.00 s | `ar_eg` | 13811922940508003061 |
 | `ar-long.wav` | 25.74 s | `ar_eg` | 12943222207631713208 |
+| `hi-short.wav` | 11.10 s | `hi_in` | 6841351942797213585 |
+| `hi-long.wav` | 31.44 s | `hi_in` | 13003185437122223029 |
 | `ja-short.wav` | 10.98 s | `ja_jp` | 8296538110626558656 |
 | `ja-long.wav` | 28.20 s | `ja_jp` | 9518252661993015549 |
+| `kn-short.wav` | 10.98 s | `kn_in` | 11745767637797294409 |
+| `kn-long.wav` | 39.60 s | `kn_in` | 14995331220904255321 |
 | `ko-short.wav` | 10.98 s | `ko_kr` | 11859537746411417197 |
 | `ko-long.wav` | 25.80 s | `ko_kr` | 15152963524414515048 |
+| `ml-short.wav` | 10.98 s | `ml_in` | 10988344509843990269 |
+| `ml-long.wav` | 48.00 s | `ml_in` | 9536318041481180667 |
 | `ru-short.wav` | 10.98 s | `ru_ru` | 2668014690611039917 |
 | `ru-long.wav` | 33.84 s | `ru_ru` | 10388523902227354213 |
+| `te-short.wav` | 10.98 s | `te_in` | 14166349555090119249 |
+| `te-long.wav` | 30.48 s | `te_in` | 13517516457085833867 |
 | `uk-short.wav` | 10.98 s | `uk_ua` | 7177130321767122387 |
 | `uk-long.wav` | 28.92 s | `uk_ua` | 12340201221281017924 |
 | `vi-short.wav` | 10.98 s | `vi_vn` | 9897090359729012443 |

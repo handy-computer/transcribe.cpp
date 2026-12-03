@@ -339,6 +339,68 @@ VARIANT_PROFILES: dict[str, dict] = {
         "license_name": "Creative Commons Attribution 4.0",
         "license_link": "https://creativecommons.org/licenses/by/4.0/",
     },
+    # Adalat AI Koyal 120M monolingual models (hi / kn / ml / te): hybrid
+    # TDT+CTC on a classic Conformer encoder (17L / d_model=512 / kernel=31),
+    # warm-started from AI4Bharat MahaDhwani; the four cfgs differ only in
+    # language. Their pre_encode is NeMo `striding` (two full k=3 s=2 convs,
+    # 4x), not FastConformer `dw_striding`. Shipped TDT-only, dropping the aux
+    # CTC head, like parakeet-tdt_ctc-110m / -1.1b.
+    "koyal-hi-120m-1.0": {
+        "variant": "koyal-hi-120m-1.0",
+        "display_name": "Koyal Hindi 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["hi"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "koyal-kn-120m-1.0": {
+        "variant": "koyal-kn-120m-1.0",
+        "display_name": "Koyal Kannada 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["kn"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "koyal-ml-120m-1.0": {
+        "variant": "koyal-ml-120m-1.0",
+        "display_name": "Koyal Malayalam 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["ml"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "koyal-te-120m-1.0": {
+        "variant": "koyal-te-120m-1.0",
+        "display_name": "Koyal Telugu 120M",
+        "version": "v1",
+        "size_label": "120M",
+        "head_kind": "tdt",
+        "drop_aux_ctc": True,
+        "expected_vocab_size": 512,
+        "languages": ["te"],
+        "lang_detect": False,
+        "license": "cc-by-4.0",
+        "license_name": "Creative Commons Attribution 4.0",
+        "license_link": "https://creativecommons.org/licenses/by/4.0/",
+    },
     # 1.1B English hybrid TDT+CTC. Same TDT-only shipping decision.
     # Marked `prefer_direct_load=True` so the converter bypasses
     # NeMo's restore_from() extraction (~4.4 GB transient disk) and
@@ -1145,14 +1207,25 @@ def read_hparams(config: dict) -> dict:
             f"converter only handles AudioToMelSpectrogramPreprocessor"
         )
 
+    # pre_encode kind: dw_striding (FastConformer) or striding (classic
+    # Conformer). Absent = dw_striding: the HF-safetensors path
+    # (parakeet-ultra) builds its cfg without the key. The runtime checks
+    # the kind against subsampling_factor.
+    subsampling = str(enc.get("subsampling", "dw_striding"))
+    # NeMo resolves subsampling_conv_channels=-1 to d_model.
+    subsampling_channels = int(enc["subsampling_conv_channels"])
+    if subsampling_channels == -1:
+        subsampling_channels = int(enc["d_model"])
+
     return {
         "enc_n_layers":             int(enc["n_layers"]),
         "enc_d_model":              int(enc["d_model"]),
         "enc_n_heads":              int(enc["n_heads"]),
         "enc_d_ff":                 int(enc["d_model"]) * int(enc["ff_expansion_factor"]),
         "enc_conv_kernel":          int(enc["conv_kernel_size"]),
+        "enc_subsampling":          subsampling,
         "enc_subsampling_factor":   int(enc["subsampling_factor"]),
-        "enc_subsampling_channels": int(enc["subsampling_conv_channels"]),
+        "enc_subsampling_channels": subsampling_channels,
         "enc_pos_emb_max_len":      int(enc["pos_emb_max_len"]),
         # xscaling: NeMo's RelPositionalEncoding multiplies x by
         # sqrt(d_model) before generating pos_emb when this flag is
@@ -1642,7 +1715,9 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     profile = VARIANT_PROFILES[slug]
     head_kind = profile["head_kind"]
     prefer_direct = bool(profile.get("prefer_direct_load", False))
-    drop_aux_ctc = "tdt_ctc" in slug  # hybrid checkpoints carry an aux CTC head we drop
+    # Hybrid checkpoints carry an aux CTC head we drop: the tdt_ctc-* slugs,
+    # or a profile that sets drop_aux_ctc (koyal-*-120m-1.0).
+    drop_aux_ctc = "tdt_ctc" in slug or bool(profile.get("drop_aux_ctc", False))
     has_prompt = bool(profile.get("has_prompt", False))
     # The profile opts the variant into speaker-kernel conversion.
     spk_kernel_layers = [int(l) for l in (profile.get("spk_kernel_layers") or [])]
@@ -1855,6 +1930,10 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     writer.add_uint32("stt.parakeet.encoder.n_heads",              hp["enc_n_heads"])
     writer.add_uint32("stt.parakeet.encoder.d_ff",                 hp["enc_d_ff"])
     writer.add_uint32("stt.parakeet.encoder.conv_kernel",          hp["enc_conv_kernel"])
+    # Written only for the non-default kind, so dw_striding GGUFs stay
+    # byte-identical; the loader treats an absent key as dw_striding.
+    if hp.get("enc_subsampling", "dw_striding") != "dw_striding":
+        writer.add_string("stt.parakeet.encoder.subsampling", hp["enc_subsampling"])
     writer.add_uint32("stt.parakeet.encoder.subsampling_factor",   hp["enc_subsampling_factor"])
     writer.add_uint32("stt.parakeet.encoder.subsampling_channels", hp["enc_subsampling_channels"])
     writer.add_uint32("stt.parakeet.encoder.pos_emb_max_len",      hp["enc_pos_emb_max_len"])
@@ -2092,8 +2171,14 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
         bytes_out += int(arr.nbytes)
         n_added += 1
 
-    # pre_encode
+    # pre_encode. striding has only conv.0 and conv.2 (both full convs);
+    # conv.3 / .5 / .6 are dw_striding's depthwise-separable pairs.
+    striding = hp.get("enc_subsampling", "dw_striding") == "striding"
     for nemo_name, gguf_name in PRE_ENCODE_TABLE:
+        if striding and nemo_name.startswith(("encoder.pre_encode.conv.3.",
+                                              "encoder.pre_encode.conv.5.",
+                                              "encoder.pre_encode.conv.6.")):
+            continue
         add(nemo_name, gguf_name)
 
     # encoder layers
@@ -2190,8 +2275,10 @@ def convert(model_spec: str, out_path: Path, repo_id: str | None = None,
     else:
         spk_tensors = 0
     vad_tensors = len(VAD_HEAD_TABLE) if has_vad_head else 0
+    # striding skips conv.3 / .5 / .6 (weight + bias each).
+    pre_encode_tensors = len(PRE_ENCODE_TABLE) - (6 if striding else 0)
     expected = (
-        len(PRE_ENCODE_TABLE)
+        pre_encode_tensors
         + hp["enc_n_layers"] * per_layer_tensors
         + head_tensors
         + prompt_tensors
