@@ -872,9 +872,7 @@ ggml_tensor * rel_pos_mhsa(ggml_context *      ctx,
             const int top_pad = static_cast<int>(T_q) - 1 - W_left;
             if (top_pad > 0) {
                 ggml_tensor * top_template = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, top_pad, T_q, n_head, B);
-                // Finite F16-safe sentinel: an all-masked padded-query row
-                // would otherwise become -inf (and NaN in flash softmax).
-                ggml_tensor * top          = ggml_fill(ctx, top_template, -1e4f);
+                ggml_tensor * top          = ggml_fill(ctx, top_template, -INFINITY);
                 matrix_bd                  = ggml_concat(ctx, top, matrix_bd, /*dim=*/0);
             } else if (top_pad < 0) {
                 const int kept = static_cast<int>(matrix_bd->ne[0]) + top_pad;
@@ -885,7 +883,7 @@ ggml_tensor * rel_pos_mhsa(ggml_context *      ctx,
             const int bot_pad = static_cast<int>(T_q) - 1 - W_right;
             if (bot_pad > 0) {
                 ggml_tensor * bot_template = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, bot_pad, T_q, n_head, B);
-                ggml_tensor * bot          = ggml_fill(ctx, bot_template, -1e4f);
+                ggml_tensor * bot          = ggml_fill(ctx, bot_template, -INFINITY);
                 matrix_bd                  = ggml_concat(ctx, matrix_bd, bot, /*dim=*/0);
             } else if (bot_pad < 0) {
                 const int kept = static_cast<int>(matrix_bd->ne[0]) + bot_pad;
@@ -917,8 +915,12 @@ ggml_tensor * rel_pos_mhsa(ggml_context *      ctx,
         if (!split_flash_mask) {
             matrix_bd = ggml_scale(ctx, matrix_bd, scale);
             // Variable-length batch: a padded query whose band (Regular-local
-            // or dense chunked) reaches no real key has every entry masked,
-            // and the F16 cast turns the -1e30 key-pad sentinel into -inf.
+            // band padding, dense chunked mask) reaches no real key has every
+            // entry masked, and the F16 cast turns the -1e30 key-pad sentinel
+            // into -inf. This is the one place every such mask meets the F16
+            // cast, so it is the single fix for all of them (PR #286's
+            // 1f5487cd diagnosed the same NaN and fixed it with finite
+            // sentinels at each source instead).
             // Flash kernels without a zero-rowsum guard (CUDA) emit 0/0 =
             // NaN for such rows; the NaN reaches real frames through the
             // conv (NaN * 0 mask) and the next layer's padded keys, so the
