@@ -7,7 +7,9 @@
 # ///
 """
 validate_buffered_streaming.py - parity harness for buffered streaming
-on parakeet-unified-en-0.6b.
+on parakeet-unified-en-0.6b and the prompt-conditioned
+nemotron-labs-unified-asr-0.6b (pass --language: it selects the same
+language-ID prompt on both sides).
 
 For a target audio file at a chosen (L, C, R) tuple, runs:
 
@@ -32,7 +34,7 @@ Usage:
         --out build/validate_buffered_streaming/parakeet-unified/jfk/default \\
         [--left-secs 5.6 --chunk-secs 1.04 --right-secs 1.04] \\
         [--backend cpu --threads 1] \\
-        [--feed-ms 500]
+        [--feed-ms 500] [--language fr]
 
 Exit code 0 = per-chunk parity OK across all chunks (audio_in
 bit-exact + enc_out within fp32 tolerance). The final-transcript
@@ -79,7 +81,7 @@ def run_subprocess(cmd: list[str], *, label: str, env: dict | None = None,
 
 def run_ref_dump(*, nemo: Path, audio: Path, out_dir: Path,
                  left_secs: float, chunk_secs: float, right_secs: float,
-                 force: bool) -> Path:
+                 language: str | None, force: bool) -> Path:
     stamp = out_dir / "stream_history.json"
     if stamp.exists() and not force:
         print(f"  [skip ref] {stamp} exists (pass --force to re-run)")
@@ -96,6 +98,8 @@ def run_ref_dump(*, nemo: Path, audio: Path, out_dir: Path,
         "--chunk-secs", f"{chunk_secs}",
         "--right-secs", f"{right_secs}",
     ]
+    if language is not None:
+        cmd += ["--language", language]
     run_subprocess(cmd, label="ref dump", cwd=REPO)
     return out_dir
 
@@ -105,7 +109,8 @@ def run_cpp_dump(*, gguf: Path, audio: Path, out_dir: Path,
                  threads: int | None,
                  left_ms: int | None,
                  chunk_ms: int | None,
-                 right_ms: int | None) -> tuple[Path, str]:
+                 right_ms: int | None,
+                 language: str | None) -> tuple[Path, str]:
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -132,6 +137,8 @@ def run_cpp_dump(*, gguf: Path, audio: Path, out_dir: Path,
         cmd += ["--stream-buf-chunk-ms", str(chunk_ms)]
     if right_ms is not None:
         cmd += ["--stream-buf-right-ms", str(right_ms)]
+    if language is not None:
+        cmd += ["--language", language]
     env = {"TRANSCRIBE_DUMP_DIR": str(out_dir)}
     proc = run_subprocess(cmd, label="cpp dump", env=env,
                           cwd=REPO, capture=True)
@@ -199,6 +206,12 @@ def compare_pair(name: str, ref_path: Path, cpp_path: Path,
         return {"name": name, "status": "OK", "max_abs": 0.0, "mean_abs": 0.0,
                 "p99_abs": 0.0, "rel_max": 0.0, "n_elem": 0, **extra}
     diff = np.abs(ref - cpp)
+    if ref.ndim == 2 and ref.shape[0] > 1 and "pad_rows" not in extra:
+        # The last enc_out row is NeMo's conv-overhang frame: computed past
+        # the window's valid length and never decoded. Report the decoded
+        # body separately so overhang noise does not hide body drift.
+        extra["body_max_abs"] = float(diff[:-1].max())
+        extra["overhang_max_abs"] = float(diff[-1].max())
     max_abs = float(diff.max())
     mean_abs = float(diff.mean())
     p99_abs = float(np.quantile(np.abs(ref), 0.99))
@@ -228,6 +241,12 @@ def main() -> int:
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--feed-ms", type=int, default=500)
     p.add_argument("--force", action="store_true")
+    p.add_argument("--language", default=None,
+                   help="Target language for prompt-conditioned models; must be "
+                        "a prompt_dictionary key (e.g. en, fr, es-ES). Passed to "
+                        "the NeMo dumper and transcribe-cli alike. Required for "
+                        "those models: the dumper's default ('en') and the "
+                        "CLI's default (auto prompt) differ.")
     args = p.parse_args()
 
     out_dir = args.out.resolve()
@@ -240,6 +259,7 @@ def main() -> int:
         left_secs=args.left_secs,
         chunk_secs=args.chunk_secs,
         right_secs=args.right_secs,
+        language=args.language,
         force=args.force,
     )
     cpp_path, cpp_text = run_cpp_dump(
@@ -250,6 +270,7 @@ def main() -> int:
         left_ms=int(round(args.left_secs   * 1000)),
         chunk_ms=int(round(args.chunk_secs * 1000)),
         right_ms=int(round(args.right_secs * 1000)),
+        language=args.language,
     )
 
     # Final transcript byte equality
@@ -310,6 +331,9 @@ def main() -> int:
                     tag = "FAIL"
                     fail_chunks += 1
                 extra = ""
+                if "body_max_abs" in r:
+                    extra = (f" body_max_abs={r['body_max_abs']:.3e}"
+                             f" overhang_max_abs={r['overhang_max_abs']:.3e}")
                 if "pad_samples" in r:
                     extra = f" eos_pad_samples={r['pad_samples']} (zeros: {r['pad_max_abs'] == 0.0})"
                 if "eos_tail_max_abs" in r:

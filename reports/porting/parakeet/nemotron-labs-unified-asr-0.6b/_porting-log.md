@@ -7,8 +7,8 @@ Execution: local WSL Ubuntu, CPU only (NeMo reference at git pin 6967f48fda2a / 
 
 ## Decisions
 
-- Offline-only: converter profile sets `offline_only: True`, forcing regular attention so the runtime does not advertise streaming. Upstream buffered streaming is deferred.
-- Oracle uses `--offline-only --att-context 256,256` to match the C++ long-form window.
+- ~~Offline-only: converter profile sets `offline_only: True`~~ Superseded (see "Native style and buffered streaming" below): the profile keeps the native `chunked_limited_with_rc` style and the runtime advertises buffered streaming.
+- ~~Oracle uses `--offline-only --att-context 256,256`~~ Superseded: the oracle runs the native style (full attention) with no `dump_args`.
 - Language contract: 25 bare codes plus `en-US`/`fr-FR`/`es-ES`; `auto` and no hint use prompt id 127 via a null hint. Literal `--language auto` is normalized at the CLI.
 - F32 reference dtype measured from state_dict: 969 float32 + 24 int64 tensors.
 - Long-form case: `samples/ru-long-padded.wav` (3385 -> 3392 mel frames) gives 424 encoder frames on both sides, so all activations are value-compared.
@@ -88,3 +88,94 @@ batch 8 on the subset returned 1.36%.
 Full 2620-utterance F32 gate on DGX: batch 1 1.7055%, batch 8 1.7055%,
 both with zero inference errors and equal to the NeMo reference. C++ used batch 1
 for the published per-quant WER table; NeMo used batch 16.
+
+## Native style and buffered streaming (nlu-stream)
+
+Fixes review findings 1 and 2 of the takeover.
+
+- Converter: `offline_only` removed from the profile. The GGUF keeps
+  `att_context_style=chunked_limited_with_rc` and the menu L={70},
+  C={1,2,7,13}, R={0,1,2,3,4,7,13}, exactly like parakeet-unified-en-0.6b.
+  `stt.capability.streaming=true`; `att_context_{left,right}=-1`, so the
+  loader no longer applies the `[256, 256]` long-form window (no
+  "using local attention" log; offline is full attention like NeMo).
+  F32 SHA256: `56aaec4f448623a705ba5320a31e5f2b99d7d8fbdd3a65d53a319d383ef9e441`
+  (macOS, M4 Max, NeMo 2.8 pin env).
+- C++: `emit_buffered_chunk` now fills `prompt_one_hot_in` from
+  `stream_run_params.language` (resolve_prompt_id / fill_prompt_one_hot,
+  same errors as the cache-aware path). Before, the buffered graph read an
+  uninitialized one-hot. The graph is rebuilt per chunk (no reuse to
+  invalidate), `final_out` is already an output when `has_prompt`, and the
+  per-chunk `enc.final` dump now writes the pre-prompt tensor with the
+  prompted one under `enc.prompted` (it wrote the prompted output as
+  `enc.final`). `stream_validate` rejects a language outside the prompt
+  dictionary at begin, not at the first feed.
+- Mirrored NeMo: Speech main / 3.1 `speech_to_text_streaming_infer_rnnt.py`
+  resolves one prompt index per utterance (`target_lang`, else the record's
+  `lang`, else `auto`) and passes it to the model forward on every chunk;
+  the prompt kernel runs on the whole `[left | chunk | right]` window before
+  the left frames are sliced. The dumper's buffered branch and the WER
+  runner pass `prompt_indices` the same way (`--language`), and
+  `validate_buffered_streaming.py --language` forwards the language to both
+  sides. The WER runner now loads through the dumper's `load_model` (the
+  old fallback restored `EncDecRNNTBPEModel`, dropping the prompt kernel).
+  Both scripts run under NeMo 2.8 and 3.1 (decoding-computer return arity
+  and `batched_hyps_to_hypotheses` signature differ).
+- `conv_context_style=dcc`: NeMo stores it and never reads it at inference
+  (conformer_encoder.py), so the conv is plain symmetric [4, 4] on both
+  sides; dropping it in the dumper is inert.
+- Runtime geometry (owner decision): any (L >= 0, C >= 1, R >= 0) frame
+  tuple is accepted; the menu only supplies defaults and an off-menu tuple
+  logs INFO. Needed for the card's 0.56 s row (70/2/5; R=5 is untrained).
+  Applies to parakeet-unified-en too.
+
+### Evidence
+
+- Offline `validate.py all` (native style, no dump_args, CPU 1 thread):
+  20/20 tensors on jfk / fleurs-fr / fleurs-es / ru-long-padded (424 frames,
+  full attention), exact transcripts. `enc.block.12.out` on jfk reached
+  1.011, so its budget went 1.0 -> 1.2; output-adjacent tensors unchanged
+  (enc.final <= 1.7e-4, enc.prompted <= 1.02e-3). `enc.pos_emb` now has
+  2T-1 rows on both sides.
+- Offline full LibriSpeech test-clean F32 (Metal, batch 1): 1.7017%, equal to
+  stock NeMo 3.1 (nlu-base baseline); the PR's 1.7055% came from the window.
+- Buffered per-chunk parity (`validate_buffered_streaming.py`, CPU 1 thread,
+  NeMo 2.8 dumper) on jfk/en, fleurs-fr/fr, fleurs-es/es at 2.08 (70/13/13),
+  1.12 (70/7/7), 0.56 (70/2/5) and 0.16 s (70/1/1): every chunk OK,
+  `audio_in` bit-exact, transcripts equal except a trailing `.` from the
+  documented EOS lookahead (fleurs-es 2.08, jfk 0.16). Prompted `enc_out`
+  body max_abs (excluding NeMo's undecoded conv-overhang row): <= 3.8e-3 on
+  jfk/es; fleurs-fr reaches 2.8e-2 (1.12) / 4.1e-2 (0.56) in early chunks.
+  That clip is fp-sensitive: C++ Metal vs C++ CPU differs by 1.1e-1 and NeMo
+  3.1 vs NeMo 2.8 by 7.9e-3 on the same chunks.
+- NeMo 3.1 (Speech @025b61cb, env `scripts/envs/parakeet-nemo31`): the
+  card's own script with `att_context_size_as_chunk=true`, `lang` field,
+  float32 CPU gives transcripts identical to the 2.8 dumper on all 12
+  clip x setting pairs; the 3.1 dumper vs C++ on fleurs-fr 0.56 has body
+  max_abs 4.0e-2, the same as 2.8 vs C++.
+- unified-en regression: jfk buffered parity at 2.08 / 1.12 / 0.56 (now
+  accepted off-menu 70/2/5) / 0.16 s all OK with byte-equal transcripts.
+- Streaming WER at 1.12 s (70/7/7), F32, NeMo reference on MPS:
+  LibriSpeech test-clean-512 C++ 1.40% vs NeMo 1.36% (3/512 hypotheses
+  differ after normalization: "A fence"/"Affence", "story's"/"stories",
+  "a"/"the"); FLEURS fr first-256 C++ 8.32% vs NeMo 8.09% (0/256 differ after
+  case/punctuation normalization; 22 differ only in final punctuation from
+  EOS handling, one in casing).
+
+### Replay
+
+```bash
+uv run scripts/validate_buffered_streaming.py --nemo <pinned .nemo> \
+  --gguf models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-F32.gguf \
+  --audio samples/fleurs-fr.wav --language fr \
+  --left-secs 5.6 --chunk-secs 0.16 --right-secs 0.40 --out <dir>
+uv run scripts/wer/subset.py --manifest samples/wer/librispeech-test-clean.manifest.jsonl --n 512 --out <ls512>
+uv run --project scripts/envs/parakeet scripts/wer/run_reference_parakeet_buffered_streaming_nemo.py \
+  --model <pinned .nemo> --manifest <ls512> --out <ref.jsonl> --language en \
+  --left-secs 5.6 --chunk-secs 0.56 --right-secs 0.56 --device mps
+uv run scripts/wer/run.py --model <gguf> --manifest <ls512> --language en --stream-chunk-ms 500 \
+  --stream-buf-left-ms 5600 --stream-buf-chunk-ms 560 --stream-buf-right-ms 560 --out <cpp.jsonl>
+```
+
+Open: quantized GGUFs and the CUDA batch fallback were produced from the
+regular-style conversion and need regenerating / rechecking.

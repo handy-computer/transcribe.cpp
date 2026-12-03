@@ -1,0 +1,21 @@
+[project]
+name = "transcribe-parakeet-nemo31-env"
+version = "0.1.0"
+description = "Stock NeMo Speech 3.1.0 reference env (producer version of nemotron-labs-unified-asr-0.6b)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch>=2.7",
+    # NeMo Speech r3.1.0 branch head: the release line of the checkpoint's
+    # producer (model_config.yaml nemo_version 3.1.0+7be3e2bf6, an ancestor).
+    "nemo-toolkit[asr] @ git+https://github.com/NVIDIA-NeMo/Speech.git@025b61cb865ad0af6ce6200687f1f3f1230e2406",
+    "huggingface-hub>=0.24",
+    "soundfile>=0.12",
+    "numpy>=1.26",
+    "sentencepiece>=0.2",
+]
+
+[tool.uv]
+environments = [
+    "sys_platform == 'darwin'",
+    "sys_platform == 'linux'",
+]

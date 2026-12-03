@@ -166,13 +166,16 @@ All Parakeet variants support:
 - **Token-level timestamps** at the encoder frame rate (TDT and RNN-T;
   CTC also exposes frame-level alignment).
 
-**Buffered streaming** is supported on `parakeet-unified-en-0.6b`
-across all six published `(L, C, R)` configurations from the model's
-training menu (lookahead latency from 160ms at `(70, 1, 1)` through
-2.08s at the default `(70, 13, 13)`). See
+**Buffered streaming** is supported on `parakeet-unified-en-0.6b` and
+`nemotron-labs-unified-asr-0.6b` (with its language prompt applied on
+every chunk). The default `(L, C, R)` is the highest-accuracy row of the
+training menu, `(70, 13, 13)` (2.08s lookahead); any tuple with
+`C >= 1` and `L, R >= 0` frames runs, including published rows outside
+the training menu such as `(70, 2, 5)`. See
 [parakeet-unified-en-0.6b.md](parakeet-unified-en-0.6b.md#streaming)
 for the per-config WER and the `--stream-buf-{left,chunk,right}-ms`
-CLI surface. Other Parakeet variants run offline only.
+CLI surface. The cache-aware `nemotron-*-streaming` variants stream
+through their own path; other Parakeet variants run offline only.
 
 What's not supported (consistent across the family): translation,
 speaker diarization, and VAD as a user-facing feature (`parakeet-ultra` uses

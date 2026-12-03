@@ -3152,6 +3152,36 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
         ggml_backend_tensor_set(eb.chunked_mask_in, mask_buf.data(), 0, mask_buf.size() * sizeof(float));
     }
 
+    // Prompt one-hot upload (multilingual unified variants only). The
+    // graph is rebuilt per chunk, so the prompt is re-uploaded every chunk
+    // across the whole [left | chunk | right] window; NeMo's buffered loop
+    // applies the prompt to the full window's encoder output the same way
+    // (EncDecRNNTBPEModelWithPrompt.forward with language_prompt_indices)
+    // before slicing off the left frames. The language hint lives in
+    // pc->stream_run_params, as on the cache-aware path.
+    if (eb.prompt_one_hot_in != nullptr) {
+        const int     P         = static_cast<int>(eb.prompt_one_hot_in->ne[0]);
+        const int     T_oh      = static_cast<int>(eb.prompt_one_hot_in->ne[1]);
+        const char *  lang_hint = pc->stream_run_params.language;
+        const int32_t pid       = resolve_prompt_id(pm->hparams, lang_hint);
+        if (pid < 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "parakeet buffered: language %s%s%s not in prompt "
+                    "dictionary",
+                    lang_hint ? "\"" : "", lang_hint ? lang_hint : "<null>", lang_hint ? "\"" : "");
+            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+        }
+        std::vector<float> one_hot_buf;
+        if (!fill_prompt_one_hot(one_hot_buf, P, T_oh, /*n_batch=*/1, { pid })) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "parakeet buffered: prompt_id %d out of range "
+                    "[0, %d)",
+                    pid, P);
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        ggml_backend_tensor_set(eb.prompt_one_hot_in, one_hot_buf.data(), 0, one_hot_buf.size() * sizeof(float));
+    }
+
     // ----- Threading -----
     transcribe::configure_sched_n_threads(pc->sched, pc->n_threads);
 
@@ -3217,7 +3247,15 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
     pc->enc_host.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc_full));
     ggml_backend_tensor_get(eb.out, pc->enc_host.data(), 0, pc->enc_host.size() * sizeof(float));
 
-    transcribe::debug::dump_tensor("enc.final", eb.out, "encoder.final");
+    // Prompt-conditioned models: eb.out is the post-prompt tensor; dump the
+    // pre-prompt encoder output under "enc.final" (matching the offline path)
+    // and the prompted one under "enc.prompted".
+    if (eb.dumps.prompted_out != nullptr && eb.dumps.final_out != nullptr) {
+        transcribe::debug::dump_tensor("enc.final", eb.dumps.final_out, "encoder.final");
+        transcribe::debug::dump_tensor("enc.prompted", eb.out, "encoder.prompted");
+    } else {
+        transcribe::debug::dump_tensor("enc.final", eb.out, "encoder.final");
+    }
 
     // Subsample session into encoder frames — mirrors NeMo's
     // buffer.context_size.subsample(factor=encoder_frame2audio_samples).
@@ -3279,12 +3317,14 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
 
 // Pure validation of the buffered-stream extension: resolves (L, C, R)
 // to encoder frames. Does NOT touch pc->buf_*; out pointers written only
-// on TRANSCRIBE_OK.
+// on TRANSCRIBE_OK. log_off_menu: stream_begin logs an off-menu tuple once
+// (stream_validate resolves the same tuple silently first).
 transcribe_status resolve_buffered_stream_geom(const ParakeetModel *            pm,
                                                const transcribe_stream_params * stream_params,
                                                int *                            out_L_frames,
                                                int *                            out_C_frames,
-                                               int *                            out_R_frames) {
+                                               int *                            out_R_frames,
+                                               bool                             log_off_menu = false) {
     const int frame_ms = (pm->hparams.enc_subsampling_factor * pm->hparams.fe_hop_length * 1000) /
                          std::max(pm->hparams.fe_sample_rate, 1);
 
@@ -3342,6 +3382,19 @@ transcribe_status resolve_buffered_stream_geom(const ParakeetModel *            
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
+    // Any (L >= 0, C >= 1, R >= 0) frame tuple is accepted: NeMo's buffered
+    // loop takes arbitrary contexts and the publisher recommends tuples off
+    // the training menu (nemotron-labs-unified-asr-0.6b's 0.56 s row is
+    // L/C/R = 70/2/5 with R=5 untrained). The menu only picks the defaults;
+    // an off-menu tuple is logged, not rejected.
+    if (C_frames < 1) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                "parakeet buffered: requested chunk = %d encoder frames (%d ms); the chunk must be at least "
+                "one %d ms encoder frame",
+                C_frames, C_frames * safe_frame_ms, safe_frame_ms);
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
     auto contains = [](const std::vector<int32_t> & v, int x) -> bool {
         for (auto y : v) {
             if (y == x) {
@@ -3350,29 +3403,25 @@ transcribe_status resolve_buffered_stream_geom(const ParakeetModel *            
         }
         return false;
     };
-    if (!contains(pm->hparams.enc_att_chunk_left_choices, L_frames) ||
-        !contains(pm->hparams.enc_att_chunk_chunk_choices, C_frames) ||
-        !contains(pm->hparams.enc_att_chunk_right_choices, R_frames)) {
-        std::string allowed = "L=";
+    if (log_off_menu && (!contains(pm->hparams.enc_att_chunk_left_choices, L_frames) ||
+                         !contains(pm->hparams.enc_att_chunk_chunk_choices, C_frames) ||
+                         !contains(pm->hparams.enc_att_chunk_right_choices, R_frames))) {
+        std::string menu = "L=";
         for (auto v : pm->hparams.enc_att_chunk_left_choices) {
-            allowed += std::to_string(v) + ",";
+            menu += std::to_string(v) + ",";
         }
-        allowed += " C=";
+        menu += " C=";
         for (auto v : pm->hparams.enc_att_chunk_chunk_choices) {
-            allowed += std::to_string(v) + ",";
+            menu += std::to_string(v) + ",";
         }
-        allowed += " R=";
+        menu += " R=";
         for (auto v : pm->hparams.enc_att_chunk_right_choices) {
-            allowed += std::to_string(v) + ",";
+            menu += std::to_string(v) + ",";
         }
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                "parakeet buffered: requested (L, C, R) = (%d, %d, %d) "
-                "encoder frames not in model menu. Allowed %s",
-                L_frames, C_frames, R_frames, allowed.c_str());
-        return TRANSCRIBE_ERR_INVALID_ARG;
-    }
-    if (C_frames < 1) {
-        return TRANSCRIBE_ERR_INVALID_ARG;
+        log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
+                "parakeet buffered: (L, C, R) = (%d, %d, %d) encoder frames is outside the training menu (%s); "
+                "running it as requested",
+                L_frames, C_frames, R_frames, menu.c_str());
     }
 
     *out_L_frames = L_frames;
@@ -3440,13 +3489,25 @@ transcribe_status resolve_cache_aware_stream_geom(const ParakeetModel *         
 // Pre-flight: validate caller extension fields without mutating state.
 // Called by the dispatcher before clear_result, so a rejection leaves the
 // previous snapshot intact. stream_begin re-runs the same resolvers.
-transcribe_status stream_validate(const transcribe_session * session,
-                                  const transcribe_run_params * /*run_params*/,
+transcribe_status stream_validate(const transcribe_session *       session,
+                                  const transcribe_run_params *    run_params,
                                   const transcribe_stream_params * stream_params) {
     const auto * pc = static_cast<const ParakeetSession *>(session);
     const auto * pm = static_cast<const ParakeetModel *>(pc->model);
     if (pm == nullptr || pm->plan.scheduler_list.empty()) {
         return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
+    // Prompt-conditioned models resolve the language on every chunk; reject
+    // a hint outside the prompt dictionary at begin rather than at the first
+    // feed.
+    if (pm->hparams.has_prompt) {
+        const char * lang_hint = (run_params != nullptr) ? run_params->language : nullptr;
+        if (resolve_prompt_id(pm->hparams, lang_hint) < 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet stream: language %s%s%s not in prompt dictionary",
+                    lang_hint ? "\"" : "", lang_hint ? lang_hint : "<null>", lang_hint ? "\"" : "");
+            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+        }
     }
 
     const bool is_chunked_limited =
@@ -3509,7 +3570,8 @@ transcribe_status stream_begin(transcribe_session *             session,
         // produces the parsed values we configure state from).
         int L_frames = 0, C_frames = 0, R_frames = 0;
         if (const transcribe_status st =
-                resolve_buffered_stream_geom(pm, stream_params, &L_frames, &C_frames, &R_frames);
+                resolve_buffered_stream_geom(pm, stream_params, &L_frames, &C_frames, &R_frames,
+                                             /*log_off_menu=*/true);
             st != TRANSCRIBE_OK) {
             return st;
         }

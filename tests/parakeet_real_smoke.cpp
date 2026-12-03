@@ -194,8 +194,8 @@ int main() {
             }
         }
         if (is_unified) {
-            // Offline-only converter profile disables runtime streaming.
-            CHECK(!caps->supports_streaming);
+            // Native chunked_limited_with_rc + (L, C, R) menu: buffered streaming.
+            CHECK(caps->supports_streaming);
         }
     }
 
@@ -231,6 +231,14 @@ int main() {
     if (is_unified) {
         CHECK_EQ_INT(hp.pred_vocab, 4096);         // 4095 + 1 start row
         CHECK_EQ_INT(hp.joint_n_classes(), 4096);  // plain RNN-T: 4095 + blank
+        // Offline is full attention (no long-form window); streaming menu
+        // L={70}, C={1,2,7,13}, R={0,1,2,3,4,7,13} like parakeet-unified-en.
+        CHECK(hp.enc_att_context_style == transcribe::parakeet::ParakeetHParams::AttContextStyle::ChunkedLimitedWithRc);
+        CHECK_EQ_INT(hp.enc_att_context_left, -1);
+        CHECK_EQ_INT(hp.enc_att_context_right, -1);
+        CHECK_EQ_INT(static_cast<int>(hp.enc_att_chunk_left_choices.size()), 1);
+        CHECK_EQ_INT(static_cast<int>(hp.enc_att_chunk_chunk_choices.size()), 4);
+        CHECK_EQ_INT(static_cast<int>(hp.enc_att_chunk_right_choices.size()), 7);
     }
     if (is_phonon) {
         CHECK(hp.kestrel_length_masking);

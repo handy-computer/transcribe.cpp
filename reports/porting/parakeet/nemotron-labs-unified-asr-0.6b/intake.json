@@ -32,7 +32,7 @@
       "kind": "hf_file",
       "path": "model.cfg.decoding inside .nemo",
       "status": "found",
-      "detail": "RNN-T greedy decoding; no autoregressive generation config. Offline full-context recipe is the target; streaming config exists but is out of scope for this port."
+      "detail": "RNN-T greedy decoding; no autoregressive generation config. Targets: offline full context and buffered streaming over the native (L, C, R) menu (default 70/13/13), language prompt applied per chunk."
     },
     "safetensors_metadata": {
       "kind": "hf_api",
@@ -231,7 +231,7 @@
       "token",
       "word"
     ],
-    "streaming": false,
+    "streaming": true,
     "speaker_diarization": false
   },
   "upstream_benchmarks": [
@@ -271,10 +271,10 @@
     "Prompt dictionary includes many languages beyond the 25 advertised; advertise only the 25 supported bare codes plus signed-off aliases en-US/fr-FR/es-ES.",
     "Literal --language auto currently reaches the exact-match language gate; normalize it to a null hint if the CLI promises that spelling.",
     "No <lang-XX> tokens in this checkpoint's 4095-token SPM; observable for auto mode is a clean no-hint transcript, not a detected-language tag.",
-    "Resolved for this port: native att_context_style is chunked_limited_with_rc but the offline-only converter forces regular attention; the oracle uses --offline-only --att-context 256,256 and includes a 33.9 s clip to cover the long-form window.",
+    "Resolved: the GGUF keeps the native att_context_style=chunked_limited_with_rc and its (L, C, R) menu (the PR's offline_only profile forced regular attention and the [256, 256] long-form window); offline is full attention like NeMo and the oracle runs the native style with no dump_args. A 33.9 s clip covers long-form full attention.",
     "RNN-T word timestamps must be compared against NeMo transcribe(..., timestamps=True) with a signed-off rule for punctuation grouping and 80 ms stride boundaries.",
     "Frontend uses normalize=per_feature and conv_norm_type=batch_norm; converter and frontend must match this checkpoint, not the older normalize=none nemotron siblings.",
-    "Streaming is upstream but buffered, not cache-aware; declared out of scope for this offline-only port and the runtime streaming capability must be disabled via geometry.",
+    "Streaming is buffered, not cache-aware: each chunk re-runs the encoder over [left | chunk | right] and NeMo applies the language prompt to the whole window's output (forward with prompt indices) before slicing; C++ must fill the prompt one-hot on every buffered chunk. Card rows include (70, 2, 5), outside the training menu, so the runtime accepts any (L >= 0, C >= 1, R >= 0) tuple.",
     "Weight dtype must be verified from the checkpoint before fixing the converter reference dtype; do not assume float32 from sibling variants.",
     "CPU-only reference runs are slower than GPU; full LibriSpeech WER baseline and batch parity are feasible but time-consuming."
   ],
@@ -289,7 +289,7 @@
     },
     {
       "field": "streaming_disposition",
-      "reason": "Upstream buffered streaming exists but is out of scope; signed off as offline-only."
+      "reason": "Buffered streaming in scope (supports_streaming=true), validated per chunk and by WER against NeMo's buffered loop with target_lang."
     }
   ]
 }

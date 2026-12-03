@@ -382,11 +382,11 @@ VARIANT_PROFILES: dict[str, dict] = {
     # Multilingual unified FastConformer-RNN-T with a 128-d one-hot
     # language prompt (same EncDecRNNTBPEModelWithPrompt class as the
     # nemotron-3.5 sibling). Vocab is 4095; the prompt dictionary carries
-    # 118 keys including aliases and auto=127. Upstream offers buffered
-    # streaming, but this port is offline-only: forcing 'regular' attention
-    # disables the runtime streaming capability. C++ applies its standard
-    # [256, 256] long-form window for full-attention checkpoints, so the
-    # oracle must be dumped with --att-context 256,256.
+    # 118 keys including aliases and auto=127. Like parakeet-unified-en-0.6b
+    # the GGUF keeps the native chunked_limited_with_rc style and its
+    # (L, C, R) menu: offline runs full attention (no long-form window,
+    # matching NeMo) and the runtime advertises buffered streaming with the
+    # language prompt applied per chunk.
     "nemotron-labs-unified-asr-0.6b": {
         "variant": "nemotron-labs-unified-asr-0.6b",
         "display_name": "Nemotron Labs Unified ASR",
@@ -402,7 +402,6 @@ VARIANT_PROFILES: dict[str, dict] = {
         ],
         "lang_detect": True,
         "has_prompt": True,
-        "offline_only": True,
         "hf_revision": "023ce907267a09a308a5cb69239447cb3d0c1597",
         "license": "other",
         "license_name": "openmdw-1.1",

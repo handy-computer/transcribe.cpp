@@ -149,10 +149,16 @@ encoder final, blank embedding, LSTM states and first joint logits.
 - **`nemotron-labs-unified-asr-0.6b`**: 24 layers, d_model=1024, n_mels=128, `use_bias=true`, plain
   RNN-T head (no TDT duration head), vocab 4095, `prompt_kernel` with 128
   slots (118 dictionary entries; auto=127). It reuses the prompt-conditioned
-  RNN-T path first exercised by `nemotron-3.5-asr-streaming-0.6b`. This port
-  is offline-only: the converter profile forces `att_context_style=regular`,
-  so the oracle uses `--offline-only --att-context 256,256` and C++ applies
-  its standard `[256, 256]` long-form window. Long-form numerical coverage
+  RNN-T path first exercised by `nemotron-3.5-asr-streaming-0.6b`. The GGUF
+  keeps the native `att_context_style=chunked_limited_with_rc` with the same
+  `(L, C, R)` menu as `parakeet-unified-en-0.6b`: offline runs full attention
+  (no `[256, 256]` long-form window; NeMo's offline mode is full attention
+  too) and buffered streaming re-runs the encoder per `[left | chunk | right]`
+  window. The prompt MLP is applied to the whole window's encoder output on
+  every chunk, before the left frames are sliced off, exactly as NeMo's
+  buffered loop passes the language index to the model forward.
+  `conv_context_style=dcc` is stored by NeMo but never read at inference, so
+  the conv path is unchanged. Long-form numerical coverage
   comes from `samples/ru-long-padded.wav`, whose mel frame count is divisible
   by 8 so both sides emit 424 frames. CPU `run_batch` parity passes at 2/4/8.
   On CUDA, batch requests for this variant execute through the serial
