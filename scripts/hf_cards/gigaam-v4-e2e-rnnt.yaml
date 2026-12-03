@@ -23,14 +23,11 @@ tags:
   - english
 
 summary: |
-  Offline Russian and English speech-to-text with greedy RNN-T decoding. Zapformer encoder (three stages of 4, 11 and 4 layers, the middle one at half the frame rate) paired with the GigaAM-v3 RNN-T head. Output is cased text with punctuation, decoded from a 1024-piece SentencePiece tokenizer. Not a streaming model and does not translate. Audio past the 25 s training window is encoded in overlapping windows.
+  Turns Russian and English speech into text, with capital letters and punctuation. It runs on your own computer, with no internet connection. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Long recordings work: audio longer than 25 seconds is split into overlapping pieces. It does not transcribe live audio as it is spoken, and it does not translate.
 
 wer:
   notes: |
-    Greedy decoding, no external LM. Batches decode one utterance at a time, so the
-    batch size does not change the transcript. The PyTorch reference (the upstream
-    `modeling_gigaam.py`, F32 on CPU, whole-clip decode) scores 2.04% on the same
-    manifest. F32 is 6 words worse: 24 of the 25 utterances that differ are longer than
-    25 s, where transcribe.cpp decodes in windows. ai-sage does not publish a
-    LibriSpeech test-clean WER; its English figure is an average over seven Open ASR
-    sets and is not comparable.
+    WER is the share of words the model gets wrong; lower is better. The original
+    PyTorch model scores 2.04% on the same audio. This port gets 6 more words wrong
+    out of about 53,000. Almost all of the differences are on recordings longer than
+    25 seconds, which transcribe.cpp splits into pieces.
