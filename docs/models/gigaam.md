@@ -1,4 +1,4 @@
-# GigaAM-v3
+# GigaAM
 
 ai-sage's [`ai-sage/GigaAM-v3`](https://huggingface.co/ai-sage/GigaAM-v3)
 family ported to transcribe.cpp. Russian-only ASR built around a shared
@@ -15,8 +15,7 @@ transcribes five languages, and is not published yet; see
 
 A sixth, `gigaam-v4-e2e-rnnt`, comes from
 [`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4): Russian and
-English, cased and punctuated, with a new encoder (Zapformer). No GGUF is
-published under `handy-computer` yet; see
+English, cased and punctuated, with a new encoder (Zapformer). See
 [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt).
 
 For the architecture deep-dive, validation contract, and porting notes,
@@ -39,9 +38,8 @@ see the family doc at
   on case/punctuation are no longer absorbed by tokenization.
 - **Cased + punctuated Russian and English.** `gigaam-v4-e2e-rnnt` —
   GigaAM-v4's Zapformer encoder with the v3 RNN-T head shape; lower WER on
-  FLEURS Russian than `gigaam-v3-e2e-rnnt` (4.4% vs 5.4% at Q8_0). No
-  pre-built GGUF; convert it yourself, see
-  [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt).
+  FLEURS Russian than `gigaam-v3-e2e-rnnt` (see the
+  [model page](gigaam-v4-e2e-rnnt.md#download)).
 - **Russian, English, Kazakh, Kyrgyz, or Uzbek.**
   `gigaam-multilingual-large-ctc` — lowercase charwise output with no
   punctuation. No pre-built GGUF; convert it yourself, see
@@ -53,19 +51,23 @@ see the family doc at
 ## All variants
 
 WER is on FLEURS Russian (`fleurs-ru`) for the **Q8_0** preset,
-measured by transcribe.cpp's WER pipeline. See each per-variant doc
-for the full quant matrix.
+measured by transcribe.cpp's WER pipeline. `gigaam-v4-e2e-rnnt` also
+transcribes English, so its row is LibriSpeech test-clean, which is
+measured at every quant; its FLEURS Russian and English WER is on its
+page. See each per-variant doc for the full quant matrix.
 
-<!-- catalog:family variants=gigaam-v3-e2e-rnnt,gigaam-v3-e2e-ctc,gigaam-v3-rnnt,gigaam-v3-ctc -->
-| Variant              | Params | Languages | Q8_0 size | Benchmark       |  Q8_0 | Capabilities     | Doc |
+<!-- catalog:family variants=gigaam-v3-e2e-rnnt,gigaam-v3-e2e-ctc,gigaam-v3-rnnt,gigaam-v3-ctc,gigaam-v4-e2e-rnnt -->
+| Variant              | Params | Languages | Q8_0 size | Benchmark                    |  Q8_0 | Capabilities     | Doc |
 | --- | ---: | --- | ---: | --- | ---: | --- | --- |
-| `gigaam-v3-e2e-rnnt` |   223M | ru        |    274 MB | FLEURS ru (WER) | 5.35% | token timestamps | [gigaam-v3-e2e-rnnt.md](gigaam-v3-e2e-rnnt.md) |
-| `gigaam-v3-e2e-ctc`  |   221M | ru        |    272 MB | FLEURS ru (WER) | 5.53% | token timestamps | [gigaam-v3-e2e-ctc.md](gigaam-v3-e2e-ctc.md) |
-| `gigaam-v3-rnnt`     |   222M | ru        |    273 MB | FLEURS ru (WER) | 8.07% | token timestamps | [gigaam-v3-rnnt.md](gigaam-v3-rnnt.md) |
-| `gigaam-v3-ctc`      |   221M | ru        |    272 MB | FLEURS ru (WER) | 8.42% | token timestamps | [gigaam-v3-ctc.md](gigaam-v3-ctc.md) |
+| `gigaam-v3-e2e-rnnt` |   223M | ru        |    274 MB | FLEURS ru (WER)              | 5.35% | token timestamps | [gigaam-v3-e2e-rnnt.md](gigaam-v3-e2e-rnnt.md) |
+| `gigaam-v3-e2e-ctc`  |   221M | ru        |    272 MB | FLEURS ru (WER)              | 5.53% | token timestamps | [gigaam-v3-e2e-ctc.md](gigaam-v3-e2e-ctc.md) |
+| `gigaam-v3-rnnt`     |   222M | ru        |    273 MB | FLEURS ru (WER)              | 8.07% | token timestamps | [gigaam-v3-rnnt.md](gigaam-v3-rnnt.md) |
+| `gigaam-v3-ctc`      |   221M | ru        |    272 MB | FLEURS ru (WER)              | 8.42% | token timestamps | [gigaam-v3-ctc.md](gigaam-v3-ctc.md) |
+| `gigaam-v4-e2e-rnnt` |   239M | ru, en    |    255 MB | LibriSpeech test-clean (WER) | 2.05% | token timestamps | [gigaam-v4-e2e-rnnt.md](gigaam-v4-e2e-rnnt.md) |
 <!-- /catalog -->
 
-Pre-built GGUFs for every v3 variant and quant are hosted under
+Pre-built GGUFs for every v3 variant, `gigaam-v4-e2e-rnnt`, and every
+quant are hosted under
 [`handy-computer` on Hugging Face](https://huggingface.co/handy-computer);
 each per-variant doc has direct download links.
 
@@ -121,30 +123,10 @@ the mel frontend have the v3 shape. The checkpoint's second head, `raw`
 (lowercase, no punctuation), converts with `--head raw` but has not been
 validated.
 
-The variant is not in the table above: no GGUF is published under
-`handy-computer`. Conversion, numerical validation at F32 and the FLEURS
-WER gate pass; the [family doc](../porting/families/gigaam.md#gigaam-v4-e2e-rnnt)
-has the validation results and WER.
-
-Convert, quantize, and run:
-
-```bash
-uv run --project scripts/envs/gigaam-v4 \
-  scripts/convert-gigaam-v4.py ai-sage/GigaAM-v4
-
-build/bin/transcribe-quantize \
-  models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-F32.gguf \
-  models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-Q8_0.gguf \
-  --quant Q8_0
-
-build/bin/transcribe-cli \
-  -m models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-Q8_0.gguf \
-  samples/ru.wav
-```
-
-The converter downloads the files it reads at the commit pinned in
-`scripts/lib/gigaam_v4_hf.py` and writes a 956 MB (956411456 bytes) F32
-GGUF. It also accepts a local directory holding that commit's files.
+Downloads, WER, speed and the reproduction commands are on the
+[model page](gigaam-v4-e2e-rnnt.md). The
+[family doc](../porting/families/gigaam.md#gigaam-v4-e2e-rnnt) has the
+validation results.
 
 ## Input limits
 

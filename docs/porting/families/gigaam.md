@@ -12,8 +12,9 @@ C++ change; WER, benchmarks, and publication are not done. See
 [GigaAM Multilingual Large CTC](#gigaam-multilingual-large-ctc).
 
 `gigaam-v4-e2e-rnnt` (ai-sage/GigaAM-v4) adds the Zapformer encoder to the
-runtime. It converts and validates at F32, and WER is measured for every
-quant; publication is not done. See
+runtime. It converts and validates at F32, WER and speed are measured for
+every published quant, and it ships as `handy-computer/gigaam-v4-e2e-rnnt-gguf`
+([model page](../../models/gigaam-v4-e2e-rnnt.md)). See
 [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt).
 
 ## Identity
@@ -22,7 +23,7 @@ quant; publication is not done. See
 - Upstream architecture string: `gigaam` (HF `model_type`); paper name "GigaAM" (Sber/ai-sage, InterSpeech 2025, arXiv:2506.01192)
 - Hugging Face repo: `ai-sage/GigaAM-v3` (five sibling branches upstream; four ported)
 - Also converted, not yet published: `gigaam-multilingual-large-ctc` from `ai-sage/GigaAM-Multilingual`, see [GigaAM Multilingual Large CTC](#gigaam-multilingual-large-ctc)
-- Also converted, not yet published: `gigaam-v4-e2e-rnnt` from `ai-sage/GigaAM-v4`, see [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt)
+- Also ported and published: `gigaam-v4-e2e-rnnt` from `ai-sage/GigaAM-v4`, see [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt)
 - License: MIT
 - v3 variants in scope (one HF branch each):
 
