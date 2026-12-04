@@ -892,6 +892,7 @@ def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[byte
             _pack_kv_array_string("stt.gigaam.language.codes", hp["language_codes"]),
             _pack_kv_uint32("stt.gigaam.language.embedding_dim", 4),
             _pack_kv_array_int32("stt.gigaam.language.film_layers", [0]),
+            _pack_kv_int32("stt.gigaam.rnnt.max_symbols", 3),
         ])
     return kvs
 

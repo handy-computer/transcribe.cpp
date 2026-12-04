@@ -55,7 +55,7 @@ struct PreEncodeMasks {
 
 // Build the 2-conv1d pre-encode stack.
 //   Input  mel_in:  ne=[T_mel, n_mels, B]  (B == 1 single-shot)
-//   Output pre_enc: ne=[d_model, T_enc, B] with T_enc в‰€ T_mel / 4
+//   Output pre_enc: ne=[d_model, T_enc, B] with T_enc ≈ T_mel / 4
 //
 // masks (optional): variable-length batching zero-pads each utterance's mel to
 // T_max along time. The convs carry bias + ReLU, so a padded zero becomes
@@ -741,7 +741,7 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
     const bool var_len_masks = batch_var_len && n_batch > 1;
 
     // Mel input handle. ne=[T_mel, n_mels, n_batch] (n_batch == 1 keeps the
-    // pre-batch 2-D layout вЂ” ggml treats a trailing ne==1 axis identically).
+    // pre-batch 2-D layout — ggml treats a trailing ne==1 axis identically).
     eb.mel_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_mel_frames, hp.fe_num_mels, n_batch);
     if (eb.mel_in == nullptr) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam encoder: failed to allocate mel_in tensor");
@@ -804,7 +804,7 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
     ggml_set_input(positions);
     eb.dumps.pos_emb = positions;
 
-    // Conv policy. GigaAM's depthwise k=5 вЂ” Metal direct path works.
+    // Conv policy. GigaAM's depthwise k=5 — Metal direct path works.
     conf::ConvPolicy policy{};
     policy.direct_pw               = conf::detect_direct_pw(backend_name);
     policy.direct_dw_in_block      = true;
@@ -858,7 +858,7 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
     eb.out                = x;
 
     // The reference ConformerEncoder.forward returns
-    // `audio_signal.transpose(1, 2)` вЂ” [B, T, D] -> [B, D, T]. The
+    // `audio_signal.transpose(1, 2)` — [B, T, D] -> [B, D, T]. The
     // transposed copy only feeds the enc.out parity dump, so build it only
     // when dumps are on.
     // CRITICAL: do NOT wrap in a reshape view afterwards; ggml_set_output

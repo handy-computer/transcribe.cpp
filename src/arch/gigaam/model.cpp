@@ -122,11 +122,10 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     }
     if (!m->hparams.language_codes.empty()) {
         m->set_languages(m->hparams.language_codes);
-        // Auto is the model's default embedding slot. There is no LID output.
+        // "auto" selects the default embedding slot, the same one a null hint
+        // does. The model conditions on it; it does not identify a language.
+        m->set_language_aliases({ "auto" });
         m->caps.supports_language_detect = false;
-    } else if (m->variant == "gigaam-multilingual-v2-e2e-rnnt") {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: Multilingual-v2 requires language conditioning metadata");
-        return TRANSCRIBE_ERR_GGUF;
     }
 
     // Long audio is windowed internally (plan_windows): no practical limit.
@@ -519,9 +518,8 @@ transcribe_status decode_and_populate(GigaamSession * gc,
     std::vector<int> frames;
 
     if (gm->hparams.head_kind == HeadKind::RNNT) {
-        // The public Multilingual-v2 checkpoint limits emissions to three per frame.
-        const int max_symbols = gm->hparams.language_codes.empty() ? 10 : 3;
-        if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc, max_symbols, tokens, frames);
+        if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc, gm->hparams.rnnt_max_symbols,
+                                         tokens, frames);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -582,7 +580,8 @@ transcribe_status run(transcribe_session *          session,
 
     int32_t      language_slot = 0;
     const auto & codes         = gm->hparams.language_codes;
-    if (!codes.empty() && params != nullptr && params->language != nullptr) {
+    if (!codes.empty() && params != nullptr && params->language != nullptr &&
+        std::strcmp(params->language, "auto") != 0) {
         const auto it = std::find(codes.begin(), codes.end(), params->language);
         if (it == codes.end()) {
             return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;

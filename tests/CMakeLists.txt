@@ -401,6 +401,27 @@ add_test(NAME transcribe_conformer_pw_layout_unit
     COMMAND transcribe_conformer_pw_layout_unit)
 
 # -----------------------------------------------------------------------------
+# transcribe-quantize policy: F32-only lookup tables stay F32 in every preset
+# -----------------------------------------------------------------------------
+#
+# Compiles the quantizer's policy table directly, so it runs whether or not
+# TRANSCRIBE_BUILD_TOOLS builds the quantizer itself.
+
+add_executable(transcribe_quantize_policy_unit
+    quantize_policy_unit.cpp
+    ${CMAKE_SOURCE_DIR}/tools/transcribe-quantize/policy.cpp)
+
+target_link_libraries(transcribe_quantize_policy_unit PRIVATE ggml)
+
+target_include_directories(transcribe_quantize_policy_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/tools/transcribe-quantize)
+
+transcribe_apply_warnings(transcribe_quantize_policy_unit)
+
+add_test(NAME transcribe_quantize_policy_unit
+    COMMAND transcribe_quantize_policy_unit)
+
+# -----------------------------------------------------------------------------
 # causal_lm::pack_gate_up: alias / copy / mismatch, no model needed
 # -----------------------------------------------------------------------------
 

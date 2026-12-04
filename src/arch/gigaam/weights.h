@@ -100,6 +100,10 @@ struct GigaamHParams {
     int32_t     joint_hidden    = 0;
     int32_t     joint_n_classes = 0;
     std::string joint_activation;
+    // Greedy RNN-T emissions per encoder frame (the checkpoint's
+    // decodings.<head>.max_symbols_per_step). GGUFs written before the KV
+    // existed are GigaAM v3/v4, whose checkpoints use 10.
+    int32_t     rnnt_max_symbols = 10;
 
     // CTC head (HeadKind::CTC only). Stored separately so the same
     // hparam struct can describe both head kinds.

@@ -20,7 +20,9 @@ bool check_transcripts(transcribe_session * session, const std::vector<float> & 
     if (transcribe_run(session, inputs[0], sizes[0], &params) != TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE) {
         return false;
     }
-    const char * hints[] = { "ru", nullptr };
+    // "auto" is an alias for the omitted hint: same slot, same transcript.
+    const char * hints[] = { "ru", nullptr, "auto" };
+    std::string  omitted;
     for (const char * hint : hints) {
         params.language = hint;
         if (transcribe_run(session, inputs[0], sizes[0], &params) != TRANSCRIBE_OK) {
@@ -31,8 +33,14 @@ bool check_transcripts(transcribe_session * session, const std::vector<float> & 
             return false;
         }
         const std::string single(result);
-        if (hint && single != u8"Важно различать глаголы и дополнения.") {
+        if (hint && std::strcmp(hint, "ru") == 0 && single != u8"Важно различать глаголы и дополнения.") {
             std::fprintf(stderr, "Unexpected ru.wav transcript: %s\n", result);
+            return false;
+        }
+        if (!hint) {
+            omitted = single;
+        } else if (std::strcmp(hint, "auto") == 0 && single != omitted) {
+            std::fprintf(stderr, "auto transcript differs from the omitted hint: %s\n", result);
             return false;
         }
         if (transcribe_run_batch(session, inputs, sizes, 2, &params) != TRANSCRIBE_OK ||

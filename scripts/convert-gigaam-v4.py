@@ -166,8 +166,6 @@ def check_supported_config(cfg: dict, repo_id: str = REPO_ID) -> None:
                 or film.get("every_n", 0) <= 0 or film.get("layers") is not None
                 or not fusion.get("enabled") or fusion.get("fusion") != "mlp" or fusion.get("activation") != "relu"):
             raise ValueError("unsupported cfg.language_conditioning for Multilingual-v2")
-        if cfg["decodings"]["e2e"]["max_symbols_per_step"] != 3:
-            raise ValueError("Multilingual-v2 requires max_symbols_per_step=3")
     elif cfg.get("language_conditioning"):
         raise ValueError("cfg.language_conditioning is unexpected for GigaAM-v4")
 
@@ -345,6 +343,9 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_uint32("stt.gigaam.joint.hidden", joint_hidden)
     writer.add_uint32("stt.gigaam.joint.num_classes", joint_n_classes)
     writer.add_string("stt.gigaam.joint.activation", "relu")
+    # Greedy emissions per encoder frame: 10 for GigaAM-v4, 3 for
+    # Multilingual-v2. GGUFs without the KV load with 10.
+    writer.add_int32("stt.gigaam.rnnt.max_symbols", int(dec_cfg["max_symbols_per_step"]))
 
     # Frontend metadata (same contract as GigaAM v3)
     writer.add_string("stt.frontend.type", "mel")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-run_reference_gigaam_v4_hf.py — GigaAM-v4 PyTorch batch transcribe.
+run_reference_gigaam_v4_hf.py — GigaAM-v4 / Multilingual-v2 PyTorch batch transcribe.
 
 Builds GigaAMDualASR once through scripts/lib/gigaam_v4_hf.py, the loader
 the reference dumper uses, and runs the same offline forward and greedy
@@ -11,6 +11,10 @@ the same way it scores the C++ port's report.
 The model runs in F32 on CPU, as in the reference dumps. Each clip is
 decoded whole (no VAD segmentation; FLEURS clips are under 30 s).
 
+Multilingual-v2 runs the module's public forward, which applies the selected
+language slot (FiLM and late fusion). `--language` picks the slot the way the
+C++ port's language hint does; omit it for the default slot.
+
 Usage (from repo root):
 
     uv run --project scripts/envs/gigaam-v4 \\
@@ -18,6 +22,12 @@ Usage (from repo root):
         --variant v4_e2e_rnnt \\
         --manifest samples/wer/fleurs-ru.manifest.jsonl \\
         --out      reports/wer/gigaam-v4-e2e-rnnt-REF.fleurs-ru.jsonl
+
+    uv run --project scripts/envs/gigaam-v4 \\
+      scripts/wer/run_reference_gigaam_v4_hf.py \\
+        --variant multilingual_v2_e2e_rnnt --language kk \\
+        --manifest samples/wer/fleurs-kk.manifest.jsonl \\
+        --out      reports/wer/gigaam-multilingual-v2-e2e-rnnt-REF.fleurs-kk.jsonl
 """
 
 from __future__ import annotations
@@ -29,10 +39,13 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo scripts/
-from lib.gigaam_v4_hf import REPO_ID, REVISION, load_model, snapshot_dir  # noqa: E402
+from lib.gigaam_v4_hf import MULTILINGUAL_REPO, REPO_ID, SOURCE_PINS, load_model, snapshot_dir  # noqa: E402
 
-# variant key -> RNN-T head of the dual checkpoint (same as the dumper).
-VARIANT_HEADS = {"v4_e2e_rnnt": "e2e"}
+# variant key -> (HF repo, RNN-T head of the dual checkpoint), as in the dumper.
+VARIANTS = {
+    "v4_e2e_rnnt": (REPO_ID, "e2e"),
+    "multilingual_v2_e2e_rnnt": (MULTILINGUAL_REPO, "e2e"),
+}
 
 
 def main() -> int:
@@ -44,8 +57,10 @@ def main() -> int:
                    help="Input manifest JSONL (id/audio/ref_text).")
     p.add_argument("--out", type=Path, required=True,
                    help="Output JSONL path (run.py-compatible).")
-    p.add_argument("--variant", required=True, choices=sorted(VARIANT_HEADS),
-                   help="GigaAM-v4 variant key.")
+    p.add_argument("--variant", required=True, choices=sorted(VARIANTS),
+                   help="Zapformer variant key.")
+    p.add_argument("--language", default=None,
+                   help="Multilingual-v2 language code (omit for the default slot).")
     p.add_argument("--torch-threads", type=int, default=1,
                    help="torch intra-op threads for deterministic runs.")
     p.add_argument("--limit", type=int, default=0,
@@ -63,9 +78,12 @@ def main() -> int:
     if args.torch_threads > 0:
         torch.set_num_threads(args.torch_threads)
 
-    head_name = VARIANT_HEADS[args.variant]
+    repo_id, head_name = VARIANTS[args.variant]
+    multilingual = repo_id == MULTILINGUAL_REPO
+    if args.language is not None and not multilingual:
+        p.error(f"--language applies only to {MULTILINGUAL_REPO}")
     t0 = time.monotonic()
-    model, _ = load_model(snapshot_dir())
+    model, _ = load_model(snapshot_dir(repo_id=repo_id))
     head = model.heads[head_name]
     decoding = model.decodings[head_name]
     load_ms = (time.monotonic() - t0) * 1000
@@ -87,9 +105,10 @@ def main() -> int:
             "type": "batch_header",
             "load_ms": round(load_ms, 1),
             "framework": "hf_modeling_gigaam",
-            "model": f"{REPO_ID}:{args.variant}",
-            "model_revision": REVISION,
+            "model": f"{repo_id}:{args.variant}",
+            "model_revision": SOURCE_PINS[repo_id],
             "head": head_name,
+            "language": args.language,
             "torch_threads": args.torch_threads,
         }) + "\n")
         fout.flush()
@@ -108,8 +127,11 @@ def main() -> int:
                 wav = torch.from_numpy(pcm).unsqueeze(0)
                 length = torch.full([1], wav.shape[-1], dtype=torch.long)
                 with torch.inference_mode():
-                    feats, feat_lengths = model.preprocessor(wav, length)
-                    encoded, encoded_len = model.encoder(feats, feat_lengths)
+                    if multilingual:
+                        encoded, encoded_len = model(wav, length, language=args.language)
+                    else:
+                        feats, feat_lengths = model.preprocessor(wav, length)
+                        encoded, encoded_len = model.encoder(feats, feat_lengths)
                     hyp_text = decoding.decode(head, encoded, encoded_len)[0][0]
             except Exception as e:
                 err = f"{type(e).__name__}: {e}"

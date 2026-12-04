@@ -122,7 +122,9 @@ void check_valid_model(const transcribe_model * model) {
 
 // One second of silence through the encoder graph and RNN-T decoder: the
 // tiny geometry must build and run, whatever the (meaningless) text is.
-void check_silent_run(transcribe_model * model) {
+void check_silent_run(transcribe_model * model,
+                      const char *       language = nullptr,
+                      transcribe_status  expected = TRANSCRIBE_OK) {
     transcribe_session_params sp;
     transcribe_session_params_init(&sp);
     transcribe_session *    session = nullptr;
@@ -134,12 +136,16 @@ void check_silent_run(transcribe_model * model) {
     const std::vector<float> pcm(16000, 0.0f);
     transcribe_run_params    rp;
     transcribe_run_params_init(&rp);
+    rp.language                    = language;
     const transcribe_status run_st = transcribe_run(session, pcm.data(), static_cast<int>(pcm.size()), &rp);
-    if (run_st != TRANSCRIBE_OK) {
-        std::fprintf(stderr, "FAIL silent run: %s\n", transcribe_status_string(run_st));
+    if (run_st != expected) {
+        std::fprintf(stderr, "FAIL silent run (language %s): %s\n", language ? language : "null",
+                     transcribe_status_string(run_st));
         ++g_failures;
     }
-    CHECK(transcribe_full_text(session) != nullptr);
+    if (expected == TRANSCRIBE_OK) {
+        CHECK(transcribe_full_text(session) != nullptr);
+    }
     transcribe_session_free(session);
 }
 
@@ -177,6 +183,8 @@ int main() {
         return EXIT_FAILURE;
     }
     check_valid_model(model);
+    // GGUFs without stt.gigaam.rnnt.max_symbols keep the v3/v4 limit.
+    CHECK(static_cast<const transcribe::gigaam::GigaamModel *>(model)->hparams.rnnt_max_symbols == 10);
     check_silent_run(model);
     transcribe_model_free(model);
 
@@ -187,7 +195,11 @@ int main() {
     const auto & hp = static_cast<const transcribe::gigaam::GigaamModel *>(model)->hparams;
     CHECK(hp.zap_swish);
     CHECK(hp.language_codes == std::vector<std::string>({ "kk", "hy" }));
+    CHECK(hp.rnnt_max_symbols == 3);
     check_silent_run(model);
+    check_silent_run(model, "hy");
+    check_silent_run(model, "auto");
+    check_silent_run(model, "ru", TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
     transcribe_model_free(model);
 
     for (const char * name : mutants) {

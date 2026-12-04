@@ -383,6 +383,15 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
             st != TRANSCRIBE_OK) {
             return st;
         }
+        if (auto st = read_optional_int32_kv(gguf, "stt.gigaam.rnnt.max_symbols", kFamilyTag, 10, hp.rnnt_max_symbols);
+            st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (hp.rnnt_max_symbols <= 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: stt.gigaam.rnnt.max_symbols must be positive, got %d",
+                    hp.rnnt_max_symbols);
+            return TRANSCRIBE_ERR_GGUF;
+        }
         if (hp.pred_vocab != hp.joint_n_classes) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: pred_vocab (%d) != joint_n_classes (%d)", hp.pred_vocab,
                     hp.joint_n_classes);
