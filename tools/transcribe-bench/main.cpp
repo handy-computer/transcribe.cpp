@@ -316,6 +316,16 @@ int main(int argc, char ** argv) {
     }
     const bool quiet = args.quiet;
 
+    // Register backend modules before resolving --device or loading the
+    // model. In a dynamic-backend build nothing is registered until a host
+    // asks, so transcribe_device_get() returns null and the load fails
+    // with TRANSCRIBE_ERR_BACKEND; in a compiled-in build this is a no-op.
+    // Fixes #167.
+    if (const transcribe_status st = transcribe_init_backends_default(); st != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "error: transcribe_init_backends_default: %s\n", transcribe_status_string(st));
+        return EXIT_FAILURE;
+    }
+
     if (!quiet) {
         std::fprintf(stderr, "loading sample %s\n", args.sample_path.c_str());
     }
@@ -329,7 +339,8 @@ int main(int argc, char ** argv) {
 
     // Load model. --backend propagates directly to
     // transcribe_model_load_params::backend, which the per-family loader
-    // consumes via transcribe::load_common::init_backends.
+    // consumes via transcribe::load_common::init_backends (device
+    // selection against the registry populated above).
     if (!quiet) {
         std::fprintf(stderr, "loading model %s\n", args.model_path.c_str());
     }

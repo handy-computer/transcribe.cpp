@@ -145,7 +145,13 @@ int main(int argc, char ** argv) {
     lp.backend = backend;
     struct transcribe_session_params sp;
     transcribe_session_params_init(&sp);
-    sp.n_threads                  = n_threads;
+    sp.n_threads = n_threads;
+    // Register backend modules first for dynamic-backend builds; no-op
+    // when compiled in (#167).
+    if (transcribe_init_backends_default() != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "error: transcribe_init_backends_default failed\n");
+        return 1;
+    }
     struct transcribe_session * s = nullptr;
     if (auto st = transcribe_open(model_path.c_str(), &lp, &sp, &s); st != TRANSCRIBE_OK) {
         std::fprintf(stderr, "open failed: %s\n", transcribe_status_string(st));
