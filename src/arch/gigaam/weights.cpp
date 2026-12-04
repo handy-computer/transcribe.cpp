@@ -570,7 +570,7 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
     // geometry here, for offline models too: a crafted GGUF with n_fft or
     // hop_length 0 would otherwise reach the frontend and crash.
     if (hp.fe_sample_rate <= 0 || hp.fe_n_fft <= 0 || hp.fe_win_length <= 0 || hp.fe_hop_length <= 0 ||
-        hp.fe_win_length > hp.fe_n_fft) {
+        hp.fe_win_length > hp.fe_n_fft || hp.fe_hop_length > hp.fe_win_length) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                 "gigaam: invalid frontend geometry (sample_rate=%d n_fft=%d win_length=%d hop_length=%d)",
                 hp.fe_sample_rate, hp.fe_n_fft, hp.fe_win_length, hp.fe_hop_length);

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace transcribe::gigaam {
 
@@ -50,5 +51,25 @@ void stream_attn_bias_f32(float *       out,
 // clamped to both sizes. Used by the streaming session driver when it carries
 // the caches between feeds.
 void stream_cache_roll_f32(float * dst, int dst_rows, const float * src, int src_rows, int rows, int row_elems);
+
+// Band-major streaming mel buffer. Pending frames live at
+// [start, start + frames) inside a [mels, cap] allocation; append() and pop()
+// always use that one base, so a caller may interleave them with arbitrary
+// batch sizes. Frames are [mels, n] band-major, the layout ggml's
+// ne=[frames, mels] tensor reads.
+struct StreamMelBuffer {
+    std::vector<float> data;
+    int                mels   = 0;
+    int                cap    = 0;
+    int                start  = 0;
+    int                frames = 0;
+
+    void reset(int n_mels);
+    // Append `n` frames. Returns false only on invalid arguments.
+    bool append(const float * band_major, int n);
+    // Copy and drop the first `n` frames into `out` (band-major, row stride
+    // `out_stride`). `n` is clamped to the pending count.
+    void pop(float * out, int n, int out_stride);
+};
 
 }  // namespace transcribe::gigaam

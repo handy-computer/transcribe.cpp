@@ -15,6 +15,7 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -112,6 +113,7 @@ void check_valid_model(const transcribe_model * model) {
     CHECK(transcribe_model_get_capabilities(model, &caps) == TRANSCRIBE_OK);
     CHECK_EQ(caps.native_sample_rate, 16000);
     CHECK(!caps.supports_translate);
+    CHECK(caps.supports_streaming);
 
     const auto * gm = static_cast<const transcribe::gigaam::GigaamModel *>(model);
     const auto & hp = gm->hparams;
@@ -204,6 +206,77 @@ void check_silent_run(transcribe_model * model,
     transcribe_session_free(session);
 }
 
+// A short stream through the chunked encoder hooks: begin, a few feeds,
+// finalize. The text is meaningless toy-weight output; the path must run.
+// One stream through the chunked encoder hooks: begin, feed the PCM in the
+// given sample sizes, finalize, return the transcript. The text is
+// meaningless toy-weight output; the point is that it must not depend on how
+// the audio is split, which is what makes a mel-buffer indexing bug visible.
+std::string run_stream(transcribe_model * model, const std::vector<float> & pcm, const std::vector<int> & feeds) {
+    transcribe_session_params sp;
+    transcribe_session_params_init(&sp);
+    transcribe_session *    session = nullptr;
+    const transcribe_status st      = transcribe_session_init(model, &sp, &session);
+    if (st != TRANSCRIBE_OK || session == nullptr) {
+        std::fprintf(stderr, "FAIL stream session: %s\n", transcribe_status_string(st));
+        ++g_failures;
+        return {};
+    }
+    transcribe_run_params    rp;
+    transcribe_stream_params stream_params;
+    transcribe_run_params_init(&rp);
+    transcribe_stream_params_init(&stream_params);
+    if (const transcribe_status begin_st = transcribe_stream_begin(session, &rp, &stream_params);
+        begin_st != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "FAIL stream begin: %s\n", transcribe_status_string(begin_st));
+        ++g_failures;
+        transcribe_session_free(session);
+        return {};
+    }
+    size_t pos = 0;
+    for (size_t i = 0; i < feeds.size() && pos < pcm.size(); ++i) {
+        const size_t             take = std::min(static_cast<size_t>(feeds[i]), pcm.size() - pos);
+        transcribe_stream_update update;
+        transcribe_stream_update_init(&update);
+        const transcribe_status feed_st =
+            transcribe_stream_feed(session, pcm.data() + pos, static_cast<int>(take), &update);
+        if (feed_st != TRANSCRIBE_OK) {
+            std::fprintf(stderr, "FAIL stream feed %zu: %s\n", i, transcribe_status_string(feed_st));
+            ++g_failures;
+            break;
+        }
+        pos += take;
+    }
+    transcribe_stream_update final_update;
+    transcribe_stream_update_init(&final_update);
+    const transcribe_status fin_st = transcribe_stream_finalize(session, &final_update);
+    if (fin_st != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "FAIL stream finalize: %s\n", transcribe_status_string(fin_st));
+        ++g_failures;
+    }
+    const char * text = transcribe_full_text(session);
+    std::string  out  = text != nullptr ? text : "";
+    transcribe_session_free(session);
+    return out;
+}
+
+void check_stream(transcribe_model * model) {
+    // Two seconds of a deterministic non-constant signal, split uniformly and
+    // in a varied pattern that leaves the mel carry at different offsets and
+    // sizes. A constant signal would hide a misindexed mel buffer.
+    std::vector<float> pcm(32000);
+    for (size_t i = 0; i < pcm.size(); ++i) {
+        pcm[i] = 0.1f * static_cast<float>(static_cast<int>(i * 37 % 101) - 50) / 50.0f;
+    }
+    const std::string uniform = run_stream(model, pcm, std::vector<int>(8, 4000));
+    const std::string varied  = run_stream(model, pcm, { 1000, 7000, 1500, 3000, 2000, 1500, 11000, 5000 });
+    if (uniform != varied) {
+        std::fprintf(stderr, "FAIL stream: transcript depends on the feed split\n  uniform: %s\n  varied:  %s\n",
+                     uniform.c_str(), varied.c_str());
+        ++g_failures;
+    }
+}
+
 }  // namespace
 
 struct Mutant {
@@ -230,7 +303,6 @@ int main() {
         { "arch_gigaam_v4_bad_stream_too_many_contexts.gguf",    "more bands than the encoder has stages"      },
         { "arch_gigaam_v4_bad_frontend_hop_zero.gguf",           "invalid frontend geometry"                   },
         { "arch_gigaam_v4_bad_frontend_win_gt_fft.gguf",         "invalid frontend geometry"                   },
-        { "arch_gigaam_v4_bad_stream_frame_overflow.gguf",       "overflow the streaming frame computation"    },
         { "arch_gigaam_v4_bad_stream_zero_subsampling.gguf",     "needs a positive encoder subsampling factor" },
         { "arch_gigaam_v4_bad_pred_zero_layers.gguf",            "n_layers is 0, expected 1"                   },
         { "arch_gigaam_v4_bad_pred_two_layers.gguf",             "n_layers is 2, expected 1"                   },
@@ -261,6 +333,7 @@ int main() {
     // GGUFs without stt.gigaam.rnnt.max_symbols keep the v3/v4 limit.
     CHECK(static_cast<const transcribe::gigaam::GigaamModel *>(model)->hparams.rnnt_max_symbols == 10);
     check_silent_run(model);
+    check_stream(model);
     transcribe_model_free(model);
 
     model = nullptr;

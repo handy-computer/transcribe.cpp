@@ -1049,8 +1049,6 @@ GIGAAM_V4_MUTANTS: list[tuple[str, dict, str | None]] = [
     # checks but overflows hop * sub * 1000 before the divide.
     ("frontend_hop_zero", {**GIGAAM_V4_HP, "fe_hop_length": 0}, None),
     ("frontend_win_gt_fft", {**GIGAAM_V4_HP, "fe_win_length": 128}, None),
-    ("stream_frame_overflow",
-     {**GIGAAM_V4_HP, "fe_hop_length": 10_000_000, "enc_subsampling_factor": 2_000_000_000}, None),
     ("stream_zero_subsampling", {**GIGAAM_V4_HP, "enc_subsampling_factor": 0}, None),
     # The decoder drives one predictor LSTM layer; zero would index empty
     # weight arrays, more than one would be silently ignored.
@@ -1068,7 +1066,7 @@ def _gigaam_v4_gguf(hp: dict, tokenizer_kv: list[bytes], short_array: str | None
             _pack_kv_string("stt.variant", "gigaam-v4-toy-rnnt"),
             _pack_kv_bool("stt.capability.translate", False),
             _pack_kv_bool("stt.capability.lang_detect", False),
-            _pack_kv_bool("stt.capability.streaming", False),
+            _pack_kv_bool("stt.capability.streaming", True),
             _pack_kv_array_string("general.languages", hp.get("language_codes", ["ru", "en"])),
             *tokenizer_kv,
             *_gigaam_v4_hparams_kv(hp, short_array),

@@ -952,17 +952,420 @@ transcribe_status run_batch(transcribe_session *          session,
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Streaming (GigaAM-v4 chunked Zapformer)
+// ---------------------------------------------------------------------------
+//
+// The reference's stateful stream: feeds of `chunk` frontend frames (the
+// largest future-context preset), per-layer attention/conv caches, and the
+// RNN-T decoder state kept across chunks (decode_rnnt_stream). All caches are
+// host mirrors of graph input/output tensors; the graph is rebuilt per feed
+// with static shapes.
+
+namespace {
+
+transcribe_status stream_context(const GigaamHParams & hp, StreamContext & out) {
+    if (!hp.has_streaming() || hp.stream_frame_ms <= 0 || hp.stream_future_context_ms.empty() ||
+        hp.stream_left_context.size() != hp.stream_future_context_ms.size()) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_VARIANT;
+    }
+    // The reference defaults to the largest advertised context.
+    size_t best = 0;
+    for (size_t i = 1; i < hp.stream_future_context_ms.size(); ++i) {
+        if (hp.stream_future_context_ms[i] > hp.stream_future_context_ms[best]) {
+            best = i;
+        }
+    }
+    out.chunk = hp.stream_future_context_ms[best] / hp.stream_frame_ms;
+    out.left  = hp.stream_left_context[best];
+    return (out.chunk > 0 && out.left > 0) ? TRANSCRIBE_OK : TRANSCRIBE_ERR_GGUF;
+}
+
+// Build the graph once to learn the cache shapes and zero the host mirrors.
+transcribe_status stream_alloc_caches(GigaamSession * gc, GigaamModel * gm) {
+    auto & st = gc->stream;
+    if (auto status = reset_compute_ctx(gc); status != TRANSCRIBE_OK) {
+        return status;
+    }
+    const ZapStreamEncoder se = build_zapformer_stream_encoder(gc->compute_ctx, gm->weights, gm->hparams, st.geom.chunk,
+                                                               st.geom, /*direct_conv=*/false);
+    if (se.out == nullptr) {
+        return TRANSCRIBE_ERR_GGUF;
+    }
+    for (int i = 0; i < 4; ++i) {
+        st.fe_cache[i].assign(static_cast<size_t>(ggml_nelements(se.frontend.cache_in[i])), 0.0f);
+    }
+    st.layers.assign(se.layers.size(), GigaamStreamState::LayerCache{});
+    for (size_t l = 0; l < se.layers.size(); ++l) {
+        auto & lc = st.layers[l];
+        lc.query.assign(static_cast<size_t>(ggml_nelements(se.layers[l].query_in)), 0.0f);
+        lc.value.assign(static_cast<size_t>(ggml_nelements(se.layers[l].value_in)), 0.0f);
+        if (se.layers[l].mean_in != nullptr) {
+            lc.mean.assign(static_cast<size_t>(ggml_nelements(se.layers[l].mean_in)), 0.0f);
+        }
+        if (se.layers[l].conv_in != nullptr) {
+            lc.conv.assign(static_cast<size_t>(ggml_nelements(se.layers[l].conv_in)), 0.0f);
+        }
+    }
+    return TRANSCRIBE_OK;
+}
+
+// Turn new PCM into mel frames. Frames are computed from the first sample not
+// yet covered by a frame start, so nothing is recomputed.
+transcribe_status stream_append_mel(GigaamSession * gc, GigaamModel * gm, const float * pcm, int n_samples) {
+    auto & st = gc->stream;
+    st.pcm_tail.insert(st.pcm_tail.end(), pcm, pcm + n_samples);
+    const int n_new = gm->mel.n_frames_for(st.pcm_tail.size());
+    if (n_new <= 0) {
+        return TRANSCRIBE_OK;
+    }
+    std::vector<float> mel;
+    int                got = 0;
+    if (auto status = gm->mel.compute(st.pcm_tail.data(), st.pcm_tail.size(), mel, got, gc->n_threads);
+        status != TRANSCRIBE_OK) {
+        return status;
+    }
+    // Band-major mel frames, the layout the graph's ne=[frames, mels] input
+    // reads.
+    if (!st.mel.append(mel.data(), got)) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    const size_t drop = std::min<size_t>(static_cast<size_t>(got) * gm->mel.hop_length, st.pcm_tail.size());
+    st.pcm_tail.erase(st.pcm_tail.begin(), st.pcm_tail.begin() + static_cast<ptrdiff_t>(drop));
+    return TRANSCRIBE_OK;
+}
+
+// Run one feed through the streaming graph, carry the caches and decode the
+// new frames. `mel_chunk` is frame-fastest [4 * chunk, mels], zero-padded.
+void stream_fill_valid(ggml_tensor * mask, int64_t n_valid) {
+    std::vector<float> v(static_cast<size_t>(mask->ne[1]), 0.0f);
+    for (int64_t i = 0; i < n_valid && i < mask->ne[1]; ++i) {
+        v[static_cast<size_t>(i)] = 1.0f;
+    }
+    ggml_backend_tensor_set(mask, v.data(), 0, v.size() * sizeof(float));
+}
+
+transcribe_status stream_run_chunk(GigaamSession * gc,
+                                   GigaamModel *   gm,
+                                   const float *   mel_chunk,
+                                   int             chunk,
+                                   int             valid_mel) {
+    auto & st = gc->stream;
+    if (auto status = reset_compute_ctx(gc); status != TRANSCRIBE_OK) {
+        return status;
+    }
+    const ZapStreamEncoder se = build_zapformer_stream_encoder(gc->compute_ctx, gm->weights, gm->hparams, chunk,
+                                                               st.geom, /*direct_conv=*/false);
+    if (se.out == nullptr) {
+        return TRANSCRIBE_ERR_GGUF;
+    }
+
+    ggml_cgraph * graph = ggml_new_graph_custom(gc->compute_ctx, 8192, false);
+    if (graph == nullptr) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam stream: graph allocation failed");
+        return TRANSCRIBE_ERR_OOM;
+    }
+    ggml_build_forward_expand(graph, se.out);
+    for (ggml_tensor * c : se.frontend.cache_out) {
+        ggml_build_forward_expand(graph, c);
+    }
+    for (const auto & layer : se.layers) {
+        for (ggml_tensor * c : { layer.query_out, layer.value_out, layer.mean_out, layer.conv_out }) {
+            if (c != nullptr) {
+                ggml_build_forward_expand(graph, c);
+            }
+        }
+    }
+    if (auto status = alloc_encoder_graph(gc, gm, graph); status != TRANSCRIBE_OK) {
+        return status;
+    }
+
+    const int64_t mels         = gm->hparams.fe_num_mels;
+    const int     valid_frames = std::max(1, std::min(chunk, (valid_mel + 3) / 4));
+    ggml_backend_tensor_set(se.frontend.mel_in, mel_chunk, 0, static_cast<size_t>(4 * chunk) * mels * sizeof(float));
+    // The frontend zeroes padded rows after every conv (the reference's
+    // valid-length masks), so the final padded feed matches it.
+    stream_fill_valid(se.frontend.valid_in[0], valid_mel);
+    stream_fill_valid(se.frontend.valid_in[1], (valid_mel + 1) / 2);
+    stream_fill_valid(se.frontend.valid_in[2], ((valid_mel + 1) / 2 + 1) / 2);
+    stream_fill_valid(se.frontend.valid_in[3], ((valid_mel + 1) / 2 + 1) / 2);
+    std::vector<float> valid(static_cast<size_t>(chunk), 0.0f);
+    for (int i = 0; i < valid_frames && i < chunk; ++i) {
+        valid[i] = 1.0f;
+    }
+    ggml_backend_tensor_set(se.valid_in, valid.data(), 0, valid.size() * sizeof(float));
+
+    for (size_t s = 0; s < se.stages.size(); ++s) {
+        const auto &       shp         = gm->hparams.zap_stages[s];
+        const auto &       si          = se.stages[s];
+        const int          ds          = shp.downsampling;
+        const int          n_past      = static_cast<int>(st.geom.left / ds);
+        const int          past_valid  = static_cast<int>(std::min<int64_t>(st.position / ds, n_past));
+        const int          stage_valid = (valid_frames + ds - 1) / ds;
+        std::vector<float> mask(static_cast<size_t>(si.n_keys * si.T_s));
+        stream_attn_bias_f32(mask.data(), static_cast<int>(si.T_s), static_cast<int>(si.n_keys), st.position, ds,
+                             n_past, past_valid, stage_valid, st.geom);
+        ggml_backend_tensor_set(si.attn_mask, mask.data(), 0, mask.size() * sizeof(float));
+        // Cache-relative, clamped positions as the reference builds them:
+        // only relative q-k offsets matter and bounded angles stay inside the
+        // F16 table's precision.
+        const int64_t first = std::min<int64_t>(st.position / ds, n_past) - n_past;
+        fill_zapformer_stream_rope(si.rope, gm->hparams, first, /*step=*/1);
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        ggml_backend_tensor_set(se.frontend.cache_in[i], st.fe_cache[i].data(), 0,
+                                st.fe_cache[i].size() * sizeof(float));
+    }
+    for (size_t l = 0; l < se.layers.size(); ++l) {
+        auto & lc = st.layers[l];
+        ggml_backend_tensor_set(se.layers[l].query_in, lc.query.data(), 0, lc.query.size() * sizeof(float));
+        ggml_backend_tensor_set(se.layers[l].value_in, lc.value.data(), 0, lc.value.size() * sizeof(float));
+        if (se.layers[l].mean_in != nullptr) {
+            ggml_backend_tensor_set(se.layers[l].mean_in, lc.mean.data(), 0, lc.mean.size() * sizeof(float));
+        }
+        if (se.layers[l].conv_in != nullptr) {
+            ggml_backend_tensor_set(se.layers[l].conv_in, lc.conv.data(), 0, lc.conv.size() * sizeof(float));
+        }
+    }
+
+    if (ggml_backend_sched_graph_compute(gc->sched, graph) != GGML_STATUS_SUCCESS) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam stream: graph_compute failed");
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    gc->encoder_out = se.out;
+
+    std::vector<float> encoded(static_cast<size_t>(ggml_nelements(se.out)));
+    ggml_backend_tensor_get(se.out, encoded.data(), 0, encoded.size() * sizeof(float));
+
+    for (int i = 0; i < 4; ++i) {
+        ggml_backend_tensor_get(se.frontend.cache_out[i], st.fe_cache[i].data(), 0,
+                                st.fe_cache[i].size() * sizeof(float));
+    }
+    for (size_t l = 0; l < se.layers.size(); ++l) {
+        auto & lc = st.layers[l];
+        ggml_backend_tensor_get(se.layers[l].query_out, lc.query.data(), 0, lc.query.size() * sizeof(float));
+        ggml_backend_tensor_get(se.layers[l].value_out, lc.value.data(), 0, lc.value.size() * sizeof(float));
+        if (se.layers[l].mean_out != nullptr) {
+            ggml_backend_tensor_get(se.layers[l].mean_out, lc.mean.data(), 0, lc.mean.size() * sizeof(float));
+        }
+        if (se.layers[l].conv_out != nullptr) {
+            ggml_backend_tensor_get(se.layers[l].conv_out, lc.conv.data(), 0, lc.conv.size() * sizeof(float));
+        }
+    }
+
+    // The final feed is zero-padded to a whole chunk; decode only the real
+    // rows so token frames match the audio (the reference truncates to
+    // encoded_len before decoding).
+    const int decode_frames = std::max(1, std::min(chunk, valid_frames));
+    if (auto status = decode_rnnt_stream(gm->host_decoder, gm->hparams, encoded.data(), decode_frames,
+                                         /*max_symbols=*/10, st.dec, st.tokens, st.frames);
+        status != TRANSCRIBE_OK) {
+        return status;
+    }
+    // The reference advances by the valid frames (the final feed is padded).
+    st.position += valid_frames;
+    return TRANSCRIBE_OK;
+}
+
+void stream_publish(GigaamSession * gc, GigaamModel * gm) {
+    auto &      st   = gc->stream;
+    std::string text = gm->tok.decode(st.tokens.data(), static_cast<int>(st.tokens.size()));
+    gc->raw_text     = text;
+    if (!text.empty() && text.front() == ' ') {
+        text.erase(text.begin());
+    }
+    gc->full_text   = text;
+    gc->has_result  = true;
+    gc->result_kind = TRANSCRIBE_TIMESTAMPS_TOKEN;
+
+    gc->tokens.clear();
+    gc->tokens.reserve(st.tokens.size());
+    for (size_t i = 0; i < st.tokens.size(); ++i) {
+        transcribe_session::TokenEntry te{};
+        te.id    = st.tokens[i];
+        te.text  = gm->tok.token(st.tokens[i]);
+        te.t0_ms = static_cast<int64_t>(st.frames[i]) * gm->hparams.stream_frame_ms;
+        te.t1_ms = te.t0_ms + gm->hparams.stream_frame_ms;
+        gc->tokens.push_back(te);
+    }
+}
+
+transcribe_status stream_drain(GigaamSession * gc, GigaamModel * gm, bool final, bool & changed) {
+    auto &    st      = gc->stream;
+    const int chunk   = st.geom.chunk;
+    const int mel_per = 4 * chunk;
+    const int mels    = gm->hparams.fe_num_mels;
+    while (st.mel.frames >= mel_per || (final && st.mel.frames > 0)) {
+        if (gc->poll_abort()) {
+            return TRANSCRIBE_ERR_ABORTED;
+        }
+        const int          take = std::min(st.mel.frames, mel_per);
+        std::vector<float> mel_chunk(static_cast<size_t>(mel_per) * mels, 0.0f);
+        st.mel.pop(mel_chunk.data(), take, mel_per);
+
+        const size_t before = st.tokens.size();
+        if (auto status = stream_run_chunk(gc, gm, mel_chunk.data(), chunk, take); status != TRANSCRIBE_OK) {
+            return status;
+        }
+        changed = changed || st.tokens.size() != before;
+    }
+    if (changed || final) {
+        stream_publish(gc, gm);
+    }
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status stream_validate(const transcribe_session * session,
+                                  const transcribe_run_params * /*run_params*/,
+                                  const transcribe_stream_params * /*stream_params*/) {
+    const auto * gc = static_cast<const GigaamSession *>(session);
+    const auto * gm = gc != nullptr ? static_cast<const GigaamModel *>(gc->model) : nullptr;
+    if (gm == nullptr || gm->plan.scheduler_list.empty()) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    StreamContext geom{};
+    return stream_context(gm->hparams, geom);
+}
+
+transcribe_status stream_begin(transcribe_session * session,
+                               const transcribe_run_params * /*run_params*/,
+                               const transcribe_stream_params * /*stream_params*/) {
+    auto * gc = static_cast<GigaamSession *>(session);
+    auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
+    if (gm == nullptr || gm->plan.scheduler_list.empty()) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    StreamContext geom{};
+    if (auto status = stream_context(gm->hparams, geom); status != TRANSCRIBE_OK) {
+        return status;
+    }
+    gc->stream = GigaamStreamState{};
+    gc->stream.mel.reset(gm->hparams.fe_num_mels);
+    gc->stream.geom               = geom;
+    gc->stream.active             = true;
+    gc->stream_audio_input_us     = 0;
+    gc->stream_audio_committed_us = 0;
+    transcribe::debug::init();
+    return stream_alloc_caches(gc, gm);
+}
+
+transcribe_status stream_feed(transcribe_session *       session,
+                              const float *              pcm,
+                              int                        n_samples,
+                              transcribe_stream_update * update) {
+    auto * gc = static_cast<GigaamSession *>(session);
+    auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
+    if (gm == nullptr || !gc->stream.active) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (gc->poll_abort()) {
+        return TRANSCRIBE_ERR_ABORTED;
+    }
+    if (pcm == nullptr || n_samples <= 0) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    gc->stream.samples_received += n_samples;
+    if (auto status = stream_append_mel(gc, gm, pcm, n_samples); status != TRANSCRIBE_OK) {
+        return status;
+    }
+    bool changed = false;
+    if (auto status = stream_drain(gc, gm, /*final=*/false, changed); status != TRANSCRIBE_OK) {
+        return status;
+    }
+
+    const int     frame_us        = gm->hparams.stream_frame_ms * 1000;
+    const int64_t sr              = std::max(1, gm->hparams.fe_sample_rate);
+    gc->stream_audio_input_us     = gc->stream.samples_received * 1000000 / sr;
+    gc->stream_audio_committed_us = gc->stream.position * frame_us;
+    if (update != nullptr) {
+        update->result_changed     = changed;
+        update->revision           = gc->stream_revision;
+        update->input_received_ms  = gc->stream_audio_input_us / 1000;
+        update->audio_committed_ms = gc->stream_audio_committed_us / 1000;
+        update->buffered_ms        = (static_cast<int64_t>(gc->stream.mel.frames) * gm->mel.hop_length +
+                                      static_cast<int64_t>(gc->stream.pcm_tail.size())) *
+                                     1000 / sr;
+    }
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status stream_finalize(transcribe_session * session, transcribe_stream_update * update) {
+    auto * gc = static_cast<GigaamSession *>(session);
+    auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
+    if (gm == nullptr || !gc->stream.active) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (gc->poll_abort()) {
+        return TRANSCRIBE_ERR_ABORTED;
+    }
+    bool changed = false;
+    if (auto status = stream_drain(gc, gm, /*final=*/true, changed); status != TRANSCRIBE_OK) {
+        return status;
+    }
+    const int     frame_us        = gm->hparams.stream_frame_ms * 1000;
+    const int64_t sr              = std::max(1, gm->hparams.fe_sample_rate);
+    gc->stream_audio_input_us     = gc->stream.samples_received * 1000000 / sr;
+    gc->stream_audio_committed_us = gc->stream.position * frame_us;
+    if (update != nullptr) {
+        update->result_changed     = true;
+        update->revision           = gc->stream_revision;
+        update->input_received_ms  = gc->stream_audio_input_us / 1000;
+        update->audio_committed_ms = gc->stream_audio_committed_us / 1000;
+        update->buffered_ms        = 0;
+    }
+    // The stream is finished; caches and buffers are only needed by the next
+    // begin, which resets them. The text snapshot stays in the session.
+    for (auto & cache : gc->stream.fe_cache) {
+        std::vector<float>().swap(cache);
+    }
+    std::vector<GigaamStreamState::LayerCache>().swap(gc->stream.layers);
+    std::vector<float>().swap(gc->stream.mel.data);
+    gc->stream.mel = StreamMelBuffer{};
+    std::vector<float>().swap(gc->stream.pcm_tail);
+    std::vector<int>().swap(gc->stream.tokens);
+    std::vector<int>().swap(gc->stream.frames);
+    gc->stream.active = false;
+    return TRANSCRIBE_OK;
+}
+
+void stream_reset(transcribe_session * session) {
+    auto * gc = static_cast<GigaamSession *>(session);
+    if (gc == nullptr) {
+        return;
+    }
+    // Keep the allocations (the dispatcher's reset contract): clear, do not
+    // release.
+    auto & st           = gc->stream;
+    st.active           = false;
+    st.geom             = {};
+    st.position         = 0;
+    st.samples_received = 0;
+    st.pcm_tail.clear();
+    st.mel.start  = 0;
+    st.mel.frames = 0;
+    for (auto & cache : st.fe_cache) {
+        cache.clear();
+    }
+    st.layers.clear();
+    st.dec = RnntDecodeState{};
+    st.tokens.clear();
+    st.frames.clear();
+}
+
+}  // namespace
+
 const Arch arch = {
     /*.name             =*/"gigaam",
     /*.load             =*/load,
     /*.init_context     =*/init_context,
     /*.run              =*/run,
     /*.run_batch        =*/run_batch,
-    /*.stream_validate  =*/nullptr,
-    /*.stream_begin     =*/nullptr,
-    /*.stream_feed      =*/nullptr,
-    /*.stream_finalize  =*/nullptr,
-    /*.stream_reset     =*/nullptr,
+    /*.stream_validate  =*/stream_validate,
+    /*.stream_begin     =*/stream_begin,
+    /*.stream_feed      =*/stream_feed,
+    /*.stream_finalize  =*/stream_finalize,
+    /*.stream_reset     =*/stream_reset,
     /*.accepts_ext_kind =*/nullptr,
 };
 
