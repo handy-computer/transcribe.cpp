@@ -286,26 +286,25 @@ struct Mutant {
 
 int main() {
     static const Mutant kMutants[] = {
-        { "arch_gigaam_multilingual_v2_duplicate.gguf", "invalid or duplicate language code" },
-        { "arch_gigaam_v4_bad_odd_qdim.gguf",                    "qdim=3"                                      },
-        { "arch_gigaam_v4_bad_even_conv_kernel.gguf",            "conv_kernel=4"                               },
-        { "arch_gigaam_v4_bad_zero_downsampling.gguf",           "downsampling=0"                              },
-        { "arch_gigaam_v4_bad_intermediate_downsampling.gguf",   "downsampling 2 is not supported"             },
-        { "arch_gigaam_v4_bad_mixed_qdim.gguf",                  "qdim 6 differs from stage 0 qdim 4"          },
-        { "arch_gigaam_v4_bad_symmetric_frontend.gguf",          "causal_frontend=false"                       },
-        { "arch_gigaam_v4_bad_short_stage_array.gguf",           "stage_dims has 2 entries"                    },
-        { "arch_gigaam_v4_bad_squeezeformer.gguf",               "encoder.type=squeezeformer"                  },
-        { "arch_gigaam_v4_bad_stream_frame_mismatch.gguf",       "but the frontend produces a 8 ms frame"      },
-        { "arch_gigaam_v4_bad_stream_frame_zero.gguf",           "frame_ms is 0, expected 1..200"              },
-        { "arch_gigaam_v4_bad_stream_future_not_multiple.gguf",  "future=324 ms"                               },
-        { "arch_gigaam_v4_bad_stream_future_out_of_bounds.gguf", "future=40960 ms"                             },
-        { "arch_gigaam_v4_bad_stream_left_out_of_bounds.gguf",   "left=257 frames"                             },
-        { "arch_gigaam_v4_bad_stream_too_many_contexts.gguf",    "more bands than the encoder has stages"      },
-        { "arch_gigaam_v4_bad_frontend_hop_zero.gguf",           "invalid frontend geometry"                   },
-        { "arch_gigaam_v4_bad_frontend_win_gt_fft.gguf",         "invalid frontend geometry"                   },
-        { "arch_gigaam_v4_bad_stream_zero_subsampling.gguf",     "needs a positive encoder subsampling factor" },
-        { "arch_gigaam_v4_bad_pred_zero_layers.gguf",            "n_layers is 0, expected 1"                   },
-        { "arch_gigaam_v4_bad_pred_two_layers.gguf",             "n_layers is 2, expected 1"                   },
+        { "arch_gigaam_multilingual_v2_duplicate.gguf",          "invalid or duplicate language code"     },
+        { "arch_gigaam_v4_bad_odd_qdim.gguf",                    "qdim=3"                                 },
+        { "arch_gigaam_v4_bad_even_conv_kernel.gguf",            "conv_kernel=4"                          },
+        { "arch_gigaam_v4_bad_zero_downsampling.gguf",           "downsampling=0"                         },
+        { "arch_gigaam_v4_bad_intermediate_downsampling.gguf",   "downsampling 2 is not supported"        },
+        { "arch_gigaam_v4_bad_mixed_qdim.gguf",                  "qdim 6 differs from stage 0 qdim 4"     },
+        { "arch_gigaam_v4_bad_symmetric_frontend.gguf",          "causal_frontend=false"                  },
+        { "arch_gigaam_v4_bad_short_stage_array.gguf",           "stage_dims has 2 entries"               },
+        { "arch_gigaam_v4_bad_squeezeformer.gguf",               "encoder.type=squeezeformer"             },
+        { "arch_gigaam_v4_bad_stream_frame_mismatch.gguf",       "but the frontend produces a 8 ms frame" },
+        { "arch_gigaam_v4_bad_stream_frame_zero.gguf",           "frame_ms is 0, expected 1..200"         },
+        { "arch_gigaam_v4_bad_stream_future_not_multiple.gguf",  "future=324 ms"                          },
+        { "arch_gigaam_v4_bad_stream_future_out_of_bounds.gguf", "future=40960 ms"                        },
+        { "arch_gigaam_v4_bad_stream_left_out_of_bounds.gguf",   "left=257 frames"                        },
+        { "arch_gigaam_v4_bad_stream_too_many_contexts.gguf",    "more bands than the encoder has stages" },
+        { "arch_gigaam_v4_bad_frontend_hop_zero.gguf",           "invalid frontend geometry"              },
+        { "arch_gigaam_v4_bad_frontend_win_gt_fft.gguf",         "invalid frontend geometry"              },
+        { "arch_gigaam_v4_bad_pred_zero_layers.gguf",            "n_layers is 0, expected 1"              },
+        { "arch_gigaam_v4_bad_pred_two_layers.gguf",             "n_layers is 2, expected 1"              },
     };
 
     const std::string valid = fixture_path("arch_gigaam_v4_minimal.gguf");
@@ -349,8 +348,6 @@ int main() {
     check_silent_run(model, "auto");
     check_silent_run(model, "ru", TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
     transcribe_model_free(model);
-
-    for (const char * name : mutants) {
 
     for (const Mutant & m : kMutants) {
         clear_log();

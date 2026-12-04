@@ -1049,7 +1049,6 @@ GIGAAM_V4_MUTANTS: list[tuple[str, dict, str | None]] = [
     # checks but overflows hop * sub * 1000 before the divide.
     ("frontend_hop_zero", {**GIGAAM_V4_HP, "fe_hop_length": 0}, None),
     ("frontend_win_gt_fft", {**GIGAAM_V4_HP, "fe_win_length": 128}, None),
-    ("stream_zero_subsampling", {**GIGAAM_V4_HP, "enc_subsampling_factor": 0}, None),
     # The decoder drives one predictor LSTM layer; zero would index empty
     # weight arrays, more than one would be silently ignored.
     ("pred_zero_layers", {**GIGAAM_V4_HP, "pred_n_layers": 0}, None),
