@@ -137,7 +137,7 @@ details.
 | Field | Value |
 | --- | --- |
 | Reference | `modeling_gigaam.py` from `ai-sage/GigaAM-v4` @ `180301a`, built in F32 on CPU by `scripts/lib/gigaam_v4_hf.py` |
-| Streaming parity | `GigaAMStreaming` from the same module: the streamed transcript on `samples/jfk.wav` matches at 160, 320 and 640 ms future context |
+| Streaming parity | `GigaAMStreaming` from the same module; `transcribe_gigaam_stream_real_smoke` checks the streamed transcript on `samples/jfk.wav` exactly at 160, 320 and 640 ms |
 | Dump script | `scripts/dump_reference_gigaam_v4_hf.py` |
 | Manifest | `tests/golden/gigaam/gigaam-v4-e2e-rnnt.manifest.json` |
 | Tolerances | `tests/tolerances/gigaam-v4.json` |

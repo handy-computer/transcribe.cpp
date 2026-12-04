@@ -1126,6 +1126,23 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     add_test(NAME transcribe_gigaam_multilingual_v2_smoke COMMAND transcribe_gigaam_multilingual_v2_smoke)
     set_tests_properties(transcribe_gigaam_multilingual_v2_smoke PROPERTIES SKIP_RETURN_CODE 77)
 
+    # Real-model GigaAM-v4 streaming parity with the reference at 160/320/640 ms.
+    add_executable(transcribe_gigaam_stream_real_smoke
+        gigaam_stream_real_smoke.cpp)
+
+    target_link_libraries(transcribe_gigaam_stream_real_smoke
+        PRIVATE transcribe transcribe-common-example)
+
+    target_compile_definitions(transcribe_gigaam_stream_real_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+
+    transcribe_apply_warnings(transcribe_gigaam_stream_real_smoke)
+
+    add_test(NAME transcribe_gigaam_stream_real_smoke
+        COMMAND transcribe_gigaam_stream_real_smoke)
+    set_tests_properties(transcribe_gigaam_stream_real_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
     # Real-model GigaAM workspace-retention regression.
     add_executable(transcribe_gigaam_workspace_release_smoke
         gigaam_workspace_release_smoke.cpp)
