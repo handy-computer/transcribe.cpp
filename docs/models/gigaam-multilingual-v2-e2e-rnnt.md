@@ -3,10 +3,29 @@
 <!-- catalog:intro -->
 Upstream: [`ai-sage/GigaAM-Multilingual-v2`](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2) at [`c21483b`](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2/commit/c21483b).
 
-Transcribes speech in 21 languages, with capital letters and punctuation: Russian, English, Kazakh, Kyrgyz, Uzbek, Belarusian, French, Spanish, Bashkir, Georgian, Armenian, Romanian, Turkmen, Azerbaijani, Tajik, German, Italian, Dutch, Polish, Portuguese and Tatar. A language hint is optional. Without one, the model is as accurate on FLEURS as with it. Recordings of any length work. It does not transcribe live audio, translate, or report which language it heard.
+Offline multilingual speech-to-text covering 21 languages, with punctuation and capitalization: Russian, English, German, French, Spanish, Italian, Portuguese, Dutch, Polish, Romanian, Belarusian, Kazakh, Kyrgyz, Uzbek, Tajik, Turkmen, Azerbaijani, Georgian, Armenian, Bashkir and Tatar. A Zapformer encoder conditioned on a language embedding, with an RNN-T decoder. The source language is selected per call (--language kk, hy, ...) or left to the model (auto). Recordings of any length are encoded in overlapping 25 s windows. Not a streaming model and does not translate.
 <!-- /catalog -->
 
-Other GigaAM models are on the [GigaAM page](gigaam.md).
+## What it's for
+
+Offline speech-to-text in 21 languages, with cased and punctuated output.
+It is the most accurate GigaAM model on FLEURS Russian and English, and
+covers far more languages than the others. It is about three times the
+size of [`gigaam-v4-e2e-rnnt`](gigaam-v4-e2e-rnnt.md) and about three times
+slower.
+
+The encoder is GigaAM-v4's Zapformer, larger and conditioned on a language
+embedding. The source language is selected per call (`--language kk`).
+Without a hint, or with `--language auto`, the model uses its default
+embedding, which is how ai-sage reports its own results. On FLEURS the two
+are within 0.2 points of each other on every language, so the hint is
+optional. The model does not report which language it heard.
+
+The checkpoint's `raw` head (lowercase, no punctuation) and its streaming
+modes are not part of this port. Other GigaAM models are on the
+[GigaAM page](gigaam.md). See ai-sage's
+[model card](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2) for
+training data and their own evaluation.
 
 <!-- catalog:pin -->
 Licensed MIT. Ported from upstream commit [`c21483b`](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2/commit/c21483b), pinned 2026-11-27. Validated against the upstream `modeling_gigaam.py` reference at transcribe.cpp commit [`d704775e`](https://github.com/handy-computer/transcribe.cpp/tree/d704775e) on 2026-12-04.
@@ -14,9 +33,9 @@ Licensed MIT. Ported from upstream commit [`c21483b`](https://huggingface.co/ai-
 
 ## Download
 
-Use **Q8_0**. It is as accurate as the full-size file at about a quarter of
-the size. Q4_K_M is the smallest and about as accurate on the test sets
-here, but a little slower than Q8_0 on CPU.
+Q8_0 is the recommended download. Every quant is within 0.05 points of
+F32 on LibriSpeech and on FLEURS Russian, English and Kazakh, so Q4_K_M is
+a good choice when size matters. On CPU it runs a little slower than Q8_0.
 
 <!-- catalog:downloads -->
 | Quantization | Download |    Size | WER (LibriSpeech test-clean) |
@@ -34,18 +53,14 @@ WER on the full LibriSpeech test-clean split (2,620 utterances), batch size 8, t
 <!-- /catalog -->
 
 <!-- catalog:prose field=wer.notes -->
-WER is the share of words the model gets wrong. Lower is better. The original
-PyTorch model scores 1.94% on the same audio. On FLEURS Russian, English and
-Kazakh it scores 4.02%, 4.50% and 4.84%, and the full-size file scores 4.02%,
-4.49% and 4.81%.
-
-The Uzbek number is too high. FLEURS writes oʻ and gʻ with a special
-character, and the model writes a plain apostrophe. The scorer removes the
-apostrophe but keeps the special character, so most words with those letters
-count as errors. Counting the two as the same, Uzbek Q8_0 is 6.5%.
+Greedy RNN-T decoding, no external LM. PyTorch reference baseline on the same
+manifest: 1.94%. ai-sage does not publish a LibriSpeech or FLEURS number. FLEURS
+Uzbek reads high because its references spell oʻ and gʻ with U+02BB, which the
+normalizer keeps, while the model writes an apostrophe, which it drops. Counting
+the two as equal, Uzbek Q8_0 is 6.5%.
 <!-- /catalog -->
 
-Accuracy on FLEURS, a test set of read speech, with the language hint set:
+FLEURS test, language given:
 
 <!-- catalog:accuracy -->
 **FLEURS test**
@@ -72,23 +87,12 @@ Accuracy on FLEURS, a test set of read speech, with the language hint set:
 | uz       | WER    | 28.90% |
 <!-- /catalog -->
 
-## Language hint
+## Languages
 
-The model conditions its encoder on a language. `--language <code>` selects
-one of its 21 codes: `ru`, `en`, `kk`, `ky`, `uz`, `be`, `fr`, `es`, `ba`,
-`ka`, `hy`, `ro`, `tk`, `az`, `tg`, `de`, `it`, `nl`, `pl`, `pt`, `tt`.
-Leaving it out, or passing `auto`, selects the model's default setting,
-which is what the upstream model card reports its results with. On FLEURS
-the default setting is as accurate as naming the language. The
-[family doc](../porting/families/gigaam.md#multilingual-v2-e2e-rnn-t) has
-both. The model does not report which language it heard. Any other code
-fails with `run: unsupported language`.
-
-```bash
-build/bin/transcribe-cli \
-  -m models/gigaam-multilingual-v2-e2e-rnnt/gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf \
-  --language kk speech.wav
-```
+`ru`, `en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`, `ro`, `be`, `kk`,
+`ky`, `uz`, `tg`, `tk`, `az`, `ka`, `hy`, `ba`, `tt`. FLEURS has no
+Bashkir, Turkmen or Tatar test set, so those three are not in the table
+above. Any other `--language` value fails with `run: unsupported language`.
 
 ## Quick start
 
@@ -98,8 +102,11 @@ cmake --build build
 
 build/bin/transcribe-cli \
   -m models/gigaam-multilingual-v2-e2e-rnnt/gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf \
+  --language ru \
   samples/ru.wav
 ```
+
+Leave out `--language` to let the model choose.
 
 ## Speed
 
@@ -158,10 +165,10 @@ uv run scripts/bench/run.py --profile --models gigaam-multilingual-v2-e2e-rnnt
 
 ## For developers
 
-This port is checked against the original PyTorch model, layer by layer,
-with `scripts/validate.py`. The
-[family doc](../porting/families/gigaam.md#multilingual-v2-e2e-rnn-t) has the
-details.
+This port is checked against ai-sage's PyTorch model, layer by layer, with
+`scripts/validate.py`. The
+[family doc](../porting/families/gigaam.md#multilingual-v2-e2e-rnn-t) has
+the details.
 
 | Field | Value |
 | --- | --- |

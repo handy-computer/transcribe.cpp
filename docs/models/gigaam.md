@@ -46,10 +46,10 @@ see the family doc at
   GigaAM-v4's Zapformer encoder with the v3 RNN-T head shape; lower WER on
   FLEURS Russian than `gigaam-v3-e2e-rnnt` (see the
   [model page](gigaam-v4-e2e-rnnt.md#download)).
-- **Cased + punctuated text in any of 21 languages**, Russian and
-  English included. `gigaam-multilingual-v2-e2e-rnnt` has lower WER than
-  `gigaam-v4-e2e-rnnt` on FLEURS Russian and English, and is about three
-  times the size and three times slower (see the
+- **Cased + punctuated text in 21 languages.**
+  `gigaam-multilingual-v2-e2e-rnnt` — the best GigaAM model on FLEURS
+  Russian and English, at about three times the size and compute of
+  `gigaam-v4-e2e-rnnt` (see the
   [model page](gigaam-multilingual-v2-e2e-rnnt.md#download)).
 - **Russian, English, Kazakh, Kyrgyz, or Uzbek.**
   `gigaam-multilingual-large-ctc` — lowercase charwise output with no
@@ -144,15 +144,12 @@ validation results.
 
 `gigaam-multilingual-v2-e2e-rnnt` is the `e2e` head of
 [`ai-sage/GigaAM-Multilingual-v2`](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2).
-It transcribes Russian, English, Kazakh, Kyrgyz, Uzbek, Belarusian,
-French, Spanish, Bashkir, Georgian, Armenian, Romanian, Turkmen,
-Azerbaijani, Tajik, German, Italian, Dutch, Polish, Portuguese and Tatar
-into cased, punctuated text. The encoder is a larger Zapformer (7, 12 and
-6 layers at 1024, 1280 and 1024 dims) conditioned on a language:
-`--language kk` selects Kazakh, and leaving it out (or `--language auto`)
-selects the model's default setting, which on FLEURS is as accurate as
-naming the language. The model does not report which language it heard.
-The checkpoint's `raw` head and streaming modes are not converted.
+It transcribes 21 languages into cased, punctuated text, from Russian and
+English to Kazakh, Georgian and Tatar. The encoder is a larger version of
+v4's Zapformer, conditioned on a language embedding. Pass `--language kk`
+to select a language, or leave it out to let the model choose. On FLEURS
+both give the same accuracy. The checkpoint's `raw` head and streaming
+modes are not converted.
 
 Downloads, WER, speed and the reproduction commands are on the
 [model page](gigaam-multilingual-v2-e2e-rnnt.md). The
