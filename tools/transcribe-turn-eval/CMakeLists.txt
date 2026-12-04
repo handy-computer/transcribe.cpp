@@ -11,6 +11,7 @@ target_link_libraries(transcribe-turn-eval
 )
 
 transcribe_apply_warnings(transcribe-turn-eval)
+transcribe_use_utf8_codepage(transcribe-turn-eval)
 
 set_target_properties(transcribe-turn-eval PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

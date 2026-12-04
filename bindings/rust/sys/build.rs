@@ -111,9 +111,39 @@ fn main() {
             )
         });
         println!("cargo:rerun-if-changed={}", manifest.display());
+        // Reinstalling an edited library need not change the link manifest.
+        // Watch its artifacts too, otherwise Windows keeps the old staged DLLs.
+        for subdir in ["bin", "lib", "lib64", "include"] {
+            let artifacts = prefix.join(subdir);
+            if artifacts.exists() {
+                println!("cargo:rerun-if-changed={}", artifacts.display());
+            }
+        }
         emit_link_lines(&prefix, &manifest);
         return;
     }
+
+    for var in [
+        "TRANSCRIBE_CACHE_DIR",
+        "TRANSCRIBE_CACHE_KEEP",
+        "TRANSCRIBE_FORCE_REBUILD",
+        "TRANSCRIBE_CUDA_ARCHITECTURES",
+        "CMAKE_CUDA_ARCHITECTURES",
+        "TRANSCRIBE_NO_CCACHE",
+        "TRANSCRIBE_CCACHE_PATH",
+        "GGML_CCACHE",
+        "TRANSCRIBE_NO_NINJA",
+        "TRANSCRIBE_NINJA_PATH",
+        "CMAKE_GENERATOR",
+        "TRANSCRIBE_CMAKE_ARGS",
+        "CMAKE_ARGS",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+
+    // Explicit escape hatch: skip the persistent cache and compile from source.
+    let force_rebuild = env::var_os("TRANSCRIBE_FORCE_REBUILD").is_some();
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
     // `dynamic-backends` (loadable backend modules) requires a shared library,
     // so it implies `shared`. The Cargo manifest already encodes that implication
@@ -126,6 +156,75 @@ fn main() {
     let is_apple = matches!(target_os.as_str(), "macos" | "ios");
     let is_x86 = matches!(target_arch.as_str(), "x86" | "x86_64");
 
+    let mut active_features = Vec::new();
+    if shared {
+        active_features.push("shared");
+    }
+    if dynamic_backends {
+        active_features.push("dynamic-backends");
+    }
+    if feature("METAL") {
+        active_features.push("metal");
+    }
+    if feature("VULKAN") {
+        active_features.push("vulkan");
+    }
+    if feature("CUDA") {
+        active_features.push("cuda");
+    }
+    if feature("ROCM") {
+        active_features.push("rocm");
+    }
+    if feature("OPENMP") {
+        active_features.push("openmp");
+    }
+
+    let is_cuda = feature("CUDA");
+    let cuda_arch = resolve_cuda_arch(is_cuda);
+
+    let cmake_args_env = env::var("TRANSCRIBE_CMAKE_ARGS")
+        .or_else(|_| env::var("CMAKE_ARGS"))
+        .ok();
+
+    // Cache key includes a source-tree fingerprint (newest mtime, file count,
+    // total size across tracked source dirs), targeted CUDA arch, and CMake
+    // configure flags so the persistent cache invalidates automatically when
+    // sources change, when switching between dev (single-arch) and release
+    // (multi-arch), or when CMake configure flags change.
+    let cache_key = compute_cache_key(
+        &root,
+        &target_os,
+        &target_arch,
+        &target_env,
+        &active_features,
+        cuda_arch.as_deref(),
+        cmake_args_env.as_deref(),
+    );
+    let cache_dir = get_cache_root().join(&cache_key);
+
+    // Persistent cache hit: copy the cached install into OUT_DIR and skip
+    // CMake entirely — so repeated builds across target dirs only recompile
+    // when sources or configuration change. Only an entry under this exact key
+    // is ever used: a key-less fallback would hand one configuration's library
+    // to another (e.g. CPU vs CUDA).
+    if !force_rebuild && find_manifest(&cache_dir).is_some() {
+        clear_install_tree(&out_dir);
+        if copy_dir_all(&cache_dir, &out_dir).is_ok() {
+            if let Some(manifest) = find_manifest(&out_dir) {
+                println!(
+                    "cargo:warning=transcribe-cpp-sys: [CACHE HIT] Using persistent cached build from {} (0s compile time)",
+                    cache_dir.display()
+                );
+                emit_link_lines(&out_dir, &manifest);
+                return;
+            }
+        }
+    }
+
+    println!(
+        "cargo:warning=transcribe-cpp-sys: [CACHE MISS] Compiling transcribe-cpp via CMake..."
+    );
+
     let mut cfg = cmake::Config::new(&root);
     cfg.profile("Release") // a transcription library always wants an optimized native core
         .define("TRANSCRIBE_INSTALL", "ON")
@@ -133,6 +232,38 @@ fn main() {
         .define("TRANSCRIBE_BUILD_EXAMPLES", "OFF")
         .define("TRANSCRIBE_BUILD_TOOLS", "OFF")
         .define("TRANSCRIBE_BUILD_SHARED", if shared { "ON" } else { "OFF" });
+
+    // Ninja generator setup:
+    // On Windows with MSVC, bootstrap the MSVC environment (via vcvars64.bat
+    // if needed) and configure Ninja for fast parallel compilation if present.
+    let explicit_non_ninja = env::var("CMAKE_GENERATOR")
+        .is_ok_and(|g| !g.trim().is_empty() && !g.trim().eq_ignore_ascii_case("Ninja"));
+    let ninja_disabled = env::var_os("TRANSCRIBE_NO_NINJA").is_some() || explicit_non_ninja;
+
+    let mut using_ninja = false;
+    if !ninja_disabled {
+        let msvc_ok = target_env != "msvc" || setup_msvc_environment();
+        if msvc_ok {
+            if let Some(ninja_path) = find_ninja() {
+                println!(
+                    "cargo:warning=transcribe-cpp-sys: [NINJA] Using Ninja generator ({})",
+                    ninja_path.display()
+                );
+                cfg.generator("Ninja");
+                if ninja_path.is_absolute() {
+                    cfg.define(
+                        "CMAKE_MAKE_PROGRAM",
+                        ninja_path.to_string_lossy().replace('\\', "/"),
+                    );
+                }
+                using_ninja = true;
+            }
+        }
+    }
+
+    if !using_ninja {
+        println!("cargo:warning=transcribe-cpp-sys: [BUILD] Using default CMake generator");
+    }
 
     // Force optimization on MSVC. `.profile("Release")` only selects the *config*
     // (and CRT) of the Visual Studio multi-config generator — it does NOT
@@ -207,12 +338,48 @@ fn main() {
     if feature("VULKAN") {
         cfg.define("TRANSCRIBE_VULKAN", "ON");
     }
-    if feature("CUDA") {
+    if is_cuda {
         cfg.define("TRANSCRIBE_CUDA", "ON");
+        if let Some(arch) = &cuda_arch {
+            println!(
+                "cargo:warning=transcribe-cpp-sys: [CUDA DEV] Auto-detected local GPU -> targeting {arch} (fast single-arch build)"
+            );
+            cfg.define("CMAKE_CUDA_ARCHITECTURES", arch);
+        } else {
+            println!(
+                "cargo:warning=transcribe-cpp-sys: [CUDA RELEASE] Targeting full distribution multi-arch set"
+            );
+        }
     }
     if feature("ROCM") {
         cfg.define("TRANSCRIBE_HIP", "ON");
     }
+
+    // ccache / sccache: compiler caching to accelerate recompilation on cache misses.
+    // On Windows, sccache cannot parse nvcc response/command flags cleanly, so skip
+    // wrapping CMAKE_CUDA_COMPILER_LAUNCHER with sccache there.
+    let ccache_disabled = env::var_os("TRANSCRIBE_NO_CCACHE").is_some()
+        || env::var("GGML_CCACHE").as_deref() == Ok("OFF");
+    if !ccache_disabled {
+        if let Some(ccache) = find_ccache() {
+            println!(
+                "cargo:warning=transcribe-cpp-sys: [CCACHE] Enabling compiler caching launcher ({})",
+                ccache.display()
+            );
+            let ccache_str = ccache.to_string_lossy();
+            cfg.define("CMAKE_C_COMPILER_LAUNCHER", &*ccache_str);
+            cfg.define("CMAKE_CXX_COMPILER_LAUNCHER", &*ccache_str);
+            let is_sccache = ccache_str.to_lowercase().contains("sccache");
+            if is_cuda && !(is_sccache && target_os == "windows") {
+                cfg.define("CMAKE_CUDA_COMPILER_LAUNCHER", &*ccache_str);
+            }
+        } else {
+            cfg.define("GGML_CCACHE", "OFF");
+        }
+    } else {
+        cfg.define("GGML_CCACHE", "OFF");
+    }
+
     // Keep OpenMP OFF unless explicitly opted in. TRANSCRIBE_USE_OPENMP already
     // defaults OFF in CMake (the native ggml threadpool is the default path); we
     // set it explicitly here so `--features openmp` is the single switch. We keep
@@ -246,12 +413,9 @@ fn main() {
     // it exists so a consumer is never blocked. The link line is still
     // reconstructed from the regenerated manifest, so whatever this turns on is
     // linked correctly with no per-flag knowledge here.
-    for var in ["TRANSCRIBE_CMAKE_ARGS", "CMAKE_ARGS"] {
-        println!("cargo:rerun-if-env-changed={var}");
-        if let Ok(extra) = env::var(var) {
-            for arg in split_cmake_args(&extra) {
-                cfg.configure_arg(arg);
-            }
+    if let Some(extra) = &cmake_args_env {
+        for arg in split_cmake_args(extra) {
+            cfg.configure_arg(arg);
         }
     }
 
@@ -262,7 +426,70 @@ fn main() {
         cfg.out_dir(short);
     }
 
+    // Clean build directory if generator changed (e.g. Visual Studio -> Ninja)
+    // or if the build directory path changed / has stale CMakeCache pointing to an old location.
+    let build_dir = short.as_ref().unwrap_or(&out_dir).join("build");
+    if build_dir.exists() {
+        let cache_txt = build_dir.join("CMakeCache.txt");
+        let should_clean = if cache_txt.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&cache_txt) {
+                let has_ninja = content.contains("CMAKE_GENERATOR:INTERNAL=Ninja");
+                let build_dir_normalized = build_dir.to_string_lossy().replace('\\', "/");
+                let path_mismatch = content.lines().any(|line| {
+                    if let Some(rest) = line.strip_prefix("CMAKE_CACHEFILE_DIR:INTERNAL=") {
+                        !rest.trim().eq_ignore_ascii_case(&build_dir_normalized)
+                    } else {
+                        false
+                    }
+                });
+                using_ninja != has_ninja || path_mismatch
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
+        // Also check if any external project cache in build/e has a path mismatch.
+        let sub_cache = build_dir
+            .join("e")
+            .join("src")
+            .join("vulkan-shaders-gen-build")
+            .join("CMakeCache.txt");
+        let sub_mismatch = if sub_cache.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&sub_cache) {
+                let sub_dir_normalized = sub_cache
+                    .parent()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                content.lines().any(|line| {
+                    if let Some(rest) = line.strip_prefix("CMAKE_CACHEFILE_DIR:INTERNAL=") {
+                        !rest.trim().eq_ignore_ascii_case(&sub_dir_normalized)
+                    } else {
+                        false
+                    }
+                })
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
+        if should_clean || sub_mismatch {
+            println!(
+                "cargo:warning=transcribe-cpp-sys: Generator changed or build path moved -> cleaning build directory {}",
+                build_dir.display()
+            );
+            let _ = std::fs::remove_dir_all(&build_dir);
+        }
+    }
+
     // Builds + installs into OUT_DIR; the returned path IS the install prefix.
+    // `cmake --install` only adds and overwrites, so the previous
+    // configuration's install goes first (the build tree itself is kept).
+    clear_install_tree(&out_dir);
     let prefix = cfg.build();
     // Emit downstream paths via the durable OUT_DIR, not the junction — cargo
     // caches them across builds, and the junction may be deleted between runs.
@@ -274,6 +501,24 @@ fn main() {
 
     let manifest = find_manifest(&prefix)
         .unwrap_or_else(|| panic!("transcribe-link.json not found under {}", prefix.display()));
+
+    // Cache build artifacts to persistent storage for future builds. A partial
+    // entry under this key (an interrupted save has no manifest, so it was a
+    // miss) goes first, so the entry holds exactly this install.
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    if let Err(e) = copy_dir_all(&prefix, &cache_dir) {
+        println!(
+            "cargo:warning=transcribe-cpp-sys: failed to cache build to {}: {e}",
+            cache_dir.display()
+        );
+    } else {
+        println!(
+            "cargo:warning=transcribe-cpp-sys: [CACHE SAVED] Cached transcribe-cpp artifacts to {}",
+            cache_dir.display()
+        );
+        evict_old_cache_entries(&get_cache_root(), &cache_dir);
+    }
+
     emit_link_lines(&prefix, &manifest);
 }
 
@@ -596,5 +841,525 @@ fn stage_windows_dlls(prefix: &Path) {
                 let _ = std::fs::copy(dll, dest.join(name));
             }
         }
+        // The copy is additive, so a ggml backend module this configuration
+        // does not build (e.g. a CUDA build's ggml-cuda.dll staged before a
+        // CPU-only build) would stay beside the executables and be loaded from
+        // there. The ggml DLLs are this library's own; any not in the current
+        // install goes.
+        if let Ok(entries) = std::fs::read_dir(&dest) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let ours = name.starts_with("ggml") && name.ends_with(".dll");
+                if ours
+                    && !dlls
+                        .iter()
+                        .any(|d| d.file_name().and_then(|n| n.to_str()) == Some(name))
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
     }
+}
+
+/// Root directory for persistent out-of-tree transcribe.cpp build artifacts.
+/// (TRANSCRIBE_DIR never reaches here: main() links it directly.)
+fn get_cache_root() -> PathBuf {
+    if let Ok(dir) = env::var("TRANSCRIBE_CACHE_DIR") {
+        return PathBuf::from(dir);
+    }
+    let base = if cfg!(windows) {
+        env::var_os("LOCALAPPDATA")
+            .or_else(|| env::var_os("APPDATA"))
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"))
+    } else {
+        env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+    };
+    base.join("transcribe_cpp_cache")
+}
+
+/// Compute a unique cache key for the target platform, enabled features,
+/// CMake configure flags, and source tree fingerprint. The source fingerprint
+/// (newest mtime, file count, total size across tracked source dirs) ensures
+/// the cache invalidates when any source file changes. Hashing cmake_args
+/// ensures changing CMake build flags invalidates the cache and triggers a
+/// reconfigure.
+fn compute_cache_key(
+    root: &Path,
+    target_os: &str,
+    target_arch: &str,
+    target_env: &str,
+    features: &[&str],
+    cuda_arch: Option<&str>,
+    cmake_args: Option<&str>,
+) -> String {
+    let mut s = format!("{target_os}-{target_arch}-{target_env}-release-");
+    let mut sorted_features = features.to_vec();
+    sorted_features.sort();
+    for f in sorted_features {
+        s.push_str(f);
+        s.push('_');
+    }
+    if let Some(arch) = cuda_arch {
+        s.push_str("cudaarch-");
+        s.push_str(arch);
+        s.push('_');
+    }
+    if let Some(extra) = cmake_args {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            s.push_str("args-");
+            s.push_str(trimmed);
+            s.push('_');
+        }
+    }
+    s.push_str(&format!("src-{}", max_source_mtime(root)));
+    let mut hash: u64 = 0xcbf29ce484222325; // FNV-1a: stable across rustc versions
+    for b in s.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{target_os}_{target_arch}_{target_env}_{hash:016x}")
+}
+
+/// Probe the local GPU compute capability via nvidia-smi.
+fn probe_local_gpu_arch() -> Option<String> {
+    let output = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    let mut parts = line.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+
+    let arch = format!("{major}{minor}");
+    if major >= 12 {
+        Some(format!("{arch}a-real"))
+    } else {
+        Some(format!("{arch}-real"))
+    }
+}
+
+/// Resolve the CUDA target architecture policy.
+///
+/// Returns `Some(arch)` for a specific architecture (e.g. "89-real" for local dev),
+/// or `None` when building the full multi-arch distribution set (for release builds).
+fn resolve_cuda_arch(is_cuda: bool) -> Option<String> {
+    if !is_cuda {
+        return None;
+    }
+
+    if let Ok(val) =
+        env::var("TRANSCRIBE_CUDA_ARCHITECTURES").or_else(|_| env::var("CMAKE_CUDA_ARCHITECTURES"))
+    {
+        let val = val.trim();
+        if val == "default" {
+            return None; // None signals CMake default / full multi-arch
+        }
+        if val == "auto" {
+            return probe_local_gpu_arch();
+        }
+        if !val.is_empty() {
+            return Some(val.to_string());
+        }
+    }
+
+    // Default policy:
+    // Dev build (`cargo run`, `cargo test` -> PROFILE == "debug" or DEBUG == "true"):
+    // auto-detect local GPU for fast single-architecture compilation.
+    // Release build (`cargo build --release` -> PROFILE == "release"):
+    // full multi-arch distribution set.
+    let profile = env::var("PROFILE").unwrap_or_default();
+    let debug_var = env::var("DEBUG").unwrap_or_default();
+    let is_dev = profile == "debug" || debug_var == "true" || debug_var == "1" || debug_var == "2";
+
+    if is_dev {
+        probe_local_gpu_arch()
+    } else {
+        None
+    }
+}
+
+/// Find ccache or sccache on PATH, from TRANSCRIBE_CCACHE_PATH, or in standard developer tool locations.
+fn find_ccache() -> Option<PathBuf> {
+    if let Ok(p) = env::var("TRANSCRIBE_CCACHE_PATH") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    for bin in ["ccache", "sccache"] {
+        if std::process::Command::new(bin)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(PathBuf::from(bin));
+        }
+    }
+    if let Some(userprofile) = env::var_os("USERPROFILE") {
+        let user_path = PathBuf::from(userprofile);
+        for name in ["ccache.exe", "sccache.exe"] {
+            let cargo_bin = user_path.join(".cargo").join("bin").join(name);
+            if cargo_bin.is_file() {
+                return Some(cargo_bin);
+            }
+            let local_bin = user_path
+                .join("AppData")
+                .join("Local")
+                .join("bin")
+                .join(name);
+            if local_bin.is_file() {
+                return Some(local_bin);
+            }
+        }
+    }
+    None
+}
+
+/// Find ninja executable path on PATH, from TRANSCRIBE_NINJA_PATH, or in Visual Studio CMake directory.
+fn find_ninja() -> Option<PathBuf> {
+    if let Ok(p) = env::var("TRANSCRIBE_NINJA_PATH") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if std::process::Command::new("ninja")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return Some(PathBuf::from("ninja"));
+    }
+    #[cfg(windows)]
+    if let Some(vs_ninja) = find_vs_ninja() {
+        return Some(vs_ninja);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn locate_vswhere() -> PathBuf {
+    let default_path =
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
+    if default_path.is_file() {
+        return default_path;
+    }
+    if let Some(pf86) = env::var_os("ProgramFiles(x86)") {
+        return PathBuf::from(pf86).join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    }
+    default_path
+}
+
+#[cfg(windows)]
+fn find_vs_ninja() -> Option<PathBuf> {
+    let vswhere_path = locate_vswhere();
+    if !vswhere_path.is_file() {
+        return None;
+    }
+    let output = std::process::Command::new(&vswhere_path)
+        .args(["-latest", "-products", "*", "-property", "installationPath"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let vs_install = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    if vs_install.is_empty() {
+        return None;
+    }
+    let vs_ninja = PathBuf::from(vs_install)
+        .join(r"Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe");
+    vs_ninja.is_file().then_some(vs_ninja)
+}
+
+#[cfg(not(windows))]
+fn setup_msvc_environment() -> bool {
+    true
+}
+
+/// Setup MSVC environment on Windows if cl.exe is not in PATH.
+/// Returns true if MSVC environment is active/ready.
+#[cfg(windows)]
+fn setup_msvc_environment() -> bool {
+    use std::os::windows::process::CommandExt;
+
+    // If cl.exe is already runnable, environment is already set up.
+    if std::process::Command::new("cl.exe").output().is_ok() {
+        return true;
+    }
+
+    let vswhere_path = locate_vswhere();
+    if !vswhere_path.is_file() {
+        println!(
+            "cargo:warning=transcribe-cpp-sys: [MSVC] vswhere.exe not found at {}",
+            vswhere_path.display()
+        );
+        return false;
+    }
+
+    let output = match std::process::Command::new(&vswhere_path)
+        .args([
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property",
+            "installationPath",
+        ])
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            println!(
+                "cargo:warning=transcribe-cpp-sys: [MSVC] vswhere failed with status {:?}",
+                o.status
+            );
+            return false;
+        }
+        Err(e) => {
+            println!("cargo:warning=transcribe-cpp-sys: [MSVC] vswhere execution error: {e}");
+            return false;
+        }
+    };
+
+    let vs_install = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if vs_install.is_empty() {
+        println!(
+            "cargo:warning=transcribe-cpp-sys: [MSVC] vswhere returned empty installation path"
+        );
+        return false;
+    }
+
+    let vcvars_bat = PathBuf::from(&vs_install).join(r"VC\Auxiliary\Build\vcvars64.bat");
+    if !vcvars_bat.is_file() {
+        println!(
+            "cargo:warning=transcribe-cpp-sys: [MSVC] vcvars64.bat not found at {}",
+            vcvars_bat.display()
+        );
+        return false;
+    }
+
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.args(["/d", "/s", "/c"]);
+    cmd.raw_arg(format!("\"\"{}\" >nul && set\"", vcvars_bat.display()));
+
+    let cmd_output = match cmd.output() {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            println!(
+                "cargo:warning=transcribe-cpp-sys: [MSVC] vcvars64.bat failed with status {:?}: {}",
+                o.status,
+                stderr.trim()
+            );
+            return false;
+        }
+        Err(e) => {
+            println!("cargo:warning=transcribe-cpp-sys: [MSVC] cmd.exe execution error: {e}");
+            return false;
+        }
+    };
+
+    let env_text = String::from_utf8_lossy(&cmd_output.stdout);
+    let mut count = 0;
+    for line in env_text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty() && key != "PROMPT" {
+                env::set_var(key, v.trim());
+                count += 1;
+            }
+        }
+    }
+    println!(
+        "cargo:warning=transcribe-cpp-sys: [MSVC] Loaded {count} environment variables from vcvars64.bat"
+    );
+    true
+}
+
+/// Keep the cache root bounded: every source change or configuration adds a
+/// full install (100+ MB with CUDA), and nothing else ever removes one. After
+/// a save, entries beyond the newest TRANSCRIBE_CACHE_KEEP (default 6) are
+/// deleted, oldest first. Only directories named like this script's keys
+/// (`<os>_<arch>_<env>_<16 hex>`) are candidates, and never the one just saved,
+/// so a custom TRANSCRIBE_CACHE_DIR holding anything else is left alone.
+fn evict_old_cache_entries(root: &Path, keep_dir: &Path) {
+    let keep = env::var("TRANSCRIBE_CACHE_KEEP")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(6)
+        .max(1);
+    let is_key = |name: &str| {
+        let hash = name.rsplit('_').next().unwrap_or("");
+        name.matches('_').count() >= 3
+            && hash.len() == 16
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| is_key(&e.file_name().to_string_lossy()))
+        .filter(|e| e.path() != keep_dir)
+        .filter_map(|e| {
+            let mtime = e.metadata().and_then(|m| m.modified()).ok()?;
+            Some((mtime, e.path()))
+        })
+        .collect();
+    // The entry just saved counts toward `keep`.
+    if found.len() < keep {
+        return;
+    }
+    found.sort_by_key(|e| std::cmp::Reverse(e.0)); // newest first
+    for (_, stale) in found.into_iter().skip(keep - 1) {
+        if std::fs::remove_dir_all(&stale).is_ok() {
+            println!(
+                "cargo:warning=transcribe-cpp-sys: [CACHE EVICT] Removed old cached build {}",
+                stale.display()
+            );
+        }
+    }
+}
+
+/// Fingerprint the source trees that participate in the native build: the
+/// newest file modification time plus the file count and total size. When a
+/// source file changes (git pull, local edit) the newest mtime advances; a
+/// deleted or replaced file that leaves the newest mtime alone still moves the
+/// count or the size. Either way the cache key changes, forcing a recompile.
+/// Metadata-based (not a content hash) for speed.
+fn max_source_mtime(root: &Path) -> String {
+    let mut fp = SourceFingerprint::default();
+    for p in [
+        "CMakeLists.txt",
+        "CMakePresets.json",
+        "include",
+        "src",
+        "ggml",
+        "cmake",
+        "bindings/rust/sys",
+    ] {
+        walk_mtimes(&root.join(p), &mut fp);
+    }
+    let mtime = match fp
+        .max
+        .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+    {
+        Some(d) => format!("{:016x}", d.as_nanos()),
+        None => "0".to_string(),
+    };
+    format!("{mtime}-{}-{}", fp.files, fp.bytes)
+}
+
+#[derive(Default)]
+struct SourceFingerprint {
+    max: Option<std::time::SystemTime>,
+    files: u64,
+    bytes: u64,
+}
+
+fn walk_mtimes(path: &Path, fp: &mut SourceFingerprint) {
+    if path.is_file() {
+        if let Ok(meta) = path.metadata() {
+            fp.files += 1;
+            fp.bytes = fp.bytes.wrapping_add(meta.len());
+            if let Ok(mtime) = meta.modified() {
+                if fp.max.is_none_or(|m| mtime > m) {
+                    fp.max = Some(mtime);
+                }
+            }
+        }
+    } else if path.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name == "."
+                    || name == ".."
+                    || name.starts_with('.')
+                    || name == "target"
+                    || name == "build"
+                {
+                    continue;
+                }
+                walk_mtimes(&entry.path(), fp);
+            }
+        }
+    }
+}
+
+/// Remove the install tree a previous configuration left in OUT_DIR.
+///
+/// Cargo keeps one OUT_DIR per build of this crate, and a change of
+/// TRANSCRIBE_CMAKE_ARGS, the CUDA architectures or the cache root reruns this
+/// script in that same OUT_DIR. Neither a cache restore (a copy) nor
+/// `cmake --install` removes files the new configuration does not produce, so
+/// a CPU-only build after a CUDA one kept the CUDA build's `ggml-cuda.dll` in
+/// `bin/`: the library found it on its backend search path (a "CPU" build
+/// registered a CUDA device from another engine revision), downstream
+/// packaging staged it, and the next cache save stored it under the CPU key.
+/// Only the install directories go; the CMake build tree (`build/`) stays, so
+/// an incremental build is still incremental.
+fn clear_install_tree(out_dir: &Path) {
+    for sub in ["bin", "lib", "lib64", "include", "share"] {
+        let dir = out_dir.join(sub);
+        if dir.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                println!(
+                    "cargo:warning=transcribe-cpp-sys: could not clear {} ({e}); a file from a previous configuration may remain",
+                    dir.display()
+                );
+            }
+        }
+    }
+}
+
+/// Recursively copy a directory tree, skipping intermediate build artifacts.
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if !src.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if name_str == "build" || name_str == "CMakeFiles" || name_str.starts_with('.') {
+            continue;
+        }
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(&file_name);
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &dst_path)?;
+        } else {
+            std::fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
 }

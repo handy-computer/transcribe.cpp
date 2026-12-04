@@ -228,6 +228,19 @@ function(transcribe_apply_warnings tgt)
     endif()
 endfunction()
 
+# Windows decodes narrow strings - argv, file paths, console output - with the
+# process code page, and the default is a legacy ANSI code page: a path holding
+# non-ASCII characters then names a file that cannot be opened, or converts to
+# a mangled path. This manifest asks the process for UTF-8 instead (Windows 10
+# 1903 and later), matching the UTF-8 path contract across the transcribe API.
+function(transcribe_use_utf8_codepage tgt)
+    if(MSVC)
+        # transcribe_SOURCE_DIR, not CMAKE_SOURCE_DIR: the latter is the parent
+        # project's root when transcribe.cpp is built as a subproject.
+        target_sources(${tgt} PRIVATE "${transcribe_SOURCE_DIR}/cmake/transcribe_utf8.manifest")
+    endif()
+endfunction()
+
 # Sanitizers must be applied to every target in the build (including ggml)
 # so the resulting binary is consistent. add_compile_options /
 # add_link_options is the right scope for this.
@@ -444,6 +457,24 @@ if(WIN32)
     get_directory_property(_ep_base EP_BASE)
     if(NOT _ep_prefix AND NOT _ep_base)
         set_property(DIRECTORY PROPERTY EP_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/e")
+    endif()
+endif()
+
+# Compiler cache on MSVC. ggml's GGML_CCACHE (default ON) installs ccache /
+# sccache as a GLOBAL RULE_LAUNCH_COMPILE, which with the Ninja and Makefile
+# generators also wraps the resource compiler (breaking rc.exe / manifest
+# embedding under sccache with "cmcldeps ... Couldn't parse arguments").
+# ggml installs that global launcher only when no per-language one is set, and
+# a per-language launcher never reaches RC, so set C and C++ ones here, with
+# ggml's preference (ccache, then sccache). GGML_CCACHE is declared inside
+# ggml, so it is undefined on a first configure; treat that as its default ON.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles" AND (NOT DEFINED GGML_CCACHE OR GGML_CCACHE)
+   AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+    find_program(TRANSCRIBE_CCACHE_PROGRAM NAMES ccache sccache)
+    if(TRANSCRIBE_CCACHE_PROGRAM)
+        set(CMAKE_C_COMPILER_LAUNCHER "${TRANSCRIBE_CCACHE_PROGRAM}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${TRANSCRIBE_CCACHE_PROGRAM}")
+        message(STATUS "transcribe: compiler cache ${TRANSCRIBE_CCACHE_PROGRAM} (C/C++ launchers; RC not wrapped)")
     endif()
 endif()
 
