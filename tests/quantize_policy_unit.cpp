@@ -38,16 +38,16 @@ int main() {
     };
 
     const Table f32_tables[] = {
-        { "enc.embed.weight",  560 },  // sensevoice prefix-token table
-        { "lang.embed.weight", 128 },  // gigaam multilingual language slots
+        { "enc.embed.weight",  560 }, // sensevoice prefix-token table
+        { "lang.embed.weight", 128 }, // gigaam multilingual language slots
     };
 
     // Linear operands of the GigaAM Multilingual-v2 conditioning path.
     const Table linear[] = {
-        { "lang.film.3.weight",          128  },
-        { "lang.fusion.0.emb.weight",    128  },
-        { "lang.fusion.0.weight",        1024 },
-        { "lang.fusion.1.weight",        2048 },
+        { "lang.film.3.weight",       128  },
+        { "lang.fusion.0.emb.weight", 128  },
+        { "lang.fusion.0.weight",     1024 },
+        { "lang.fusion.1.weight",     2048 },
     };
 
     size_t       n       = 0;
