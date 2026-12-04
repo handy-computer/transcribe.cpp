@@ -1,0 +1,35 @@
+# Spec for the HF README of handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf.
+# Prose only; numbers and metadata come from catalog/<variant>.json. See README.md.
+
+pin_date: 2026-11-27
+
+# Validation pin for the most recent upload. Updated on each release;
+# older HF revisions carry whatever value was current at their upload time.
+validation:
+  reference: upstream `modeling_gigaam.py`
+  commit: d704775e
+  date: 2026-12-04
+
+pipeline_tag: automatic-speech-recognition
+tags:
+  - gguf
+  - transcribe.cpp
+  - asr
+  - speech-to-text
+  - gigaam
+  - zapformer
+  - rnnt
+  - multilingual
+
+summary: |
+  Transcribes speech in 21 languages, with capital letters and punctuation: Russian, English, Kazakh, Kyrgyz, Uzbek, Belarusian, French, Spanish, Bashkir, Georgian, Armenian, Romanian, Turkmen, Azerbaijani, Tajik, German, Italian, Dutch, Polish, Portuguese and Tatar. A language hint is optional; without one the model uses its default setting, which on FLEURS is as accurate as naming the language. Recordings of any length work. It does not transcribe live audio, translate, or report which language it heard.
+
+wer:
+  notes: |
+    WER is the share of words the model gets wrong. Lower is better. The original
+    PyTorch model scores 1.94% on the same audio, and 4.02% / 4.50% / 4.84% on
+    FLEURS Russian / English / Kazakh, where the full-size file scores
+    4.02% / 4.49% / 4.81%. Uzbek FLEURS writes oʻ and gʻ with a modifier letter
+    and the model writes an apostrophe, which the scorer drops, so most words
+    with those letters count as errors; with the two folded together Uzbek
+    Q8_0 is 6.5%.

@@ -18,6 +18,12 @@ A sixth, `gigaam-v4-e2e-rnnt`, comes from
 English, cased and punctuated, with a new encoder (Zapformer). See
 [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt).
 
+A seventh, `gigaam-multilingual-v2-e2e-rnnt`, comes from
+[`ai-sage/GigaAM-Multilingual-v2`](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2):
+21 languages, cased and punctuated, on a larger Zapformer encoder with an
+optional language hint. See
+[GigaAM Multilingual-v2 E2E RNN-T](#gigaam-multilingual-v2-e2e-rnn-t).
+
 For the architecture deep-dive, validation contract, and porting notes,
 see the family doc at
 [`docs/porting/families/gigaam.md`](../porting/families/gigaam.md).
@@ -40,6 +46,11 @@ see the family doc at
   GigaAM-v4's Zapformer encoder with the v3 RNN-T head shape; lower WER on
   FLEURS Russian than `gigaam-v3-e2e-rnnt` (see the
   [model page](gigaam-v4-e2e-rnnt.md#download)).
+- **Cased + punctuated text in any of 21 languages**, Russian and
+  English included. `gigaam-multilingual-v2-e2e-rnnt` — lower WER than
+  `gigaam-v4-e2e-rnnt` on FLEURS Russian and English, at about three
+  times the size and compute (see the
+  [model page](gigaam-multilingual-v2-e2e-rnnt.md#download)).
 - **Russian, English, Kazakh, Kyrgyz, or Uzbek.**
   `gigaam-multilingual-large-ctc` — lowercase charwise output with no
   punctuation. No pre-built GGUF; convert it yourself, see
@@ -51,23 +62,24 @@ see the family doc at
 ## All variants
 
 WER is on FLEURS Russian (`fleurs-ru`) for the **Q8_0** preset,
-measured by transcribe.cpp's WER pipeline. `gigaam-v4-e2e-rnnt` also
-transcribes English, so its row is LibriSpeech test-clean, which is
-measured at every quant; its FLEURS Russian and English WER is on its
-page. See each per-variant doc for the full quant matrix.
+measured by transcribe.cpp's WER pipeline. `gigaam-v4-e2e-rnnt` and
+`gigaam-multilingual-v2-e2e-rnnt` also transcribe English, so their rows
+are LibriSpeech test-clean, which is measured at every quant; their FLEURS
+WER is on their pages. See each per-variant doc for the full quant matrix.
 
-<!-- catalog:family variants=gigaam-v3-e2e-rnnt,gigaam-v3-e2e-ctc,gigaam-v3-rnnt,gigaam-v3-ctc,gigaam-v4-e2e-rnnt -->
-| Variant              | Params | Languages | Q8_0 size | Benchmark                    |  Q8_0 | Capabilities     | Doc |
+<!-- catalog:family variants=gigaam-v3-e2e-rnnt,gigaam-v3-e2e-ctc,gigaam-v3-rnnt,gigaam-v3-ctc,gigaam-v4-e2e-rnnt,gigaam-multilingual-v2-e2e-rnnt -->
+| Variant                           | Params | Languages    | Q8_0 size | Benchmark                    |  Q8_0 | Capabilities     | Doc |
 | --- | ---: | --- | ---: | --- | ---: | --- | --- |
-| `gigaam-v3-e2e-rnnt` |   223M | ru        |    274 MB | FLEURS ru (WER)              | 5.35% | token timestamps | [gigaam-v3-e2e-rnnt.md](gigaam-v3-e2e-rnnt.md) |
-| `gigaam-v3-e2e-ctc`  |   221M | ru        |    272 MB | FLEURS ru (WER)              | 5.53% | token timestamps | [gigaam-v3-e2e-ctc.md](gigaam-v3-e2e-ctc.md) |
-| `gigaam-v3-rnnt`     |   222M | ru        |    273 MB | FLEURS ru (WER)              | 8.07% | token timestamps | [gigaam-v3-rnnt.md](gigaam-v3-rnnt.md) |
-| `gigaam-v3-ctc`      |   221M | ru        |    272 MB | FLEURS ru (WER)              | 8.42% | token timestamps | [gigaam-v3-ctc.md](gigaam-v3-ctc.md) |
-| `gigaam-v4-e2e-rnnt` |   239M | ru, en    |    255 MB | LibriSpeech test-clean (WER) | 2.05% | token timestamps | [gigaam-v4-e2e-rnnt.md](gigaam-v4-e2e-rnnt.md) |
+| `gigaam-v3-e2e-rnnt`              |   223M | ru           |    274 MB | FLEURS ru (WER)              | 5.35% | token timestamps | [gigaam-v3-e2e-rnnt.md](gigaam-v3-e2e-rnnt.md) |
+| `gigaam-v3-e2e-ctc`               |   221M | ru           |    272 MB | FLEURS ru (WER)              | 5.53% | token timestamps | [gigaam-v3-e2e-ctc.md](gigaam-v3-e2e-ctc.md) |
+| `gigaam-v3-rnnt`                  |   222M | ru           |    273 MB | FLEURS ru (WER)              | 8.07% | token timestamps | [gigaam-v3-rnnt.md](gigaam-v3-rnnt.md) |
+| `gigaam-v3-ctc`                   |   221M | ru           |    272 MB | FLEURS ru (WER)              | 8.42% | token timestamps | [gigaam-v3-ctc.md](gigaam-v3-ctc.md) |
+| `gigaam-v4-e2e-rnnt`              |   239M | ru, en       |    255 MB | LibriSpeech test-clean (WER) | 2.05% | token timestamps | [gigaam-v4-e2e-rnnt.md](gigaam-v4-e2e-rnnt.md) |
+| `gigaam-multilingual-v2-e2e-rnnt` |   776M | 21 languages |    828 MB | LibriSpeech test-clean (WER) | 1.96% | token timestamps | [gigaam-multilingual-v2-e2e-rnnt.md](gigaam-multilingual-v2-e2e-rnnt.md) |
 <!-- /catalog -->
 
-Pre-built GGUFs for every v3 variant, `gigaam-v4-e2e-rnnt`, and every
-quant are hosted under
+Pre-built GGUFs for every v3 variant, `gigaam-v4-e2e-rnnt`,
+`gigaam-multilingual-v2-e2e-rnnt`, and every quant are hosted under
 [`handy-computer` on Hugging Face](https://huggingface.co/handy-computer);
 each per-variant doc has direct download links.
 
@@ -128,6 +140,25 @@ Downloads, WER, speed and the reproduction commands are on the
 [family doc](../porting/families/gigaam.md#gigaam-v4-e2e-rnnt) has the
 validation results.
 
+## GigaAM Multilingual-v2 E2E RNN-T
+
+`gigaam-multilingual-v2-e2e-rnnt` is the `e2e` head of
+[`ai-sage/GigaAM-Multilingual-v2`](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2).
+It transcribes Russian, English, Kazakh, Kyrgyz, Uzbek, Belarusian,
+French, Spanish, Bashkir, Georgian, Armenian, Romanian, Turkmen,
+Azerbaijani, Tajik, German, Italian, Dutch, Polish, Portuguese and Tatar
+into cased, punctuated text. The encoder is a larger Zapformer (7, 12 and
+6 layers at 1024, 1280 and 1024 dims) conditioned on a language:
+`--language kk` selects Kazakh, and leaving it out (or `--language auto`)
+selects the model's default setting, which on FLEURS is as accurate as
+naming the language. The model does not report which language it heard.
+The checkpoint's `raw` head and streaming modes are not converted.
+
+Downloads, WER, speed and the reproduction commands are on the
+[model page](gigaam-multilingual-v2-e2e-rnnt.md). The
+[family doc](../porting/families/gigaam.md#multilingual-v2-e2e-rnn-t) has
+the validation results.
+
 ## Input limits
 
 GigaAM is trained for utterances up to about **25 seconds**. Longer audio is
@@ -136,8 +167,8 @@ stitched into one sequence for a single greedy decode. There is no practical
 length limit, and the encoder workspace does not grow with input length. Audio
 up to 25 s is encoded in one pass. See the [input-length contract](../input-limits.md).
 
-`gigaam-v4-e2e-rnnt` uses the same windows, each starting on an even
-encoder frame so its half-rate stage groups the same frame pairs as one
+`gigaam-v4-e2e-rnnt` and `gigaam-multilingual-v2-e2e-rnnt` use the same
+windows, each starting on an even encoder frame so its half-rate stage groups the same frame pairs as one
 pass over the whole clip would.
 
 The runtime applies the same 25 s window to `gigaam-multilingual-large-ctc`.
@@ -180,15 +211,5 @@ runtime contract.
 that it transcribes the five languages listed in
 [its section](#gigaam-multilingual-large-ctc). `gigaam-v4-e2e-rnnt` has
 them too, and transcribes Russian and English.
-
-## GigaAM Multilingual-v2 E2E RNN-T
-
-The offline E2E head produces cased, punctuated text. Set the language code
-to condition the encoder, for example `--language kk` for Kazakh or
-`--language hy` for Armenian. Omitting the flag selects the checkpoint's
-default embedding. The model accepts 21 language codes.
-
-```sh
-uv run --project scripts/envs/gigaam-v4 scripts/convert-gigaam-v4.py ai-sage/GigaAM-Multilingual-v2
-build/bin/transcribe-cli -m models/gigaam-multilingual-v2-e2e-rnnt/gigaam-multilingual-v2-e2e-rnnt-F32.gguf --language kk speech.wav
-```
+`gigaam-multilingual-v2-e2e-rnnt` has them too, and transcribes the 21
+languages listed in [its section](#gigaam-multilingual-v2-e2e-rnn-t).
