@@ -1,0 +1,45 @@
+{
+  "schema": "transcribe-catalog-v1",
+  "variant": "gigaam-multilingual-v2-e2e-rnnt",
+  "family": "gigaam",
+  "display_name": "GigaAM Multilingual v2 E2E-RNN-T",
+  "params": 776083099,
+  "license": {
+    "spdx": "mit",
+    "display": "MIT"
+  },
+  "upstream_repo": "ai-sage/GigaAM-Multilingual-v2",
+  "upstream_commit": "c21483b",
+  "published_repo": "handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf",
+  "docs_page": "gigaam.md",
+  "languages": [
+    "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro",
+    "tk", "az", "tg", "de", "it", "nl", "pl", "pt", "tt"
+  ],
+  "language_tag_form": "bare-bcp47",
+  "long_form_strategy": "chunked-unbounded",
+  "speed_opt_in": ["m1"],
+  "benchmark_exceptions": [
+    {"kind":"speed","match":{"machine":"m4"},"reason":"No base Apple M4 was available when Multilingual-v2 was published; speed is published for the Apple M4 Max, the Ryzen 7 PRO 4750U, and an Apple M1 as a stand-in (speed_opt_in)."}
+  ],
+  "capabilities": {
+    "transcribe": {"supported":true,"verified":false},
+    "translate": {"supported":false},
+    "lang_detect": {"supported":false},
+    "timestamps": {"supported":true,"verified":false,"granularities":["token"]},
+    "streaming": {"supported":false},
+    "diarize": {"supported":false},
+    "batching": {"supported":false}
+  },
+  "downloads": [
+    {"quant":"F32","filename":"gigaam-multilingual-v2-e2e-rnnt-F32.gguf","size_bytes":3104463040},
+    {"quant":"F16","filename":"gigaam-multilingual-v2-e2e-rnnt-F16.gguf","size_bytes":1554223552},
+    {"quant":"Q8_0","filename":"gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf","size_bytes":827548800},
+    {"quant":"Q6_K","filename":"gigaam-multilingual-v2-e2e-rnnt-Q6_K.gguf","size_bytes":641640064},
+    {"quant":"Q5_K_M","filename":"gigaam-multilingual-v2-e2e-rnnt-Q5_K_M.gguf","size_bytes":555713664},
+    {"quant":"Q4_K_M","filename":"gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf","size_bytes":465101952}
+  ],
+  "accuracy_benchmarks": [],
+  "headline_benchmark": null,
+  "speed_benchmarks": []
+}
