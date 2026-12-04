@@ -10,11 +10,11 @@ The fixture test loads a small conditioned checkpoint and rejects duplicate lang
 
 Surprises from bringing it to the v4 bar:
 
-- **Every quantized GGUF failed to load.** `lang.embed.weight` is a `get_rows` table the loader reads as F32, but the quantizer's policy had no rule for it, so it landed in the Linear bucket (F16, Q8_0). The F32 file hid it. The quantizer now keeps it F32 and `tests/quantize_policy_unit.cpp` pins every F32-only lookup table for every preset.
-- **The emission limit was inferred from the language list.** The runtime used 3 tokens per frame when the GGUF had language codes and 10 otherwise. The converter now writes the checkpoint's `max_symbols_per_step` as `stt.gigaam.rnnt.max_symbols` (3 here, 10 for v4) and GGUFs without it keep 10.
-- **`auto` was rejected.** Handy and other callers pass `auto` for "no hint"; it is now an alias for the default slot, as in sensevoice.
-- **Tolerances from one platform were too tight on another.** Windows x64 set them at 1.5x its own drift; macOS arm64 drifts up to 2.1x more at `enc.out` (2.5e-5). They now cover both.
-- **The no-BLAS host decoder was as slow as the encoder.** The 4027-class joint is four times v4's, and the scalar dot products did not vectorize: 3.0 s of decode for 35 s of audio on the Ryzen 4750U. Eight partial sums and four frames per joint row bring it to 0.72 s with identical transcripts; v3 and v4 decode speeds up too.
+- **Every quantized GGUF failed to load.** `lang.embed.weight` is a `get_rows` table that the loader reads as F32. The quantizer's policy had no rule for it, so it landed in the Linear bucket (F16, Q8_0). The F32 file hid the problem. The quantizer now keeps it F32, and `tests/quantize_policy_unit.cpp` pins every F32-only lookup table for every preset.
+- **The emission limit was inferred from the language list.** The runtime used 3 tokens per frame when the GGUF had language codes and 10 otherwise. The converter now writes the checkpoint's `max_symbols_per_step` as `stt.gigaam.rnnt.max_symbols` (3 here, 10 for v4). GGUFs without it keep 10.
+- **`auto` was rejected.** Handy and other callers pass `auto` for "no hint". It is now an alias for the default slot, as in sensevoice.
+- **Tolerances from one platform were too tight on another.** Windows x64 set them at 1.5x its own drift. macOS arm64 drifts up to 2.1x more at `enc.out` (2.5e-5). They now cover both.
+- **The no-BLAS host decoder was as slow as the encoder.** The 4027-class joint is four times v4's, and the scalar dot products did not vectorize. Decode took 3.0 s for 35 s of audio on the Ryzen 4750U. Eight partial sums and four frames per joint row bring it to 0.72 s with identical transcripts. v3 and v4 decode faster too.
 - **The hint barely matters on FLEURS.** Q8_0 without a hint is within 0.2pp of the hinted run on all 18 FLEURS languages, and better on ru, kk and ky. The upstream card reports its own numbers in `auto` mode.
-- **Uzbek scores 28.9% for a scoring reason.** FLEURS writes oʻ/gʻ with U+02BB and the model writes an apostrophe; the normalizer drops one and keeps the other. Folded, Q8_0 is 6.5%.
-- **`main` and `rnnt` are different commits with the same files**, as for v4. The pin is the `rnnt` branch head (c21483b5).
+- **Uzbek scores 28.9% for a scoring reason.** FLEURS writes oʻ and gʻ with U+02BB, and the model writes an apostrophe. The normalizer removes the apostrophe and keeps U+02BB. With the two treated as the same, Q8_0 is 6.5%.
+- **`main` and `rnnt` are different commits with the same files**, as for v4. The pin is the head of the `rnnt` branch (c21483b5).

@@ -47,9 +47,9 @@ see the family doc at
   FLEURS Russian than `gigaam-v3-e2e-rnnt` (see the
   [model page](gigaam-v4-e2e-rnnt.md#download)).
 - **Cased + punctuated text in any of 21 languages**, Russian and
-  English included. `gigaam-multilingual-v2-e2e-rnnt` — lower WER than
-  `gigaam-v4-e2e-rnnt` on FLEURS Russian and English, at about three
-  times the size and compute (see the
+  English included. `gigaam-multilingual-v2-e2e-rnnt` has lower WER than
+  `gigaam-v4-e2e-rnnt` on FLEURS Russian and English, and is about three
+  times the size and three times slower (see the
   [model page](gigaam-multilingual-v2-e2e-rnnt.md#download)).
 - **Russian, English, Kazakh, Kyrgyz, or Uzbek.**
   `gigaam-multilingual-large-ctc` — lowercase charwise output with no
@@ -64,7 +64,7 @@ see the family doc at
 WER is on FLEURS Russian (`fleurs-ru`) for the **Q8_0** preset,
 measured by transcribe.cpp's WER pipeline. `gigaam-v4-e2e-rnnt` and
 `gigaam-multilingual-v2-e2e-rnnt` also transcribe English, so their rows
-are LibriSpeech test-clean, which is measured at every quant; their FLEURS
+are LibriSpeech test-clean, which is measured at every quant. Their FLEURS
 WER is on their pages. See each per-variant doc for the full quant matrix.
 
 <!-- catalog:family variants=gigaam-v3-e2e-rnnt,gigaam-v3-e2e-ctc,gigaam-v3-rnnt,gigaam-v3-ctc,gigaam-v4-e2e-rnnt,gigaam-multilingual-v2-e2e-rnnt -->

@@ -136,7 +136,7 @@
       "score": 2.3,
       "score_unit": "percent",
       "source": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
-      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate; the port is gated against its own PyTorch reference on FLEURS."
+      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate. The port is gated against its own PyTorch reference on FLEURS."
     },
     {
       "dataset": "GigaAM Multilingual evaluation set (not named on the card)",
@@ -145,7 +145,7 @@
       "score": 5.42,
       "score_unit": "percent",
       "source": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
-      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate; the port is gated against its own PyTorch reference on FLEURS."
+      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate. The port is gated against its own PyTorch reference on FLEURS."
     },
     {
       "dataset": "GigaAM Multilingual evaluation set (not named on the card)",
@@ -154,7 +154,7 @@
       "score": 3.95,
       "score_unit": "percent",
       "source": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
-      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate; the port is gated against its own PyTorch reference on FLEURS."
+      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate. The port is gated against its own PyTorch reference on FLEURS."
     },
     {
       "dataset": "GigaAM Multilingual evaluation set (not named on the card)",
@@ -163,7 +163,7 @@
       "score": 3.06,
       "score_unit": "percent",
       "source": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
-      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate; the port is gated against its own PyTorch reference on FLEURS."
+      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate. The port is gated against its own PyTorch reference on FLEURS."
     },
     {
       "dataset": "GigaAM Multilingual evaluation set (not named on the card)",
@@ -172,7 +172,7 @@
       "score": 3.16,
       "score_unit": "percent",
       "source": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
-      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate; the port is gated against its own PyTorch reference on FLEURS."
+      "notes": "Full-context column, 'auto' language mode. The card names neither the datasets nor the normalisation, so these are context, not a gate. The port is gated against its own PyTorch reference on FLEURS."
     }
   ],
   "reference_framework": "author_repo_gigaam",

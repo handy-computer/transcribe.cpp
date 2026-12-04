@@ -22,14 +22,16 @@ tags:
   - multilingual
 
 summary: |
-  Transcribes speech in 21 languages, with capital letters and punctuation: Russian, English, Kazakh, Kyrgyz, Uzbek, Belarusian, French, Spanish, Bashkir, Georgian, Armenian, Romanian, Turkmen, Azerbaijani, Tajik, German, Italian, Dutch, Polish, Portuguese and Tatar. A language hint is optional; without one the model uses its default setting, which on FLEURS is as accurate as naming the language. Recordings of any length work. It does not transcribe live audio, translate, or report which language it heard.
+  Transcribes speech in 21 languages, with capital letters and punctuation: Russian, English, Kazakh, Kyrgyz, Uzbek, Belarusian, French, Spanish, Bashkir, Georgian, Armenian, Romanian, Turkmen, Azerbaijani, Tajik, German, Italian, Dutch, Polish, Portuguese and Tatar. A language hint is optional. Without one, the model is as accurate on FLEURS as with it. Recordings of any length work. It does not transcribe live audio, translate, or report which language it heard.
 
 wer:
   notes: |
     WER is the share of words the model gets wrong. Lower is better. The original
-    PyTorch model scores 1.94% on the same audio, and 4.02% / 4.50% / 4.84% on
-    FLEURS Russian / English / Kazakh, where the full-size file scores
-    4.02% / 4.49% / 4.81%. Uzbek FLEURS writes oʻ and gʻ with a modifier letter
-    and the model writes an apostrophe, which the scorer drops, so most words
-    with those letters count as errors; with the two folded together Uzbek
-    Q8_0 is 6.5%.
+    PyTorch model scores 1.94% on the same audio. On FLEURS Russian, English and
+    Kazakh it scores 4.02%, 4.50% and 4.84%, and the full-size file scores 4.02%,
+    4.49% and 4.81%.
+
+    The Uzbek number is too high. FLEURS writes oʻ and gʻ with a special
+    character, and the model writes a plain apostrophe. The scorer removes the
+    apostrophe but keeps the special character, so most words with those letters
+    count as errors. Counting the two as the same, Uzbek Q8_0 is 6.5%.

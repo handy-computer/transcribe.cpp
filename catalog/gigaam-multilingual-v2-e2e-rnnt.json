@@ -20,7 +20,7 @@
   "long_form_strategy": "chunked-unbounded",
   "speed_opt_in": ["m1"],
   "benchmark_exceptions": [
-    {"kind":"speed","match":{"machine":"m4"},"reason":"No base Apple M4 was available when Multilingual-v2 was published; speed is published for the Apple M4 Max, the Ryzen 7 PRO 4750U, and an Apple M1 as a stand-in (speed_opt_in)."}
+    {"kind":"speed","match":{"machine":"m4"},"reason":"No base Apple M4 was available when Multilingual-v2 was published. Speed is published for the Apple M4 Max, the Ryzen 7 PRO 4750U, and an Apple M1 as a stand-in (speed_opt_in)."}
   ],
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
