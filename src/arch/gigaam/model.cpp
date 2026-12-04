@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <ios>
@@ -969,11 +970,23 @@ transcribe_status stream_context(const GigaamHParams & hp, StreamContext & out) 
         hp.stream_left_context.size() != hp.stream_future_context_ms.size()) {
         return TRANSCRIBE_ERR_UNSUPPORTED_VARIANT;
     }
-    // The reference defaults to the largest advertised context.
-    size_t best = 0;
+    // #310 specifies the smallest advertised context by default. (The
+    // reference's own default is the largest; the port trades latency for
+    // that.) A debug knob selects another advertised preset.
+    size_t       best      = 0;
+    const char * requested = transcribe::env::str("TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS");
     for (size_t i = 1; i < hp.stream_future_context_ms.size(); ++i) {
-        if (hp.stream_future_context_ms[i] > hp.stream_future_context_ms[best]) {
+        if (hp.stream_future_context_ms[i] < hp.stream_future_context_ms[best]) {
             best = i;
+        }
+    }
+    if (requested != nullptr && requested[0] != '\0') {
+        const long want = std::strtol(requested, nullptr, 10);
+        for (size_t i = 0; i < hp.stream_future_context_ms.size(); ++i) {
+            if (hp.stream_future_context_ms[i] == want) {
+                best = i;
+                break;
+            }
         }
     }
     out.chunk = hp.stream_future_context_ms[best] / hp.stream_frame_ms;
