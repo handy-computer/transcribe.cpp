@@ -39,11 +39,11 @@ import numpy as np
 
 _THIS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_THIS_DIR))
-from lib.gigaam_v4_hf import REPO_ID, REVISION, check_revision, load_model, snapshot_dir  # noqa: E402
+from lib.gigaam_v4_hf import MULTILINGUAL_REPO, REPO_ID, SOURCE_PINS, check_revision, load_model, snapshot_dir  # noqa: E402
 from lib.ref_dump import write_tensor, write_transcript  # noqa: E402
 
 # variant key -> RNN-T head of the dual checkpoint.
-VARIANT_HEADS = {"v4_e2e_rnnt": "e2e"}
+VARIANT_HEADS = {"v4_e2e_rnnt": "e2e", "multilingual_v2_e2e_rnnt": "e2e"}
 
 
 def configure_torch(threads: int) -> None:
@@ -80,14 +80,16 @@ class CaptureHook:
 
 
 def cmd_decode(args: argparse.Namespace) -> int:
+    repo_id = MULTILINGUAL_REPO if args.variant == "multilingual_v2_e2e_rnnt" else REPO_ID
+    revision = SOURCE_PINS[repo_id]
     try:
-        check_revision(args.revision)
+        check_revision(args.revision, repo_id)
     except ValueError as e:
         raise SystemExit(f"error: {e}") from None
-    if args.model not in (None, REPO_ID):
+    if args.model not in (None, repo_id):
         raise SystemExit(
-            f"error: {args.variant} loads from the Hugging Face repo {REPO_ID} at "
-            f"{REVISION}, got --model {args.model!r}"
+            f"error: {args.variant} loads from the Hugging Face repo {repo_id} at "
+            f"{revision}, got --model {args.model!r}"
         )
     head_name = VARIANT_HEADS[args.variant]
 
@@ -95,7 +97,7 @@ def cmd_decode(args: argparse.Namespace) -> int:
     import torch
 
     configure_torch(args.torch_threads)
-    model, _ = load_model(snapshot_dir(), args.device)
+    model, _ = load_model(snapshot_dir(repo_id=repo_id), args.device)
 
     audio_path = Path(args.audio).expanduser().resolve()
     out_dir = Path(args.out).expanduser().resolve()
@@ -113,10 +115,11 @@ def cmd_decode(args: argparse.Namespace) -> int:
     length = torch.full([1], wav.shape[-1], dtype=torch.long, device=device)
 
     source: dict[str, Any] = {
-        "kind": "gigaam-v4-hf",
+        "kind": "gigaam-zapformer-hf",
+        "language": args.language,
         "framework": "author_repo_gigaam",
-        "hf_repo": REPO_ID,
-        "hf_revision": REVISION,
+        "hf_repo": repo_id,
+        "hf_revision": revision,
         "variant": args.variant,
         "head": head_name,
         "device": args.device,
@@ -146,10 +149,13 @@ def cmd_decode(args: argparse.Namespace) -> int:
         stack.register_forward_hook(h)
         stage_hooks.append(h)
 
-    # GigaAM.forward without language conditioning (the checkpoint has none)
-    # and without autocast (CPU, F32): preprocessor + offline encoder.
+    # Run the author's public forward path so FiLM and late fusion are both
+    # included when the checkpoint has a language embedding.
     with torch.inference_mode():
-        encoded, encoded_len = encoder(feats, feat_lengths)
+        if repo_id == MULTILINGUAL_REPO:
+            encoded, encoded_len = model(wav, length, language=args.language)
+        else:
+            encoded, encoded_len = encoder(feats, feat_lengths)
     print(f"encoder: encoded.shape={tuple(encoded.shape)} encoded_len={encoded_len.tolist()}")
 
     dump("enc.subsample.out", frontend_hook.value, "encoder.subsample")
@@ -157,6 +163,10 @@ def cmd_decode(args: argparse.Namespace) -> int:
         dump(f"enc.stage.{s}.out", h.value, f"encoder.stage.{s}")
     dump("enc.out", encoded, "encoder.out")
     dump("rnnt.encoded", encoded.transpose(1, 2).contiguous(), "decoder.rnnt.encoded")
+    if repo_id == MULTILINGUAL_REPO:
+        # The C++ dumper also records both boundaries from the consumer side.
+        dump("enc.mel.in", feats, "encoder.mel")
+        dump("dec.enc_out", encoded.transpose(1, 2).contiguous(), "decoder.enc_out")
 
     head = model.heads[head_name]
     decoding = model.decodings[head_name]
@@ -180,7 +190,7 @@ def cmd_decode(args: argparse.Namespace) -> int:
 
 def add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--variant", required=True, choices=sorted(VARIANT_HEADS),
-                   help="GigaAM-v4 variant key")
+                   help="Zapformer variant key")
     p.add_argument("--audio", required=True, help="16 kHz mono WAV path")
     p.add_argument("--out", required=True, help="Output directory for dumps")
     p.add_argument("--device", default="cpu", help="torch device (default: cpu)")
@@ -189,9 +199,9 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     # Standard dumper CLI shape (validate.py passes --model, --language and,
     # for gigaam, --revision).
     p.add_argument("--model", default=None,
-                   help=f"HF repo id; only {REPO_ID} is accepted (default: it)")
+                   help="Pinned HF repo ID for the selected variant")
     p.add_argument("--language", default=None,
-                   help="Language hint (no-op; the v4 RNN-T heads take no language input)")
+                   help="Multilingual-v2 language code (omit for the default embedding)")
     p.add_argument("--revision", default=None,
                    help="Commit the caller expects, e.g. the golden manifest's "
                         "hf_revision; refused when it differs from the pin.")

@@ -25,6 +25,10 @@ REPO_ID = "ai-sage/GigaAM-v4"
 # main, "Add GigaAM-v4: ru-en, streaming, onnx" (2026-11-27).
 REVISION = "180301a192bb45bc2b2ca122e0d4aab24ffe7a96"
 
+MULTILINGUAL_REPO = "ai-sage/GigaAM-Multilingual-v2"
+MULTILINGUAL_REVISION = "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8"
+SOURCE_PINS = {REPO_ID: REVISION, MULTILINGUAL_REPO: MULTILINGUAL_REVISION}
+
 # Files the converter and the reference read; the snapshot download is
 # limited to them so the VAD weights (vad.safetensors) are not fetched.
 SNAPSHOT_FILES = [
@@ -40,26 +44,27 @@ SNAPSHOT_FILES = [
 HEADS = ("e2e", "raw")
 
 
-def check_revision(revision: str | None) -> None:
+def check_revision(revision: str | None, repo_id: str = REPO_ID) -> None:
     """Raise ValueError when `revision` (e.g. a golden manifest's
     `source_model.hf_revision`) differs from the pin."""
-    if revision is not None and revision != REVISION:
+    pin = SOURCE_PINS[repo_id]
+    if revision is not None and revision != pin:
         raise ValueError(
             f"revision {revision} differs from the commit pinned in "
-            f"scripts/lib/gigaam_v4_hf.py, {REVISION}. Change the pin and the "
+            f"scripts/lib/gigaam_v4_hf.py, {pin}. Change the pin and the "
             f"golden manifest together."
         )
 
 
-def snapshot_dir(revision: str | None = None) -> Path:
+def snapshot_dir(revision: str | None = None, repo_id: str = REPO_ID) -> Path:
     """Download (or reuse) the pinned snapshot and return its directory.
 
     Goes through hf_source.download_snapshot, so the snapshot lands where the
     other pinned sources do and an offline miss names the directory."""
-    check_revision(revision)
+    check_revision(revision, repo_id)
     from lib.hf_source import download_snapshot
 
-    return download_snapshot(REPO_ID, REVISION, allow_patterns=SNAPSHOT_FILES)
+    return download_snapshot(repo_id, SOURCE_PINS[repo_id], allow_patterns=SNAPSHOT_FILES)
 
 
 def import_modeling(path: Path):

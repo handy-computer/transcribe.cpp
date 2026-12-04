@@ -122,7 +122,9 @@ void check_valid_model(const transcribe_model * model) {
 
 // One second of silence through the encoder graph and RNN-T decoder: the
 // tiny geometry must build and run, whatever the (meaningless) text is.
-void check_silent_run(transcribe_model * model) {
+void check_silent_run(transcribe_model * model,
+                      const char *       language = nullptr,
+                      transcribe_status  expected = TRANSCRIBE_OK) {
     transcribe_session_params sp;
     transcribe_session_params_init(&sp);
     transcribe_session *    session = nullptr;
@@ -134,12 +136,16 @@ void check_silent_run(transcribe_model * model) {
     const std::vector<float> pcm(16000, 0.0f);
     transcribe_run_params    rp;
     transcribe_run_params_init(&rp);
+    rp.language                    = language;
     const transcribe_status run_st = transcribe_run(session, pcm.data(), static_cast<int>(pcm.size()), &rp);
-    if (run_st != TRANSCRIBE_OK) {
-        std::fprintf(stderr, "FAIL silent run: %s\n", transcribe_status_string(run_st));
+    if (run_st != expected) {
+        std::fprintf(stderr, "FAIL silent run (language %s): %s\n", language ? language : "null",
+                     transcribe_status_string(run_st));
         ++g_failures;
     }
-    CHECK(transcribe_full_text(session) != nullptr);
+    if (expected == TRANSCRIBE_OK) {
+        CHECK(transcribe_full_text(session) != nullptr);
+    }
     transcribe_session_free(session);
 }
 
@@ -147,10 +153,15 @@ void check_silent_run(transcribe_model * model) {
 
 int main() {
     const char * mutants[] = {
-        "arch_gigaam_v4_bad_odd_qdim.gguf",          "arch_gigaam_v4_bad_even_conv_kernel.gguf",
-        "arch_gigaam_v4_bad_zero_downsampling.gguf", "arch_gigaam_v4_bad_intermediate_downsampling.gguf",
-        "arch_gigaam_v4_bad_mixed_qdim.gguf",        "arch_gigaam_v4_bad_symmetric_frontend.gguf",
-        "arch_gigaam_v4_bad_short_stage_array.gguf", "arch_gigaam_v4_bad_squeezeformer.gguf",
+        "arch_gigaam_multilingual_v2_duplicate.gguf",
+        "arch_gigaam_v4_bad_odd_qdim.gguf",
+        "arch_gigaam_v4_bad_even_conv_kernel.gguf",
+        "arch_gigaam_v4_bad_zero_downsampling.gguf",
+        "arch_gigaam_v4_bad_intermediate_downsampling.gguf",
+        "arch_gigaam_v4_bad_mixed_qdim.gguf",
+        "arch_gigaam_v4_bad_symmetric_frontend.gguf",
+        "arch_gigaam_v4_bad_short_stage_array.gguf",
+        "arch_gigaam_v4_bad_squeezeformer.gguf",
     };
 
     const std::string valid = fixture_path("arch_gigaam_v4_minimal.gguf");
@@ -172,7 +183,23 @@ int main() {
         return EXIT_FAILURE;
     }
     check_valid_model(model);
+    // GGUFs without stt.gigaam.rnnt.max_symbols keep the v3/v4 limit.
+    CHECK(static_cast<const transcribe::gigaam::GigaamModel *>(model)->hparams.rnnt_max_symbols == 10);
     check_silent_run(model);
+    transcribe_model_free(model);
+
+    model = nullptr;
+    if (load_cpu(fixture_path("arch_gigaam_multilingual_v2_minimal.gguf"), &model) != TRANSCRIBE_OK || !model) {
+        return EXIT_FAILURE;
+    }
+    const auto & hp = static_cast<const transcribe::gigaam::GigaamModel *>(model)->hparams;
+    CHECK(hp.zap_swish);
+    CHECK(hp.language_codes == std::vector<std::string>({ "kk", "hy" }));
+    CHECK(hp.rnnt_max_symbols == 3);
+    check_silent_run(model);
+    check_silent_run(model, "hy");
+    check_silent_run(model, "auto");
+    check_silent_run(model, "ru", TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
     transcribe_model_free(model);
 
     for (const char * name : mutants) {

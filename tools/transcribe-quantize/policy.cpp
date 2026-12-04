@@ -176,6 +176,12 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
     if (name == "enc.embed.weight") {
         return Bucket::Norm;
     }
+    // GigaAM Multilingual-v2: language-slot embedding (num_slots x 128)
+    // looked up via ggml_get_rows to condition FiLM and late fusion. Loader
+    // requires F32; the table is 16 KB.
+    if (name == "lang.embed.weight") {
+        return Bucket::Norm;
+    }
     // SenseVoice: trailing LayerNorms after the encoder stack and after
     // the tp_encoder stack. Don't carry the `norm_` prefix the generic
     // rule looks for, and the loader requires F32.

@@ -286,6 +286,31 @@ ggml_tensor * zap_rms_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * w)
     return ggml_mul(ctx, ggml_rms_norm(ctx, x, kZapRmsNormEps), w);
 }
 
+// Multilingual-v2 uses SwishR except in ConvNeXt, which uses SwishL.
+ggml_tensor * zap_activation(ggml_context * ctx, ggml_tensor * x, bool swish, bool left = false) {
+    if (!swish) {
+        return ggml_silu(ctx, x);
+    }
+    const float   scale  = left ? 0.639521598815918f : 0.683202862739563f;
+    const float   shift  = left ? -2.087040662765503f : -0.31602001190185547f;
+    const float   slope  = left ? -0.021007252857089043f : -0.012898006476461887f;
+    const float   offset = left ? 0.2303316444158554f : 0.133248575988922f;
+    ggml_tensor * y      = ggml_silu(ctx, ggml_scale_bias(ctx, x, scale, shift));
+    y                    = ggml_add(ctx, y, ggml_scale(ctx, x, slope));
+    return ggml_scale_bias(ctx, y, 1.0f, offset);
+}
+
+ggml_tensor * zap_feed_forward(ggml_context * ctx,
+                               ggml_tensor *  x,
+                               ggml_tensor *  in_w,
+                               ggml_tensor *  in_b,
+                               ggml_tensor *  out_w,
+                               ggml_tensor *  out_b,
+                               bool           swish) {
+    ggml_tensor * y = ggml_add(ctx, ggml_mul_mat(ctx, in_w, x), in_b);
+    return ggml_add(ctx, ggml_mul_mat(ctx, out_w, zap_activation(ctx, y, swish)), out_b);
+}
+
 ggml_tensor * zap_causal_time_pad(ggml_context * ctx, ggml_tensor * x, int64_t pad_top) {
     ggml_tensor * z =
         ggml_fill(ctx, ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0], pad_top, x->ne[2], x->ne[3]), 0.0f);
@@ -310,7 +335,8 @@ ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
                                        const ZapformerFrontendWeights & fe,
                                        ggml_tensor *                    mel_in,
                                        bool                             causal,
-                                       bool                             direct_conv) {
+                                       bool                             direct_conv,
+                                       bool                             swish) {
     const int64_t T_mel = mel_in->ne[0];
     const int64_t F     = mel_in->ne[1];
     const int64_t B     = mel_in->ne[2];
@@ -329,17 +355,17 @@ ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
     } else {
         x = conf::conv_2d_f32(ctx, fe.conv0_w, x, 1, 1, 1, 1, 1, 1);
     }
-    x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv0_b));
+    x = zap_activation(ctx, conf::add_conv_bias(ctx, x, fe.conv0_b), swish);
 
     // Conv2: stride=2, pad=(pH=1, pW=0) -> p0=0 (W/freq), p1=1 (H/time).
     x = zap_conv_2d(ctx, fe.conv1_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, direct_conv);
-    x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv1_b));
+    x = zap_activation(ctx, conf::add_conv_bias(ctx, x, fe.conv1_b), swish);
 
     // Conv3: stride=2, pad=(pH=1, pW=0).
     x = zap_conv_2d(ctx, fe.conv2_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, direct_conv);
-    x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv2_b));
+    x = zap_activation(ctx, conf::add_conv_bias(ctx, x, fe.conv2_b), swish);
 
-    // ZapformerConvNeXt: residual + pw2(silu(pw1(dw(x)))).
+    // ZapformerConvNeXt: residual + pw2(activation(pw1(dw(x)))).
     {
         ggml_tensor * res = x;
         ggml_tensor * y   = x;
@@ -351,13 +377,13 @@ ggml_tensor * build_zapformer_frontend(ggml_context *                   ctx,
         }
         y = conf::add_conv_bias(ctx, y, fe.cn_dw_b);
         y = zap_conv_2d(ctx, fe.cn_pw1_w, y, 1, 1, 0, 0, direct_conv);
-        y = ggml_silu(ctx, conf::add_conv_bias(ctx, y, fe.cn_pw1_b));
+        y = zap_activation(ctx, conf::add_conv_bias(ctx, y, fe.cn_pw1_b), swish, /*left=*/true);
         y = zap_conv_2d(ctx, fe.cn_pw2_w, y, 1, 1, 0, 0, direct_conv);
         y = conf::add_conv_bias(ctx, y, fe.cn_pw2_b);
         x = ggml_add(ctx, res, y);
     }
 
-    // Flatten [W=15, H=T_enc, C=64, B] -> [W=15, C=64, T_enc, B] -> [C*W=960, T_enc, B].
+    // Flatten [W, T_enc, C, B] -> [W, C, T_enc, B] -> [C*W, T_enc, B].
     x = ggml_cont(ctx, ggml_permute(ctx, x, 0, 2, 1, 3));
     x = ggml_reshape_3d(ctx, x, x->ne[0] * x->ne[1], x->ne[2], x->ne[3]);
 
@@ -378,8 +404,8 @@ ggml_tensor * build_zapformer_attn(ggml_context *                ctx,
     const int     H     = shp.n_heads;
     const int     qdim  = shp.qdim;
     const int     vdim  = shp.vdim;
-    const int     dq    = H * qdim;
-    const int     dv    = H * vdim;
+    const int64_t dq    = H * qdim;
+    const int64_t dv    = H * vdim;
     const int64_t T_s   = x_qk->ne[1];
     const int64_t B     = x_qk->ne[2];
     const float   scale = 1.0f / std::sqrt(static_cast<float>(qdim));
@@ -449,7 +475,8 @@ ggml_tensor * build_zapformer_conv(ggml_context *                ctx,
                                    const ZapformerLayerWeights & lw,
                                    int                           kernel,
                                    ggml_tensor *                 valid_mask,
-                                   int64_t                       T_valid) {
+                                   int64_t                       T_valid,
+                                   bool                          swish) {
     const int64_t D   = x->ne[0];
     const int64_t T_s = x->ne[1];
     const int64_t B   = x->ne[2];
@@ -489,10 +516,10 @@ ggml_tensor * build_zapformer_conv(ggml_context *                ctx,
     ggml_tensor * y  = ggml_reshape_3d(ctx, ggml_permute(ctx, yw, 1, 2, 0, 3), D, T_s, B);
     y                = ggml_add(ctx, y, lw.conv_dw_b);
 
-    // ActivationAndLinear: linear(silu((y + mean) * sigmoid(gate))).
+    // ActivationAndLinear: linear(activation((y + mean) * sigmoid(gate))).
     y = ggml_add(ctx, y, mean);
     y = ggml_mul(ctx, y, ggml_sigmoid(ctx, gate));
-    y = ggml_silu(ctx, y);
+    y = zap_activation(ctx, y, swish);
     y = ggml_add(ctx, ggml_mul_mat(ctx, lw.conv_out_w, y), lw.conv_out_b);
     return y;
 }
@@ -506,15 +533,16 @@ ggml_tensor * build_zapformer_layer(ggml_context *                ctx,
                                     ggml_tensor *                 valid_mask,
                                     ggml_tensor *                 attn_mask,
                                     ggml_tensor *                 attn_mask_f16,
-                                    int64_t                       T_valid) {
+                                    int64_t                       T_valid,
+                                    bool                          swish) {
     ggml_tensor * residual = x;
     ggml_tensor * qk       = x;
 
-    x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b));
+    x = ggml_add(ctx, x, zap_feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b, swish));
     x = ggml_add(ctx, x, build_zapformer_attn(ctx, qk, x, rope, lw, shp, use_flash, attn_mask, attn_mask_f16));
     if (shp.conv_kernel > 0) {
-        x = ggml_add(ctx, x, build_zapformer_conv(ctx, x, lw, shp.conv_kernel, valid_mask, T_valid));
-        x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b));
+        x = ggml_add(ctx, x, build_zapformer_conv(ctx, x, lw, shp.conv_kernel, valid_mask, T_valid, swish));
+        x = ggml_add(ctx, x, zap_feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b, swish));
     }
 
     ggml_tensor * blended = ggml_add(ctx, residual, ggml_scale(ctx, ggml_sub(ctx, x, residual), 0.25f));
@@ -535,7 +563,7 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
     ggml_set_input(eb.mel_in);
 
     ggml_tensor * x = build_zapformer_frontend(ctx, w.zapformer.frontend, eb.mel_in, hp.zap_causal_frontend,
-                                               conf::detect_direct_pw(backend_name));
+                                               conf::detect_direct_pw(backend_name), hp.zap_swish);
     ggml_set_name(x, "enc.subsample.out");
     eb.dumps.pre_encode_out = x;
     transcribe::debug::mark_tensor_for_dump(x);
@@ -567,6 +595,15 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
     eb.zap_rope_in          = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, rope_qdim, rope_qdim, T_pad);
     ggml_set_name(eb.zap_rope_in, "zap.rope");
     ggml_set_input(eb.zap_rope_in);
+
+    const auto &  zap      = w.zapformer;
+    ggml_tensor * language = nullptr;
+    if (zap.language_embed != nullptr) {
+        eb.zap_language_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+        ggml_set_name(eb.zap_language_in, "zap.language_slot");
+        ggml_set_input(eb.zap_language_in);
+        language = ggml_get_rows(ctx, zap.language_embed, eb.zap_language_in);
+    }
 
     const bool use_flash = (backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos);
 
@@ -603,8 +640,17 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
         x                       = ggml_scale(ctx, x, shp.input_scale);
 
         for (int l = 0; l < shp.n_layers; ++l) {
-            x = build_zapformer_layer(ctx, x, rope_s, sw.layers[l], shp, use_flash, valid_s, attn_mask_s, attn_f16_s,
-                                      T_valid_s);
+            const auto & lw = sw.layers[l];
+            x = build_zapformer_layer(ctx, x, rope_s, lw, shp, use_flash, valid_s, attn_mask_s, attn_f16_s, T_valid_s,
+                                      hp.zap_swish);
+            if (lw.film_w != nullptr) {
+                // Apply FiLM to both the next layer input and the stage bypass.
+                ggml_tensor * film  = ggml_add(ctx, ggml_mul_mat(ctx, lw.film_w, language), lw.film_b);
+                ggml_tensor * gamma = ggml_view_1d(ctx, film, shp.dim, 0);
+                ggml_tensor * beta  = ggml_view_1d(ctx, film, shp.dim, shp.dim * film->nb[0]);
+                gamma               = ggml_scale_bias(ctx, gamma, 1.0f, 1.0f);
+                x                   = ggml_add(ctx, ggml_mul(ctx, x, gamma), beta);
+            }
             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
         }
 
@@ -628,6 +674,13 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
     // Final RmsNorm: x * (scale / sqrt(mean(x^2) + eps^2)).
     x = ggml_rms_norm(ctx, x, hp.zap_out_norm_eps * hp.zap_out_norm_eps);
     x = ggml_scale(ctx, x, hp.zap_out_norm_scale);
+
+    if (language != nullptr) {
+        ggml_tensor * bias = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_lang_w, language), zap.fusion_in_b);
+        ggml_tensor * y    = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_in_w, x), bias);
+        y                  = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_out_w, ggml_relu(ctx, y)), zap.fusion_out_b);
+        x                  = ggml_add(ctx, x, y);
+    }
 
     ggml_set_name(x, "rnnt.encoded");
     ggml_set_output(x);

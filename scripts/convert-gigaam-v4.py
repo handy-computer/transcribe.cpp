@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""convert-gigaam-v4.py - convert an ai-sage/GigaAM-v4 checkpoint directory
+"""Convert a pinned GigaAM-v4 or GigaAM-Multilingual-v2 checkpoint directory
 (model.safetensors + config.json + {e2e,raw}_tokenizer.model) into a GGUF
 for transcribe.cpp's Zapformer GigaAM backend.
 
@@ -30,7 +30,7 @@ from lib.gguf_common import (  # noqa: E402
     gguf_writer,
     safe_id,
 )
-from lib.gigaam_v4_hf import HEADS, REPO_ID, REVISION, snapshot_dir  # noqa: E402
+from lib.gigaam_v4_hf import HEADS, MULTILINGUAL_REPO, REPO_ID, SOURCE_PINS, snapshot_dir  # noqa: E402
 
 
 def parse_int_list(value) -> list[int]:
@@ -103,11 +103,11 @@ ZAPFORMER_DEFAULTS = {
 }
 
 
-def check_supported_config(cfg: dict) -> None:
+def check_supported_config(cfg: dict, repo_id: str = REPO_ID) -> None:
     """Refuse a config the offline Zapformer graph does not implement.
 
-    The graph is full-context SiLU Zapformer with the causal frontend, no
-    language conditioning, d_model equal to the first stage dim, each stage
+    Both variants use a full-context Zapformer with the causal frontend,
+    d_model equal to the first stage dim, each stage
     at downsampling 1 or the largest factor, and one query head dim. Each
     value is the effective one: the config's, or ZapformerEncoder's default
     when the config leaves it out. Raises ValueError naming the key.
@@ -123,8 +123,10 @@ def check_supported_config(cfg: dict) -> None:
     def refuse(key, value, why):
         raise ValueError(f"cfg.encoder.{key} is {value!r}; {why}")
 
-    if str(eff("activation")).lower() != "silu":
-        refuse("activation", eff("activation"), "only SiLU is implemented (the reference default is swish)")
+    multilingual = repo_id == MULTILINGUAL_REPO
+    activation = "swish" if multilingual else "silu"
+    if str(eff("activation")).lower() != activation:
+        refuse("activation", eff("activation"), f"{repo_id} requires {activation}")
     if eff("causal_frontend") is not True:
         refuse("causal_frontend", eff("causal_frontend"),
                "only the causal frontend is validated (the reference default is false)")
@@ -151,9 +153,21 @@ def check_supported_config(cfg: dict) -> None:
     if len(set(qdims)) != 1:
         refuse("query_head_dim", eff("query_head_dim"), "the graph uses one RoPE table, so every stage needs "
                "the same query head dim")
-    if cfg.get("language_conditioning"):
-        raise ValueError("cfg.language_conditioning is set; language-conditioned Zapformer (FiLM, late fusion) "
-                         "is not implemented")
+    if multilingual:
+        lang = cfg.get("language_conditioning") or {}
+        codes = lang.get("languages", [])
+        film = lang.get("film", {})
+        fusion = lang.get("late_fusion", {})
+        if (not codes or not all(isinstance(x, str) and x and x != "auto" for x in codes)
+                or len(codes) != len(set(codes)) or lang.get("num_slots", 0) < len(codes) + 1
+                or lang.get("embedding_dim", 0) <= 0 or lang.get("default_tag") is not None
+                or lang.get("unknown_policy") != "raise"
+                or not film.get("enabled") or film.get("placement") != "every_n"
+                or film.get("every_n", 0) <= 0 or film.get("layers") is not None
+                or not fusion.get("enabled") or fusion.get("fusion") != "mlp" or fusion.get("activation") != "relu"):
+            raise ValueError("unsupported cfg.language_conditioning for Multilingual-v2")
+    elif cfg.get("language_conditioning"):
+        raise ValueError("cfg.language_conditioning is unexpected for GigaAM-v4")
 
 
 def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
@@ -167,7 +181,10 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     head_cfg = cfg["heads"][head]
     dec_cfg = cfg["decodings"][head]
 
-    check_supported_config(cfg)
+    check_supported_config(cfg, repo_id)
+    lang_cfg = cfg.get("language_conditioning")
+    if lang_cfg and head != "e2e":
+        raise ValueError("only the Multilingual-v2 e2e head is supported")
 
     tok_path = model_dir / dec_cfg["model_path"]
     tok = extract_sp_tokenizer(tok_path)
@@ -239,15 +256,16 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     fb = np.ascontiguousarray(get_f32("model.preprocessor.featurizer.0.mel_scale.fb").T)
     window = get_f32("model.preprocessor.featurizer.0.spectrogram.window")
 
-    variant = f"gigaam-v4-{head}-rnnt"
-    display_name = f"GigaAM v4 {'E2E' if head == 'e2e' else 'Raw'}-RNN-T"
+    slug = repo_id.split("/")[-1].lower()
+    variant = f"{slug}-{head}-rnnt"
+    display_name = f"{repo_id.split('/')[-1].replace('-', ' ')} {'E2E' if head == 'e2e' else 'Raw'}-RNN-T"
 
     # Compute parameter count for size_label (encoder + selected head)
     total_params = sum(
         int(np.prod(sd[k].shape))
         for k in sd_keys
         if (k.startswith("model.encoder.") and "rope_bank" not in k)
-        or k.startswith(f"model.heads.{head}.")
+        or k.startswith(f"model.heads.{head}.") or k.startswith("model.language_")
     )
     size_label = f"{total_params / 1_000_000:.0f}M"
     print(f"Converting {variant} ({total_params:,} params -> {size_label}) -> {out_path}")
@@ -258,11 +276,11 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     add_general_identity(
         writer,
         name=display_name,
-        basename="gigaam-v4",
+        basename=slug,
         size_label=size_label,
-        version="v4",
+        version=slug.rsplit("-", 1)[-1],
         file_type=LlamaFileType.ALL_F32,
-        languages=["ru", "en"],
+        languages=list(lang_cfg["languages"]) if lang_cfg else ["ru", "en"],
         author="Salute Developers",
         organization="ai-sage",
         license="mit",
@@ -292,6 +310,8 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
 
     # Zapformer encoder metadata
     writer.add_string("stt.gigaam.encoder.type", "zapformer")
+    if lang_cfg:
+        writer.add_string("stt.gigaam.encoder.activation", "swish")
     writer.add_uint32("stt.gigaam.encoder.n_layers", sum(stage_layers))
     writer.add_uint32("stt.gigaam.encoder.d_model", d_model)
     writer.add_uint32("stt.gigaam.encoder.feat_in", feat_in)
@@ -323,6 +343,9 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_uint32("stt.gigaam.joint.hidden", joint_hidden)
     writer.add_uint32("stt.gigaam.joint.num_classes", joint_n_classes)
     writer.add_string("stt.gigaam.joint.activation", "relu")
+    # Greedy emissions per encoder frame: 10 for GigaAM-v4, 3 for
+    # Multilingual-v2. GGUFs without the KV load with 10.
+    writer.add_int32("stt.gigaam.rnnt.max_symbols", int(dec_cfg["max_symbols_per_step"]))
 
     # Frontend metadata (same contract as GigaAM v3)
     writer.add_string("stt.frontend.type", "mel")
@@ -443,6 +466,28 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     # Every checkpoint tensor is either written above or known to be unused:
     # the RoPE tables (rebuilt at load, see fill_zapformer_rope_tables) and
     # the head not selected. Anything else is a module the graph would drop.
+    if lang_cfg:
+        writer.add_array("stt.gigaam.language.codes", list(lang_cfg["languages"]))
+        writer.add_uint32("stt.gigaam.language.embedding_dim", int(lang_cfg["embedding_dim"]))
+        film_layers = sorted(int(k.split(".")[-2]) for k in sd_keys if k.startswith("model.encoder.language_film.projections.") and k.endswith(".weight"))
+        every = lang_cfg["film"]["every_n"]
+        if film_layers != list(range(every - 1, sum(stage_layers), every)):
+            raise ValueError(f"FiLM projection layers {film_layers} disagree with the configured interval {every}")
+        writer.add_array("stt.gigaam.language.film_layers", film_layers)
+        add("model.language_embedding.weight", "lang.embed.weight")
+        for i in film_layers:
+            add(f"model.encoder.language_film.projections.{i}.weight", f"lang.film.{i}.weight")
+            add(f"model.encoder.language_film.projections.{i}.bias", f"lang.film.{i}.bias")
+        # Split the first fusion projection so the graph adds the selected
+        # language contribution once for all frames of an utterance.
+        w0 = get_f32("model.language_fusion.kernel.0.weight")
+        e = int(lang_cfg["embedding_dim"])
+        add_arr("lang.fusion.0.weight", w0[:, :-e])
+        add_arr("lang.fusion.0.emb.weight", w0[:, -e:])
+        add("model.language_fusion.kernel.0.bias", "lang.fusion.0.bias")
+        add("model.language_fusion.kernel.3.weight", "lang.fusion.1.weight")
+        add("model.language_fusion.kernel.3.bias", "lang.fusion.1.bias")
+
     left = sorted(
         k for k in sd_keys - consumed
         if "rope_bank" not in k and not (k.startswith("model.heads.") and not k.startswith(f"model.heads.{head}."))
@@ -462,33 +507,34 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(description="Convert ai-sage/GigaAM-v4 to GGUF.")
+    p = argparse.ArgumentParser(description="Convert GigaAM-v4 or GigaAM-Multilingual-v2 to GGUF.")
     p.add_argument(
         "model",
-        help=f"{REPO_ID}, fetched at the commit pinned in scripts/lib/gigaam_v4_hf.py "
-             f"({REVISION[:12]}), or a local directory with model.safetensors, "
-             "config.json and *_tokenizer.model from that commit",
+        help="Pinned HF repo ID or a local checkpoint directory",
     )
     p.add_argument("out_path", type=Path, nargs="?",
-                   help="Output .gguf path (default: models/gigaam-v4-<head>-rnnt/gigaam-v4-<head>-rnnt-F32.gguf)")
+                   help="Output .gguf path (default: models/<variant>/<variant>-F32.gguf)")
     p.add_argument("--head", choices=HEADS, default="e2e", help="RNN-T head to export (default: e2e)")
     args = p.parse_args(argv[1:])
 
     local = Path(args.model).expanduser()
     if local.is_dir():
         model_dir = local.resolve()
-        print(f"Converting local directory {model_dir}; make sure it holds {REPO_ID}@{REVISION}")
-    elif args.model == REPO_ID:
-        model_dir = snapshot_dir()
+        cfg = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))["cfg"]
+        repo_id = MULTILINGUAL_REPO if cfg.get("language_conditioning") else REPO_ID
+        print(f"Converting local directory {model_dir}; expected {repo_id}@{SOURCE_PINS[repo_id]}")
+    elif args.model in SOURCE_PINS:
+        repo_id = args.model
+        model_dir = snapshot_dir(repo_id=repo_id)
     else:
-        print(f"error: expected {REPO_ID} or a local directory, got {args.model!r}", file=sys.stderr)
+        print(f"error: expected {REPO_ID}, {MULTILINGUAL_REPO} or a local directory, got {args.model!r}", file=sys.stderr)
         return 2
 
     out_path = args.out_path
     if out_path is None:
-        slug = f"gigaam-v4-{args.head}-rnnt"
+        slug = f"{repo_id.split('/')[-1].lower()}-{args.head}-rnnt"
         out_path = Path(__file__).resolve().parent.parent / "models" / slug / f"{slug}-F32.gguf"
-    convert(model_dir, out_path, args.head, REPO_ID)
+    convert(model_dir, out_path, args.head, repo_id)
     return 0
 
 

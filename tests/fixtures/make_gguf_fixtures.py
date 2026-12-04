@@ -886,6 +886,14 @@ def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[byte
         _pack_kv_float32("stt.frontend.log_clamp_min", 1e-9),
         _pack_kv_float32("stt.frontend.log_clamp_max", 1e9),
     ]
+    if hp.get("language_codes"):
+        kvs.extend([
+            _pack_kv_string("stt.gigaam.encoder.activation", "swish"),
+            _pack_kv_array_string("stt.gigaam.language.codes", hp["language_codes"]),
+            _pack_kv_uint32("stt.gigaam.language.embedding_dim", 4),
+            _pack_kv_array_int32("stt.gigaam.language.film_layers", [0]),
+            _pack_kv_int32("stt.gigaam.rnnt.max_symbols", 3),
+        ])
     return kvs
 
 
@@ -973,6 +981,13 @@ def _gigaam_v4_tensor_descriptors(hp: dict) -> list[tuple[str, list[int]]]:
         ("joint.out.weight", [jh, hp["vocab"]]),
         ("joint.out.bias", [hp["vocab"]]),
     ]
+    if hp.get("language_codes"):
+        out += [
+            ("lang.embed.weight", [4, 3]),
+            ("lang.film.0.weight", [4, 2 * d]), ("lang.film.0.bias", [2 * d]),
+            ("lang.fusion.0.weight", [d, d]), ("lang.fusion.0.emb.weight", [4, d]),
+            ("lang.fusion.0.bias", [d]), ("lang.fusion.1.weight", [d, d]), ("lang.fusion.1.bias", [d]),
+        ]
     return out
 
 
@@ -1022,7 +1037,7 @@ def _gigaam_v4_gguf(hp: dict, tokenizer_kv: list[bytes], short_array: str | None
             _pack_kv_bool("stt.capability.translate", False),
             _pack_kv_bool("stt.capability.lang_detect", False),
             _pack_kv_bool("stt.capability.streaming", False),
-            _pack_kv_array_string("general.languages", ["ru", "en"]),
+            _pack_kv_array_string("general.languages", hp.get("language_codes", ["ru", "en"])),
             *tokenizer_kv,
             *_gigaam_v4_hparams_kv(hp, short_array),
         ],
@@ -2571,6 +2586,9 @@ def emit_fixtures(out_dir: Path) -> None:
     ]
     _write(out_dir / "arch_gigaam_v4_minimal.gguf",
            _gigaam_v4_gguf(GIGAAM_V4_HP, gigaam_v4_tokenizer_kv))
+    for suffix, codes in (("minimal", ["kk", "hy"]), ("duplicate", ["kk", "kk"])):
+        _write(out_dir / f"arch_gigaam_multilingual_v2_{suffix}.gguf",
+               _gigaam_v4_gguf({**GIGAAM_V4_HP, "language_codes": codes}, gigaam_v4_tokenizer_kv))
     for suffix, hp, short_array in GIGAAM_V4_MUTANTS:
         _write(out_dir / f"arch_gigaam_v4_bad_{suffix}.gguf",
                _gigaam_v4_gguf(hp, gigaam_v4_tokenizer_kv, short_array))

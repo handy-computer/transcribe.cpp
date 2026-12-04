@@ -401,6 +401,27 @@ add_test(NAME transcribe_conformer_pw_layout_unit
     COMMAND transcribe_conformer_pw_layout_unit)
 
 # -----------------------------------------------------------------------------
+# transcribe-quantize policy: F32-only lookup tables stay F32 in every preset
+# -----------------------------------------------------------------------------
+#
+# Compiles the quantizer's policy table directly, so it runs whether or not
+# TRANSCRIBE_BUILD_TOOLS builds the quantizer itself.
+
+add_executable(transcribe_quantize_policy_unit
+    quantize_policy_unit.cpp
+    ${CMAKE_SOURCE_DIR}/tools/transcribe-quantize/policy.cpp)
+
+target_link_libraries(transcribe_quantize_policy_unit PRIVATE ggml)
+
+target_include_directories(transcribe_quantize_policy_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/tools/transcribe-quantize)
+
+transcribe_apply_warnings(transcribe_quantize_policy_unit)
+
+add_test(NAME transcribe_quantize_policy_unit
+    COMMAND transcribe_quantize_policy_unit)
+
+# -----------------------------------------------------------------------------
 # causal_lm::pack_gate_up: alias / copy / mismatch, no model needed
 # -----------------------------------------------------------------------------
 
@@ -611,6 +632,8 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_cohere_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_granite5_ctc_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_minimal.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_minimal.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_duplicate.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_odd_qdim.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_even_conv_kernel.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_zero_downsampling.gguf
@@ -1074,6 +1097,16 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
         COMMAND transcribe_gigaam_v4_e2e_smoke)
     set_tests_properties(transcribe_gigaam_v4_e2e_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
+
+    # Offline Multilingual-v2 language hints and public-ABI batch parity.
+    add_executable(transcribe_gigaam_multilingual_v2_smoke gigaam_multilingual_v2_smoke.cpp)
+    target_compile_options(transcribe_gigaam_multilingual_v2_smoke PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+    target_link_libraries(transcribe_gigaam_multilingual_v2_smoke PRIVATE transcribe transcribe-common-example)
+    target_compile_definitions(transcribe_gigaam_multilingual_v2_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_gigaam_multilingual_v2_smoke)
+    add_test(NAME transcribe_gigaam_multilingual_v2_smoke COMMAND transcribe_gigaam_multilingual_v2_smoke)
+    set_tests_properties(transcribe_gigaam_multilingual_v2_smoke PROPERTIES SKIP_RETURN_CODE 77)
 
     # Real-model GigaAM workspace-retention regression.
     add_executable(transcribe_gigaam_workspace_release_smoke

@@ -274,6 +274,8 @@ def find_cli(repo: Path) -> Path:
     for candidate in [
         repo / "build" / "bin" / "transcribe-cli",
         repo / "build" / "transcribe-cli",
+        repo / "build" / "bin" / "Release" / "transcribe-cli.exe",
+        repo / "build" / "bin" / "transcribe-cli.exe",
     ]:
         if candidate.exists():
             return candidate
@@ -593,6 +595,7 @@ def cmd_cpp(args: argparse.Namespace) -> int:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
             errors="replace",
         )
         if result.stdout:

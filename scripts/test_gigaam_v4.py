@@ -88,6 +88,14 @@ class PinTest(unittest.TestCase):
         )
         self.assertIn(m["reference"]["variant_key"], dumper_v4.VARIANT_HEADS)
 
+    def test_multilingual_manifest_and_dumper_use_the_same_pin(self):
+        m = json.loads((_GOLDEN / "gigaam-multilingual-v2-e2e-rnnt.manifest.json").read_text(encoding="utf-8"))
+        source = m["source_model"]
+        self.assertEqual(source["hf_repo"], gigaam_v4_hf.MULTILINGUAL_REPO)
+        self.assertEqual(source["hf_revision"], gigaam_v4_hf.SOURCE_PINS[source["hf_repo"]])
+        self.assertEqual(m["reference"]["revision"], source["hf_revision"])
+        self.assertIn(m["reference"]["variant_key"], dumper_v4.VARIANT_HEADS)
+
     def test_the_pinned_revision_and_none_are_accepted(self):
         gigaam_v4_hf.check_revision(gigaam_v4_hf.REVISION)
         gigaam_v4_hf.check_revision(None)
@@ -198,6 +206,14 @@ class SupportedConfigTest(unittest.TestCase):
     def test_language_conditioning_is_refused(self):
         with self.assertRaisesRegex(ValueError, "language_conditioning"):
             self.check(language_conditioning={"languages": ["ru", "en"], "embedding_dim": 128})
+
+    def test_multilingual_requires_conditioning_and_default_swish(self):
+        cfg = copy.deepcopy(_V4_CFG)
+        with self.assertRaisesRegex(ValueError, "activation"):
+            convert_v4.check_supported_config(cfg, gigaam_v4_hf.MULTILINGUAL_REPO)
+        del cfg["encoder"]["activation"]
+        with self.assertRaisesRegex(ValueError, "language_conditioning"):
+            convert_v4.check_supported_config(cfg, gigaam_v4_hf.MULTILINGUAL_REPO)
 
     def test_a_key_zapformer_encoder_does_not_take_is_refused(self):
         with self.assertRaisesRegex(ValueError, "does not take: lang_film"):

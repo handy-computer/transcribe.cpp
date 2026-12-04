@@ -1,0 +1,43 @@
+{
+  "_comment": [
+    "CPU F32, one thread. GigaAMDualASR at c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8.",
+    "ru.wav with the Russian slot and fleurs-en.wav with the default slot. Bounds are 1.5 times the largest max/mean error observed on Windows x64 and on macOS arm64 (Apple M1), rounded up to two significant digits. The arm64 errors are the larger ones, up to 2.1x the x64 errors at the encoder output.",
+    "The FFT and mel reduction dominate frontend drift. The remaining bounds include convolution, FiLM, SwishR/L, the residual stacks and the final language fusion. enc.out is about 2x GigaAM-v4's on the same clips (2.5e-5 vs 1.1e-5 on arm64): 25 layers instead of 19, and the late-fusion MLP adds a 2048-wide projection after the output RmsNorm."
+  ],
+  "enc.out": {
+    "max_abs": 3.8e-05,
+    "mean_abs": 2.0e-06
+  },
+  "enc.stage.0.out": {
+    "max_abs": 6.5e-06,
+    "mean_abs": 3.7e-07
+  },
+  "enc.stage.1.out": {
+    "max_abs": 5.8e-06,
+    "mean_abs": 4.7e-07
+  },
+  "enc.stage.2.out": {
+    "max_abs": 8.2e-06,
+    "mean_abs": 5.2e-07
+  },
+  "enc.subsample.out": {
+    "max_abs": 1.2e-05,
+    "mean_abs": 4.5e-07
+  },
+  "frontend.mel.out": {
+    "max_abs": 0.00032,
+    "mean_abs": 1.9e-06
+  },
+  "rnnt.encoded": {
+    "max_abs": 3.8e-05,
+    "mean_abs": 2.0e-06
+  },
+  "enc.mel.in": {
+    "max_abs": 0.00032,
+    "mean_abs": 1.9e-06
+  },
+  "dec.enc_out": {
+    "max_abs": 3.8e-05,
+    "mean_abs": 2.0e-06
+  }
+}

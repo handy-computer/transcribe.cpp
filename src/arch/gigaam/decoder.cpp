@@ -71,6 +71,60 @@ inline float sigmoidf(float x) {
     return 1.0f / (1.0f + std::exp(-x));
 }
 
+#if !TRANSCRIBE_HAS_BLAS
+// Dot product for the no-BLAS build. Eight independent partial sums let the
+// compiler vectorize without reassociating floats (a single running sum is a
+// serial dependency it may not reorder). With GigaAM Multilingual-v2's
+// 4027-class joint, the single-sum loop made decode as slow as encode on x86.
+inline float dot_f32(const float * a, const float * b, int n) {
+    float acc[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    int   j      = 0;
+    for (; j + 8 <= n; j += 8) {
+        for (int k = 0; k < 8; ++k) {
+            acc[k] += a[j + k] * b[j + k];
+        }
+    }
+    float sum = ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7]));
+    for (; j < n; ++j) {
+        sum += a[j] * b[j];
+    }
+    return sum;
+}
+
+// out[f] = dot(w, x + f * n) for four frames at once, so each load of w
+// feeds four products. Same per-frame summation order as dot_f32.
+inline void dot4_f32(const float * w, const float * x, int n, float * out) {
+    const float * x0    = x;
+    const float * x1    = x + n;
+    const float * x2    = x + 2 * static_cast<size_t>(n);
+    const float * x3    = x + 3 * static_cast<size_t>(n);
+    float         a0[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    float         a1[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    float         a2[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    float         a3[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    int           j     = 0;
+    for (; j + 8 <= n; j += 8) {
+        for (int k = 0; k < 8; ++k) {
+            const float wk = w[j + k];
+            a0[k] += wk * x0[j + k];
+            a1[k] += wk * x1[j + k];
+            a2[k] += wk * x2[j + k];
+            a3[k] += wk * x3[j + k];
+        }
+    }
+    float *       acc[4] = { a0, a1, a2, a3 };
+    const float * xs[4]  = { x0, x1, x2, x3 };
+    for (int f = 0; f < 4; ++f) {
+        const float * a   = acc[f];
+        float         sum = ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]));
+        for (int r = j; r < n; ++r) {
+            sum += w[r] * xs[f][r];
+        }
+        out[f] = sum;
+    }
+}
+#endif
+
 // y = W @ x + b, where W is [out, in] row-major (numpy shape), x is
 // [in], b is [out]. b may be nullptr to skip the add.
 void matvec_add(const float * W, const float * b, const float * x, int out, int in_dim, float * y) {
@@ -83,12 +137,8 @@ void matvec_add(const float * W, const float * b, const float * x, int out, int 
     cblas_sgemv(CblasRowMajor, CblasNoTrans, out, in_dim, 1.0f, W, in_dim, x, 1, 1.0f, y, 1);
 #else
     for (int i = 0; i < out; ++i) {
-        float         acc = (b != nullptr) ? b[i] : 0.0f;
         const float * row = W + static_cast<size_t>(i) * in_dim;
-        for (int j = 0; j < in_dim; ++j) {
-            acc += row[j] * x[j];
-        }
-        y[i] = acc;
+        y[i]              = ((b != nullptr) ? b[i] : 0.0f) + dot_f32(row, x, in_dim);
     }
 #endif
 }
@@ -151,13 +201,9 @@ static void lstm_step(const float * x,
     cblas_sgemv(CblasRowMajor, CblasNoTrans, 4 * H, H, 1.0f, Wh, H, h_prev, 1, 1.0f, scratch_gates, 1);
 #else
     for (int i = 0; i < 4 * H; ++i) {
-        float         acc    = b[i];
         const float * wx_row = Wx + static_cast<size_t>(i) * H;
         const float * wh_row = Wh + static_cast<size_t>(i) * H;
-        for (int j = 0; j < H; ++j) {
-            acc += wx_row[j] * x[j] + wh_row[j] * h_prev[j];
-        }
-        scratch_gates[i] = acc;
+        scratch_gates[i]     = b[i] + dot_f32(wx_row, x, H) + dot_f32(wh_row, h_prev, H);
     }
 #endif
 
@@ -251,9 +297,23 @@ static void joint_argmax_span(const HostDecoderWeights & h,
     cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n_frames, n_classes, joint_h, 1.0f, join.data(), joint_h,
                 h.joint_out_w.data(), joint_h, 0.0f, logits.data(), n_classes);
 #else
-    for (int t = 0; t < n_frames; ++t) {
-        matvec_add(h.joint_out_w.data(), nullptr, join.data() + static_cast<size_t>(t) * joint_h, n_classes, joint_h,
-                   logits.data() + static_cast<size_t>(t) * n_classes);
+    // Class-major: each output row is read once per span and dotted with
+    // every frame's joint vector while it is in cache, instead of streaming
+    // the whole [n_classes, joint_h] matrix once per frame.
+    for (int i = 0; i < n_classes; ++i) {
+        const float * w = h.joint_out_w.data() + static_cast<size_t>(i) * joint_h;
+        int           t = 0;
+        for (; t + 4 <= n_frames; t += 4) {
+            float out[4];
+            dot4_f32(w, join.data() + static_cast<size_t>(t) * joint_h, joint_h, out);
+            for (int f = 0; f < 4; ++f) {
+                logits[static_cast<size_t>(t + f) * n_classes + i] = out[f];
+            }
+        }
+        for (; t < n_frames; ++t) {
+            logits[static_cast<size_t>(t) * n_classes + i] =
+                dot_f32(w, join.data() + static_cast<size_t>(t) * joint_h, joint_h);
+        }
     }
 #endif
 

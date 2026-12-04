@@ -191,6 +191,7 @@ KNOWN_DRIFT = [
     "frontend.cmvn.shift",                  # Norm (sensevoice CMVN)
     "frontend.cmvn.scale",                  # Norm (sensevoice CMVN)
     "enc.embed.weight",                     # Norm (sensevoice prefix-token table)
+    "lang.embed.weight",                    # Norm (gigaam multilingual language-slot table)
     "enc.after_norm.weight",                # Norm (sensevoice trailing LN)
     "tp_encoders.tp_norm.weight",           # Norm (sensevoice tp LN)
     "enc.embedder.comp.log_k",              # Norm (moonshine-streaming asinh scalar)

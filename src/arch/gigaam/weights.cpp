@@ -22,6 +22,33 @@ namespace {
 
 constexpr const char * kFamilyTag = "gigaam";
 
+transcribe_status read_language_conditioning(const gguf_context * gguf, GigaamHParams & hp) {
+    constexpr const char * dim_key  = "stt.gigaam.language.embedding_dim";
+    constexpr const char * film_key = "stt.gigaam.language.film_layers";
+    const auto             codes    = read_string_array_kv(gguf, "stt.gigaam.language.codes", hp.language_codes);
+    if (codes == KvResult::Absent && gguf_find_key(gguf, dim_key) < 0 && gguf_find_key(gguf, film_key) < 0) {
+        return TRANSCRIBE_OK;
+    }
+
+    if (codes != KvResult::Ok || hp.language_codes.empty() || hp.encoder_kind != EncoderKind::Zapformer ||
+        hp.head_kind != HeadKind::RNNT ||
+        read_required_u32_kv(gguf, dim_key, kFamilyTag, hp.language_dim) != TRANSCRIBE_OK || hp.language_dim <= 0 ||
+        read_int32_array_kv(gguf, film_key, hp.film_layers) != KvResult::Ok || hp.film_layers.empty() ||
+        !std::is_sorted(hp.film_layers.begin(), hp.film_layers.end()) ||
+        std::adjacent_find(hp.film_layers.begin(), hp.film_layers.end()) != hp.film_layers.end() ||
+        hp.film_layers.front() < 0 || hp.film_layers.back() >= hp.enc_n_layers) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: invalid language conditioning metadata");
+        return TRANSCRIBE_ERR_GGUF;
+    }
+    for (auto it = hp.language_codes.begin(); it != hp.language_codes.end(); ++it) {
+        if (it->empty() || *it == "auto" || std::find(hp.language_codes.begin(), it, *it) != it) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: invalid or duplicate language code '%s'", it->c_str());
+            return TRANSCRIBE_ERR_GGUF;
+        }
+    }
+    return TRANSCRIBE_OK;
+}
+
 }  // namespace
 
 transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams & hp) {
@@ -136,7 +163,17 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
             return TRANSCRIBE_ERR_GGUF;
         }
     } else {
-        // Zapformer (GigaAM-v4).
+        // Zapformer (GigaAM-v4 and Multilingual-v2).
+        std::string activation;
+        if (auto st = read_optional_string_kv(gguf, "stt.gigaam.encoder.activation", kFamilyTag, "silu", activation);
+            st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (activation != "silu" && activation != "swish") {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: unsupported Zapformer activation '%s'", activation.c_str());
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        hp.zap_swish = activation == "swish";
         if (auto st = read_optional_bool_kv(gguf, "stt.gigaam.encoder.causal_frontend", kFamilyTag, true,
                                             hp.zap_causal_frontend);
             st != TRANSCRIBE_OK) {
@@ -186,8 +223,9 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
         if (auto st = req_i32_arr("stt.gigaam.encoder.frontend_channels", fe_ch); st != TRANSCRIBE_OK) {
             return st;
         }
-        if (fe_ch.size() != 3) {
-            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: expected 3 frontend_channels, got %zu", fe_ch.size());
+        if (fe_ch.size() != 3 || *std::min_element(fe_ch.begin(), fe_ch.end()) <= 0 || hp.enc_d_model <= 0 ||
+            hp.enc_feat_in < 7 || hp.enc_subsampling_factor != 4) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: invalid Zapformer frontend dimensions");
             return TRANSCRIBE_ERR_GGUF;
         }
         for (int i = 0; i < 3; ++i) {
@@ -242,6 +280,7 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
             }
         }
 
+        int64_t total_layers = 0;
         hp.zap_stages.resize(n_stages);
         for (size_t s = 0; s < n_stages; ++s) {
             auto & st       = hp.zap_stages[s];
@@ -254,14 +293,14 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
             st.conv_kernel  = st_conv[s];
             st.downsampling = st_ds[s];
             st.input_scale  = st_in_scales[s];
+            total_layers += st.n_layers;
             char key[96];
             std::snprintf(key, sizeof(key), "stt.gigaam.encoder.stage_%zu.residual_scales", s);
             if (auto r = req_f32_arr(key, st.residual_scales); r != TRANSCRIBE_OK) {
                 return r;
             }
-            if (static_cast<int>(st.residual_scales.size()) != st.n_layers + 1) {
-                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: stage %zu residual_scales len %zu != %d", s,
-                        st.residual_scales.size(), st.n_layers + 1);
+            if (st.residual_scales.size() != static_cast<size_t>(st.n_layers) + 1) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: stage %zu residual scale count does not match layers", s);
                 return TRANSCRIBE_ERR_GGUF;
             }
             // Geometry the graph relies on: RoPE rotates query/key pairs (even
@@ -309,6 +348,14 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
             }
         }
         hp.zap_max_downsampling = max_ds;
+        if (total_layers != hp.enc_n_layers) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: Zapformer stage layer counts do not match n_layers");
+            return TRANSCRIBE_ERR_GGUF;
+        }
+    }
+
+    if (auto st = read_language_conditioning(gguf, hp); st != TRANSCRIBE_OK) {
+        return st;
     }
 
     if (hp.head_kind == HeadKind::RNNT) {
@@ -335,6 +382,15 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
         if (auto st = read_required_string_kv(gguf, "stt.gigaam.joint.activation", kFamilyTag, hp.joint_activation);
             st != TRANSCRIBE_OK) {
             return st;
+        }
+        if (auto st = read_optional_int32_kv(gguf, "stt.gigaam.rnnt.max_symbols", kFamilyTag, 10, hp.rnnt_max_symbols);
+            st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (hp.rnnt_max_symbols <= 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: stt.gigaam.rnnt.max_symbols must be positive, got %d",
+                    hp.rnnt_max_symbols);
+            return TRANSCRIBE_ERR_GGUF;
         }
         if (hp.pred_vocab != hp.joint_n_classes) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: pred_vocab (%d) != joint_n_classes (%d)", hp.pred_vocab,
@@ -578,12 +634,12 @@ transcribe_status build_gigaam_weights(ggml_context * ctx_meta, const GigaamHPar
         }
     } else {
         // Zapformer frontend.
-        auto &    fe    = weights.zapformer.frontend;
-        const int c0    = hp.zap_fe_channels[0];
-        const int c1    = hp.zap_fe_channels[1];
-        const int c2    = hp.zap_fe_channels[2];
-        const int cn_k  = hp.zap_causal_frontend ? 3 : 7;
-        const int f_out = (((feat_in - 1) / 2) - 1) / 2;
+        auto &        fe    = weights.zapformer.frontend;
+        const int64_t c0    = hp.zap_fe_channels[0];
+        const int64_t c1    = hp.zap_fe_channels[1];
+        const int64_t c2    = hp.zap_fe_channels[2];
+        const int     cn_k  = hp.zap_causal_frontend ? 3 : 7;
+        const int     f_out = (((feat_in - 1) / 2) - 1) / 2;
         GET_CONV2D_W(fe.conv0_w, "enc.frontend.conv.0.weight", 3, 3, 1, c0);
         GET_LIN_B(fe.conv0_b, "enc.frontend.conv.0.bias", c0);
         GET_CONV2D_W(fe.conv1_w, "enc.frontend.conv.1.weight", 3, 3, c0, c1);
@@ -602,15 +658,16 @@ transcribe_status build_gigaam_weights(ggml_context * ctx_meta, const GigaamHPar
         GET_LIN_B(fe.out_b, "enc.frontend.out.bias", d);
 
         // Zapformer stages.
+        int layer_index = 0;
         weights.zapformer.stages.resize(hp.zap_stages.size());
         for (size_t s = 0; s < hp.zap_stages.size(); ++s) {
-            const auto & shp    = hp.zap_stages[s];
-            auto &       sw     = weights.zapformer.stages[s];
-            const int    in_dim = shp.downsampling * d;
-            const int    sd     = shp.dim;
-            const int    dff    = sd * shp.ff_mult;
-            const int    dq     = shp.n_heads * shp.qdim;
-            const int    dv     = shp.n_heads * shp.vdim;
+            const auto &  shp    = hp.zap_stages[s];
+            auto &        sw     = weights.zapformer.stages[s];
+            const int64_t in_dim = static_cast<int64_t>(shp.downsampling) * d;
+            const int64_t sd     = shp.dim;
+            const int64_t dff    = sd * shp.ff_mult;
+            const int64_t dq     = static_cast<int64_t>(shp.n_heads) * shp.qdim;
+            const int64_t dv     = static_cast<int64_t>(shp.n_heads) * shp.vdim;
 
             char nm[128];
             auto mk = [&](const char * fmt, int l = -1) -> const char * {
@@ -626,7 +683,7 @@ transcribe_status build_gigaam_weights(ggml_context * ctx_meta, const GigaamHPar
             GET_LIN_W(sw.proj_out_w, mk("enc.stages.%d.proj_out.weight"), sd, in_dim);
 
             sw.layers.resize(shp.n_layers);
-            for (int l = 0; l < shp.n_layers; ++l) {
+            for (int l = 0; l < shp.n_layers; ++l, ++layer_index) {
                 auto & lw = sw.layers[l];
                 GET_LIN_W(lw.ff1_in_w, mk("enc.stages.%d.layers.%d.ff1.in.weight", l), sd, dff);
                 GET_LIN_B(lw.ff1_in_b, mk("enc.stages.%d.layers.%d.ff1.in.bias", l), dff);
@@ -657,7 +714,32 @@ transcribe_status build_gigaam_weights(ggml_context * ctx_meta, const GigaamHPar
                 }
 
                 GET_F32_1D(lw.out_norm_w, mk("enc.stages.%d.layers.%d.out_norm.weight", l), sd);
+                if (std::binary_search(hp.film_layers.begin(), hp.film_layers.end(), layer_index)) {
+                    GET_LIN_W(lw.film_w, transcribe::weights::lname("lang.film.%d.weight", layer_index),
+                              hp.language_dim, 2 * sd);
+                    GET_LIN_B(lw.film_b, transcribe::weights::lname("lang.film.%d.bias", layer_index), 2 * sd);
+                }
             }
+        }
+
+        if (!hp.language_codes.empty()) {
+            auto &        zap    = weights.zapformer;
+            const auto *  embed  = ggml_get_tensor(ctx_meta, "lang.embed.weight");
+            const auto *  bias   = ggml_get_tensor(ctx_meta, "lang.fusion.0.bias");
+            const int64_t hidden = bias != nullptr ? bias->ne[0] : 0;
+            if (embed == nullptr || embed->ne[1] <= static_cast<int64_t>(hp.language_codes.size()) || hidden <= 0) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: missing or incomplete language embedding or fusion bias");
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            GET_F32_2D(zap.language_embed, "lang.embed.weight", hp.language_dim, embed->ne[1]);
+            GET_LIN_W(zap.fusion_in_w, "lang.fusion.0.weight", d, hidden);
+            GET_LIN_W(zap.fusion_lang_w, "lang.fusion.0.emb.weight", hp.language_dim, hidden);
+            GET_LIN_B(zap.fusion_in_b, "lang.fusion.0.bias", hidden);
+            GET_LIN_W(zap.fusion_out_w, "lang.fusion.1.weight", hidden, d);
+            GET_LIN_B(zap.fusion_out_b, "lang.fusion.1.bias", d);
+        } else if (ggml_get_tensor(ctx_meta, "lang.embed.weight") != nullptr) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: language embedding present without conditioning metadata");
+            return TRANSCRIBE_ERR_GGUF;
         }
     }
 

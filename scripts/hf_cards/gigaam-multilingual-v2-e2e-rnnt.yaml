@@ -1,0 +1,33 @@
+# Spec for the HF README of handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf.
+# Prose only; numbers and metadata come from catalog/<variant>.json. See README.md.
+
+pin_date: 2026-11-27
+
+# Validation pin for the most recent upload. Updated on each release;
+# older HF revisions carry whatever value was current at their upload time.
+validation:
+  reference: upstream `modeling_gigaam.py`
+  commit: d704775e
+  date: 2026-12-04
+
+pipeline_tag: automatic-speech-recognition
+tags:
+  - gguf
+  - transcribe.cpp
+  - asr
+  - speech-to-text
+  - gigaam
+  - zapformer
+  - rnnt
+  - multilingual
+
+summary: |
+  Offline multilingual speech-to-text covering 21 languages, with punctuation and capitalization: Russian, English, German, French, Spanish, Italian, Portuguese, Dutch, Polish, Romanian, Belarusian, Kazakh, Kyrgyz, Uzbek, Tajik, Turkmen, Azerbaijani, Georgian, Armenian, Bashkir and Tatar. A Zapformer encoder conditioned on a language embedding, with an RNN-T decoder. The source language is selected per call (--language kk, hy, ...) or left to the model (auto). Recordings of any length are encoded in overlapping 25 s windows. Not a streaming model and does not translate.
+
+wer:
+  notes: |
+    Greedy RNN-T decoding, no external LM. PyTorch reference baseline on the same
+    manifest: 1.94%. ai-sage does not publish a LibriSpeech or FLEURS number. FLEURS
+    Uzbek reads high because its references spell oʻ and gʻ with U+02BB, which the
+    normalizer keeps, while the model writes an apostrophe, which it drops. Counting
+    the two as equal, Uzbek Q8_0 is 6.5%.
