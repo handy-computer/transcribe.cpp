@@ -389,7 +389,7 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_string("stt.variant", variant)
     writer.add_bool("stt.capability.translate", False)
     writer.add_bool("stt.capability.lang_detect", False)
-    writer.add_bool("stt.capability.streaming", False)
+    writer.add_bool("stt.capability.streaming", bool(stream_futures))
     writer.add_string("stt.gigaam.head_kind", "rnnt")
 
     # Tokenizer
@@ -433,8 +433,8 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_float32("stt.gigaam.encoder.out_norm.eps", out_norm_eps)
     writer.add_float32("stt.gigaam.encoder.rope_base", 10000.0)
     if stream_futures:
-        # The streaming graph reads these; stt.capability.streaming stays
-        # false until the family registers the stream hooks.
+        # The streaming graph reads these; the capability flag above is set
+        # from their presence.
         writer.add_uint32("stt.gigaam.streaming.frame_ms", stream_frame_ms)
         writer.add_array("stt.gigaam.streaming.future_context_ms", stream_futures)
         writer.add_array("stt.gigaam.streaming.left_context", stream_lefts)

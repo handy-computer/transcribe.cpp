@@ -75,4 +75,66 @@ void stream_cache_roll_f32(float * dst, int dst_rows, const float * src, int src
                 static_cast<size_t>(rows) * elems * sizeof(float));
 }
 
+void StreamMelBuffer::reset(int n_mels) {
+    data.clear();
+    mels   = n_mels;
+    cap    = 0;
+    start  = 0;
+    frames = 0;
+}
+
+bool StreamMelBuffer::append(const float * band_major, int n) {
+    if (n < 0 || mels <= 0) {
+        return false;
+    }
+    if (n == 0) {
+        return true;
+    }
+    // One base for the grow and the write: move the pending frames to the
+    // front before every append.
+    if (start > 0) {
+        for (int m = 0; m < mels; ++m) {
+            std::memmove(data.data() + static_cast<size_t>(m) * cap, data.data() + static_cast<size_t>(m) * cap + start,
+                         static_cast<size_t>(frames) * sizeof(float));
+        }
+        start = 0;
+    }
+    if (frames + n > cap) {
+        int next_cap = cap > 0 ? cap : 16;
+        while (next_cap < frames + n) {
+            next_cap *= 2;
+        }
+        std::vector<float> next(static_cast<size_t>(mels) * next_cap, 0.0f);
+        for (int m = 0; m < mels; ++m) {
+            std::memcpy(next.data() + static_cast<size_t>(m) * next_cap, data.data() + static_cast<size_t>(m) * cap,
+                        static_cast<size_t>(frames) * sizeof(float));
+        }
+        data.swap(next);
+        cap = next_cap;
+    }
+    for (int m = 0; m < mels; ++m) {
+        std::memcpy(data.data() + static_cast<size_t>(m) * cap + frames, band_major + static_cast<size_t>(m) * n,
+                    static_cast<size_t>(n) * sizeof(float));
+    }
+    frames += n;
+    return true;
+}
+
+void StreamMelBuffer::pop(float * out, int n, int out_stride) {
+    if (n <= 0) {
+        return;
+    }
+    n                = std::min(n, frames);
+    const int stride = out_stride > 0 ? out_stride : n;
+    for (int m = 0; m < mels; ++m) {
+        std::memcpy(out + static_cast<size_t>(m) * stride, data.data() + static_cast<size_t>(m) * cap + start,
+                    static_cast<size_t>(n) * sizeof(float));
+    }
+    start += n;
+    frames -= n;
+    if (frames == 0) {
+        start = 0;
+    }
+}
+
 }  // namespace transcribe::gigaam

@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -243,12 +244,90 @@ void test_masks() {
     check_invariants(full);
 }
 
+void test_mel_buffer() {
+    using transcribe::gigaam::StreamMelBuffer;
+    constexpr int kMels  = 2;
+    constexpr int kTotal = 96;
+
+    // Frame t carries {t, 1000 + t}, band-major. Any misindexing changes the
+    // values, unlike a constant (silence) signal.
+    auto run = [](const std::vector<std::pair<int, int>> & steps) {
+        StreamMelBuffer    buf;
+        std::vector<float> ref(static_cast<size_t>(kTotal) * kMels);
+        for (int t = 0; t < kTotal; ++t) {
+            ref[static_cast<size_t>(t)]          = static_cast<float>(t);
+            ref[static_cast<size_t>(kTotal) + t] = 1000.0f + static_cast<float>(t);
+        }
+        buf.reset(kMels);
+        bool ok       = true;
+        int  appended = 0;
+        int  popped   = 0;
+        auto emit     = [&](const std::vector<float> & chunk, int n) {
+            for (int m = 0; m < kMels; ++m) {
+                for (int t = 0; t < n; ++t) {
+                    if (chunk[static_cast<size_t>(m) * n + t] != ref[static_cast<size_t>(m) * kTotal + popped + t]) {
+                        ok = false;
+                    }
+                }
+            }
+            popped += n;
+        };
+        for (const auto & [app, popn] : steps) {
+            std::vector<float> frames(static_cast<size_t>(kMels) * app);
+            for (int m = 0; m < kMels; ++m) {
+                for (int t = 0; t < app; ++t) {
+                    frames[static_cast<size_t>(m) * app + t] =
+                        (m == 0 ? static_cast<float>(appended + t) : 1000.0f + static_cast<float>(appended + t));
+                }
+            }
+            appended += app;
+            ok = ok && buf.append(frames.data(), app);
+            if (popn > 0 && buf.frames >= popn) {
+                std::vector<float> chunk(static_cast<size_t>(kMels) * popn);
+                buf.pop(chunk.data(), popn, popn);
+                emit(chunk, popn);
+            }
+        }
+        while (buf.frames > 0) {
+            const int          n = std::min(buf.frames, 8);
+            std::vector<float> chunk(static_cast<size_t>(kMels) * n);
+            buf.pop(chunk.data(), n, n);
+            emit(chunk, n);
+        }
+        return ok && appended == kTotal && popped == kTotal && buf.frames == 0;
+    };
+
+    // Uniform chunks, small chunks, and a pattern that leaves a non-zero
+    // consumed prefix smaller than half the capacity when the next append
+    // arrives (the indexing case that used to corrupt the buffer).
+    CHECK(run({
+        { 32, 32 },
+        { 32, 32 },
+        { 32, 32 }
+    }));
+    CHECK(run({
+        { 16, 16 },
+        { 16, 16 },
+        { 16, 16 },
+        { 16, 16 },
+        { 16, 16 },
+        { 16, 16 }
+    }));
+    CHECK(run({
+        { 30, 8 },
+        { 30, 8 },
+        { 30, 8 },
+        { 6,  0 }
+    }));
+}
+
 }  // namespace
 
 int main() {
     test_ready_frames();
     test_cache_roll();
     test_masks();
+    test_mel_buffer();
     if (g_failures != 0) {
         std::fprintf(stderr, "gigaam_stream_geometry_unit: %d failures\n", g_failures);
         return 1;
