@@ -139,6 +139,7 @@ pub(crate) enum StreamExtRaw {
     ParakeetBuffered(Box<sys::transcribe_parakeet_buffered_stream_ext>),
     MoonshineStreaming(Box<sys::transcribe_moonshine_streaming_stream_ext>),
     VoxtralRealtime(Box<sys::transcribe_voxtral_realtime_stream_ext>),
+    R2T2(Box<sys::transcribe_r2t2_stream_ext>),
 }
 
 impl StreamExtRaw {
@@ -158,6 +159,9 @@ impl StreamExtRaw {
             StreamExtRaw::VoxtralRealtime(e) => {
                 (&**e) as *const sys::transcribe_voxtral_realtime_stream_ext
                     as *const sys::transcribe_ext
+            }
+            StreamExtRaw::R2T2(e) => {
+                (&**e) as *const sys::transcribe_r2t2_stream_ext as *const sys::transcribe_ext
             }
         }
     }
@@ -196,6 +200,12 @@ impl Materialize for StreamExtension {
                 set(&mut e.num_delay_tokens, o.num_delay_tokens);
                 set(&mut e.min_decode_interval_ms, o.min_decode_interval_ms);
                 StreamExtRaw::VoxtralRealtime(Box::new(e))
+            }
+            StreamExtension::R2T2(o) => {
+                let mut e: sys::transcribe_r2t2_stream_ext = unsafe { std::mem::zeroed() };
+                unsafe { sys::transcribe_r2t2_stream_ext_init(&mut e) };
+                set(&mut e.chunk_size_ms, o.chunk_size_ms);
+                StreamExtRaw::R2T2(Box::new(e))
             }
             other => return Err(unmapped(other)),
         })

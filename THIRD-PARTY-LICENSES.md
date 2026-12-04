@@ -10,10 +10,13 @@ reproduced here for convenience.
 | ggml      | MIT     | [`ggml/LICENSE`](ggml/LICENSE) | see [`ggml/UPSTREAM`](ggml/UPSTREAM) |
 | Silero VAD | MIT | [`src/third_party/silero_vad/LICENSE`](src/third_party/silero_vad/LICENSE) | see [`src/third_party/silero_vad/UPSTREAM`](src/third_party/silero_vad/UPSTREAM) |
 | miniz     | MIT     | [`src/third_party/miniz/LICENSE`](src/third_party/miniz/LICENSE) | see [`src/third_party/miniz/UPSTREAM`](src/third_party/miniz/UPSTREAM) |
+| cJSON     | MIT     | [`src/third_party/cJSON/LICENSE`](src/third_party/cJSON/LICENSE) | vendored `cJSON.c` / `cJSON.h` |
+| audio.cpp (R2T2 text pipeline) | Apache-2.0 | [`licenses/audio-cpp-Apache-2.0.txt`](licenses/audio-cpp-Apache-2.0.txt) | audio.cpp `a7b58a6` (`src/arch/qwen3_asr/r2t2-text.{h,cpp}`) |
 
 Prebuilt artifacts (the Swift xcframework, the native Python wheels, and the
 npm platform packages) carry these same texts alongside the binaries — see each
-binding's packaging for the bundled `LICENSE.ggml` / `LICENSE.miniz` / `LICENSE.silero_vad` files.
+binding's packaging for the bundled `LICENSE.ggml` / `LICENSE.miniz` / `LICENSE.silero_vad` /
+`LICENSE.cjson` / `LICENSE.audio-cpp` files.
 
 Conversion-time tooling also includes `scripts/lib/phonon.py`, adapted from
 Fermion Research's Apache-2.0 container reader at

@@ -39,6 +39,7 @@ include = [
     "/CMakePresets.json",
     "/LICENSE",
     "/THIRD-PARTY-LICENSES.md",
+    "/licenses/audio-cpp-Apache-2.0.txt",
     "/include/**/*.h",
     "/include/transcribe.abihash",
     "/src/**",

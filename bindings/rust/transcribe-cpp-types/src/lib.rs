@@ -37,8 +37,8 @@ pub use diarize::{DiarizeInfo, DiarizeOptions, DiarizeSessionOptions};
 pub use error::{ErrorKind, ErrorReport};
 pub use family::{
     DiarizeExtension, MoonshineStreamingOptions, ParakeetBufferedStreamOptions,
-    ParakeetStreamOptions, RunExtension, SortformerDiarizeOptions, SortformerPreset,
-    StreamExtension, VoxtralRealtimeStreamOptions, WhisperRunOptions,
+    ParakeetStreamOptions, R2T2StreamOptions, RunExtension, SortformerDiarizeOptions,
+    SortformerPreset, StreamExtension, VoxtralRealtimeStreamOptions, WhisperRunOptions,
 };
 pub use langid::{LangIdCandidate, LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions};
 pub use model::{Capabilities, SessionLimits, SessionOptions};

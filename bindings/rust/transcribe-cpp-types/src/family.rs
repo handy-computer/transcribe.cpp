@@ -81,6 +81,33 @@ pub struct VoxtralRealtimeStreamOptions {
     pub min_decode_interval_ms: Option<i32>,
 }
 
+/// R2T2 (Confucius4-R2T2) native-streaming chunk size, in whole milliseconds.
+///
+/// This is the one family knob that is a free integer rather than a preset
+/// menu: every value in the closed range 80..=2000 ms is accepted, 1 ms step,
+/// no rounding to a coarser grid. At 16 kHz one millisecond is exactly 16
+/// samples, so no value in the range quantizes. `None` keeps the C default
+/// (320 ms) stamped by `transcribe_r2t2_stream_ext_init`.
+///
+/// The value is copied at `stream_begin`: changing it mid-stream cannot affect
+/// the decoder state already accumulated, so it applies to the next stream.
+///
+/// Note there is deliberately no range check here — the native side rejects an
+/// out-of-range value rather than clamping it (see `r2t2-stream.cpp`), and
+/// duplicating the bounds in Rust would let the two drift apart. Callers that
+/// want to fail fast can compare against the constants in
+/// `include/transcribe/r2t2.h`; the authoritative answer comes from the
+/// stream call itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
+pub struct R2T2StreamOptions {
+    pub chunk_size_ms: Option<u32>,
+}
+
 /// Sortformer streaming operating point (latency / accuracy trade-off).
 /// The menu is discrete (jointly-tuned bundles), not a latency dial;
 /// `Default` keeps the GGUF-shipped checkpoint configuration.
@@ -136,4 +163,10 @@ pub enum StreamExtension {
     ParakeetBuffered(ParakeetBufferedStreamOptions),
     MoonshineStreaming(MoonshineStreamingOptions),
     VoxtralRealtime(VoxtralRealtimeStreamOptions),
+    /// R2T2 is a `qwen3_asr` *variant*, not its own arch family — but it is the
+    /// only qwen3_asr model that streams, and it is the only family whose
+    /// latency control is a continuous millisecond value. Probe
+    /// `Model::accepts_ext(ExtSlot::Stream, EXT_KIND_R2T2_STREAM)` before
+    /// attaching: an ordinary Qwen3-ASR model does not accept this kind.
+    R2T2(R2T2StreamOptions),
 }

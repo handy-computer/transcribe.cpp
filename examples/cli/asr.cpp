@@ -5,11 +5,13 @@
 #include "cli.h"
 #include "transcribe.h"
 #include "transcribe/parakeet.h"
+#include "transcribe/r2t2.h"
 #include "transcribe/voxtral_realtime.h"
 #include "transcribe/whisper.h"
 #include "wav.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -538,11 +540,17 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
                 transcribe_parakeet_buffered_stream_ext_init(&pkt_buf_sp);
                 struct transcribe_voxtral_realtime_stream_ext vx_sp;
                 transcribe_voxtral_realtime_stream_ext_init(&vx_sp);
+                struct transcribe_r2t2_stream_ext r2t2_sp;
+                transcribe_r2t2_stream_ext_init(&r2t2_sp);
                 const bool want_cache_aware = (args.stream_att_right >= 0);
                 const bool want_buffered =
                     args.stream_buf_left_ms >= 0 || args.stream_buf_chunk_ms >= 0 || args.stream_buf_right_ms >= 0;
-                if (want_cache_aware && transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
-                                                                          TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
+                if (transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
+                                                      TRANSCRIBE_EXT_KIND_R2T2_STREAM)) {
+                    r2t2_sp.chunk_size_ms = static_cast<uint32_t>(args.stream_chunk_ms);
+                    sp.family             = &r2t2_sp.ext;
+                } else if (want_cache_aware && transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
+                                                                                 TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
                     pkt_sp.att_context_right = args.stream_att_right;
                     sp.family                = &pkt_sp.ext;
                 } else if (want_buffered &&
@@ -560,10 +568,11 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
                 }
                 run_st = transcribe_stream_begin(ctx, &rp, &sp);
                 if (run_st == TRANSCRIBE_OK) {
-                    const int chunk_samples = std::max(1, args.stream_chunk_ms * 16000 / 1000);
-                    size_t    pos           = 0;
+                    const int    feed_ms      = std::max(args.stream_chunk_ms, args.stream_feed_ms);
+                    const size_t feed_samples = static_cast<size_t>(feed_ms) * 16000 / 1000;
+                    size_t       pos          = 0;
                     while (pos < pcm.size()) {
-                        const size_t take = std::min<size_t>(static_cast<size_t>(chunk_samples), pcm.size() - pos);
+                        const size_t                    take = std::min<size_t>(feed_samples, pcm.size() - pos);
                         struct transcribe_stream_update upd;
                         transcribe_stream_update_init(&upd);
                         run_st = transcribe_stream_feed(ctx, pcm.data() + pos, static_cast<int>(take), &upd);
@@ -785,6 +794,9 @@ int run_asr_file(const cli_args &           args,
 
         const int chunk_samples = std::max(1, args.stream_chunk_ms * 16000 / 1000);
         std::printf("stream: chunk=%d ms (%d samples)\n", args.stream_chunk_ms, chunk_samples);
+        if (args.stream_feed_ms > 0) {
+            std::printf("stream: feed=%d ms (%d samples)\n", args.stream_feed_ms, args.stream_feed_ms * 16000 / 1000);
+        }
 
         struct transcribe_stream_params sp;
         transcribe_stream_params_init(&sp);
@@ -794,11 +806,17 @@ int run_asr_file(const cli_args &           args,
         transcribe_parakeet_buffered_stream_ext_init(&pkt_buf_sp);
         struct transcribe_voxtral_realtime_stream_ext vx_sp;
         transcribe_voxtral_realtime_stream_ext_init(&vx_sp);
+        struct transcribe_r2t2_stream_ext r2t2_sp;
+        transcribe_r2t2_stream_ext_init(&r2t2_sp);
         const bool want_cache_aware = (args.stream_att_right >= 0);
         const bool want_buffered =
             args.stream_buf_left_ms >= 0 || args.stream_buf_chunk_ms >= 0 || args.stream_buf_right_ms >= 0;
-        if (want_cache_aware &&
-            transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM, TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
+        if (transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM, TRANSCRIBE_EXT_KIND_R2T2_STREAM)) {
+            r2t2_sp.chunk_size_ms = static_cast<uint32_t>(args.stream_chunk_ms);
+            sp.family             = &r2t2_sp.ext;
+            std::printf("stream: r2t2 chunk_size_ms=%u\n", static_cast<unsigned>(r2t2_sp.chunk_size_ms));
+        } else if (want_cache_aware && transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
+                                                                         TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
             pkt_sp.att_context_right = args.stream_att_right;
             sp.family                = &pkt_sp.ext;
             std::printf("stream: att_context_right=%d\n", args.stream_att_right);
@@ -817,24 +835,64 @@ int run_asr_file(const cli_args &           args,
             sp.family              = &vx_sp.ext;
             std::printf("stream: voxtral num_delay_tokens=%d\n", args.stream_voxtral_delay);
         }
-        run_st = transcribe_stream_begin(ctx, &rp, &sp);
+        // Streaming has no meaningful `realtime:` figure from transcribe_get_timings
+        // (it accumulates per-tick / last-tick only). Time the begin..finalize loop.
+        const auto t_stream0      = std::chrono::steady_clock::now();
+        double     feed_ms_total  = 0.0;
+        double     feed_ms_max    = 0.0;
+        int        feed_ms_max_at = -1;
+        run_st                    = transcribe_stream_begin(ctx, &rp, &sp);
         if (run_st != TRANSCRIBE_OK) {
             std::fprintf(stderr, "stream_begin: %s\n", transcribe_status_string(run_st));
         } else {
-            size_t pos    = 0;
-            int    feed_n = 0;
+            const int    feed_ms      = std::max(args.stream_chunk_ms, args.stream_feed_ms);
+            const size_t feed_samples = static_cast<size_t>(feed_ms) * 16000 / 1000;
+            size_t       pos          = 0;
+            int          feed_n       = 0;
+            std::string  committed_witness;
+            bool         committed_violation = false;
             while (pos < pcm.size()) {
-                const size_t take = std::min<size_t>(static_cast<size_t>(chunk_samples), pcm.size() - pos);
+                const size_t                    take = std::min<size_t>(feed_samples, pcm.size() - pos);
                 struct transcribe_stream_update upd;
                 transcribe_stream_update_init(&upd);
-                run_st = transcribe_stream_feed(ctx, pcm.data() + pos, static_cast<int>(take), &upd);
+                const auto t_feed = std::chrono::steady_clock::now();
+                run_st            = transcribe_stream_feed(ctx, pcm.data() + pos, static_cast<int>(take), &upd);
+                const double feed_ms_elapsed =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_feed).count();
+                feed_ms_total += feed_ms_elapsed;
+                if (feed_ms_elapsed > feed_ms_max) {
+                    feed_ms_max    = feed_ms_elapsed;
+                    feed_ms_max_at = feed_n;
+                }
                 if (run_st != TRANSCRIBE_OK) {
                     std::fprintf(stderr, "stream_feed[%d]: %s\n", feed_n, transcribe_status_string(run_st));
                     break;
                 }
                 pos += take;
-                std::printf("  feed[%2d]: input=%lld ms buffered=%lld ms", feed_n, (long long) upd.input_received_ms,
-                            (long long) upd.buffered_ms);
+                std::printf("  feed[%2d]: input=%lld ms buffered=%lld ms decode=%.1f ms", feed_n,
+                            (long long) upd.input_received_ms, (long long) upd.buffered_ms, feed_ms_elapsed);
+                struct transcribe_stream_text stext;
+                transcribe_stream_text_init(&stext);
+                if (transcribe_stream_get_text(ctx, &stext) == TRANSCRIBE_OK) {
+                    const std::string committed =
+                        stext.committed_text != nullptr ? std::string(stext.committed_text) : std::string();
+                    if (committed.compare(0, committed_witness.size(), committed_witness) != 0) {
+                        if (!committed_violation) {
+                            std::fprintf(stderr,
+                                         "\n  !! committed[%d] no longer starts with the previously "
+                                         "committed prefix\n     was: \"%s\"\n     now: \"%s\"\n",
+                                         feed_n, committed_witness.c_str(), committed.c_str());
+                        }
+                        committed_violation = true;
+                    } else {
+                        committed_witness = committed;
+                    }
+                    if (stext.committed_text_bytes > 0 || stext.tentative_text_bytes > 0) {
+                        std::printf("  committed=\"%s\" tentative=\"%s\"",
+                                    stext.committed_text != nullptr ? stext.committed_text : "",
+                                    stext.tentative_text != nullptr ? stext.tentative_text : "");
+                    }
+                }
                 if (upd.result_changed) {
                     const char * partial = transcribe_full_text(ctx);
                     std::printf("  partial=\"%s\"", (partial && *partial) ? partial : "");
@@ -851,6 +909,40 @@ int run_asr_file(const cli_args &           args,
                     "revision=%d input=%lld ms committed=%lld ms\n",
                     transcribe_status_string(run_st), fin_upd.revision, (long long) fin_upd.input_received_ms,
                     (long long) fin_upd.audio_committed_ms);
+                struct transcribe_stream_text stext;
+                transcribe_stream_text_init(&stext);
+                if (transcribe_stream_get_text(ctx, &stext) == TRANSCRIBE_OK) {
+                    const std::string committed =
+                        stext.committed_text != nullptr ? std::string(stext.committed_text) : std::string();
+                    if (committed.size() < committed_witness.size() ||
+                        committed.compare(0, committed_witness.size(), committed_witness) != 0) {
+                        committed_violation = true;
+                    }
+                    std::printf("  committed-final: %zu bytes, tentative=%zu bytes\n", committed.size(),
+                                (size_t) stext.tentative_text_bytes);
+                }
+            }
+            const double stream_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_stream0).count();
+            const double audio_s = duration_s;
+            std::printf("  stream-wall: %.1f ms total for %.2f s audio", stream_ms, audio_s);
+            if (stream_ms > 0.0) {
+                std::printf(" (%.1fx realtime)", audio_s * 1000.0 / stream_ms);
+            }
+            std::printf("\n");
+            std::printf("  stream-feeds: n=%d sum=%.1f ms max=%.1f ms @feed[%d]\n", feed_n, feed_ms_total, feed_ms_max,
+                        feed_ms_max_at);
+            if (feed_ms_max > 0.0 && args.stream_chunk_ms > 0) {
+                const int per_feed_ms = std::max(args.stream_chunk_ms, args.stream_feed_ms);
+                std::printf("  stream-headroom: slowest feed is %.2fx the %d ms %s\n",
+                            feed_ms_max / static_cast<double>(per_feed_ms), per_feed_ms,
+                            args.stream_feed_ms > 0 ? "of audio per feed" : "cadence");
+            }
+            if (committed_violation) {
+                std::fprintf(stderr,
+                             "stream: COMMITTED-TEXT VIOLATION — the append-only "
+                             "guarantee was broken by this stream\n");
+                output_ok = false;
             }
         }
     } else {

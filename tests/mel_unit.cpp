@@ -345,6 +345,224 @@ void test_sentence_mean() {
     CHECK(raw_spread > 80.0);
 }
 
+// ---------------------------------------------------------------------
+// Incremental (streaming) extraction: the equality gate.
+// ---------------------------------------------------------------------
+
+transcribe::MelConfig qwen3_asr_config() {
+    transcribe::MelConfig cfg;
+    cfg.sample_rate  = 16000;
+    cfg.num_mels     = 128;
+    cfg.n_fft        = 400;
+    cfg.win_length   = 400;
+    cfg.hop_length   = 160;
+    cfg.pre_emphasis = 0.0f;
+    cfg.f_min        = 0.0f;
+    cfg.f_max        = 8000.0f;
+    cfg.pad_mode     = "reflect";
+    cfg.window_type  = "hann_periodic";
+    cfg.normalize    = "per_utterance";
+    return cfg;
+}
+
+std::vector<float> make_audio(size_t n) {
+    std::vector<float> pcm(n);
+    unsigned long long s    = 0x2545F4914F6CDD1DULL;
+    auto               next = [&]() {
+        s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<double>((s >> 11) & 0xFFFFFFFFULL) / 2147483648.0 - 1.0;
+    };
+    double env = 0.05;
+    for (size_t i = 0; i < n; ++i) {
+        if ((i % 4096) == 0) {
+            env = 0.02 + 0.9 * std::fabs(next());
+        }
+        pcm[i] = static_cast<float>(env * next());
+    }
+    return pcm;
+}
+
+void check_incremental_equivalence(const char *                  tag,
+                                   const transcribe::MelConfig & cfg,
+                                   const std::vector<float> &    pcm,
+                                   const std::vector<size_t> &   steps) {
+    transcribe::MelFrontend    mf(cfg);
+    transcribe::MelStreamState st;
+
+    if (!mf.supports_incremental()) {
+        std::fprintf(stderr, "FAIL %s: config should support incremental extraction\n", tag);
+        ++g_failures;
+        return;
+    }
+
+    int compared = 0;
+    for (size_t n : steps) {
+        std::vector<float> inc;
+        int                inc_mels = 0, inc_frames = 0;
+        const auto         rc = mf.compute_incremental(st, pcm.data(), n, inc, inc_mels, inc_frames);
+        if (rc != TRANSCRIBE_OK) {
+            std::fprintf(stderr, "FAIL %s: compute_incremental returned %d at n=%zu\n", tag, static_cast<int>(rc), n);
+            ++g_failures;
+            return;
+        }
+
+        std::vector<float> batch;
+        int                b_mels = 0, b_frames = 0;
+        if (mf.compute(pcm.data(), n, batch, b_mels, b_frames) != TRANSCRIBE_OK) {
+            continue;
+        }
+
+        if (inc_frames != b_frames || inc_mels != b_mels) {
+            std::fprintf(stderr, "FAIL %s: shape at n=%zu: incremental [%d,%d] vs batch [%d,%d]\n", tag, n, inc_mels,
+                         inc_frames, b_mels, b_frames);
+            ++g_failures;
+            return;
+        }
+        if (inc.size() != batch.size()) {
+            std::fprintf(stderr, "FAIL %s: size at n=%zu: %zu vs %zu\n", tag, n, inc.size(), batch.size());
+            ++g_failures;
+            return;
+        }
+        for (size_t i = 0; i < inc.size(); ++i) {
+            if (inc[i] != batch[i]) {
+                const int t = static_cast<int>(i % static_cast<size_t>(inc_frames));
+                const int m = static_cast<int>(i / static_cast<size_t>(inc_frames));
+                std::fprintf(stderr, "FAIL %s: n=%zu mel[%d][%d]: %.9g (incremental) != %.9g (batch)\n", tag, n, m, t,
+                             static_cast<double>(inc[i]), static_cast<double>(batch[i]));
+                ++g_failures;
+                return;
+            }
+        }
+        ++compared;
+    }
+    if (compared < 4) {
+        std::fprintf(stderr, "FAIL %s: only %d prefixes compared\n", tag, compared);
+        ++g_failures;
+    }
+}
+
+void test_incremental_equivalence() {
+    const auto pcm = make_audio(300000);
+
+    {
+        std::vector<size_t> steps;
+        for (size_t n = 1280; n <= pcm.size(); n += 1280) {
+            steps.push_back(n);
+        }
+        if (steps.empty() || steps.back() != pcm.size()) {
+            steps.push_back(pcm.size());
+        }
+        transcribe::MelConfig cfg = qwen3_asr_config();
+        check_incremental_equivalence("qwen3_asr/80ms", cfg, pcm, steps);
+    }
+
+    {
+        std::vector<size_t> steps;
+        unsigned long long  s = 12345;
+        size_t              n = 1280;
+        while (n < 40000) {
+            steps.push_back(n);
+            s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+            n += 161 + static_cast<size_t>((s >> 33) % 4000);
+        }
+        steps.push_back(pcm.size());
+        transcribe::MelConfig cfg = qwen3_asr_config();
+        check_incremental_equivalence("qwen3_asr/irregular", cfg, pcm, steps);
+    }
+
+    {
+        std::vector<size_t> steps;
+        for (size_t n = 3200; n <= pcm.size(); n += 3200) {
+            steps.push_back(n);
+        }
+        if (steps.empty() || steps.back() != pcm.size()) {
+            steps.push_back(pcm.size());
+        }
+        transcribe::MelConfig cfg = qwen3_asr_config();
+        cfg.normalize             = "global";
+        cfg.global_log_mel_max    = 1.5f;
+        check_incremental_equivalence("global", cfg, pcm, steps);
+    }
+
+    {
+        std::vector<size_t> steps;
+        for (size_t n = 1600; n <= pcm.size(); n += 6400) {
+            steps.push_back(n);
+        }
+        if (steps.empty() || steps.back() != pcm.size()) {
+            steps.push_back(pcm.size());
+        }
+        transcribe::MelConfig cfg = qwen3_asr_config();
+        cfg.normalize             = "none";
+        check_incremental_equivalence("none", cfg, pcm, steps);
+    }
+
+    {
+        std::vector<size_t> steps;
+        for (size_t n = 1280; n <= pcm.size(); n += 5120) {
+            steps.push_back(n);
+        }
+        if (steps.empty() || steps.back() != pcm.size()) {
+            steps.push_back(pcm.size());
+        }
+        transcribe::MelConfig cfg = qwen3_asr_config();
+        cfg.pad_mode              = "constant";
+        check_incremental_equivalence("constant-pad", cfg, pcm, steps);
+    }
+}
+
+void test_incremental_rejects_unsupported() {
+    transcribe::MelFrontend mf(parakeet_config());
+    CHECK(!mf.supports_incremental());
+
+    transcribe::MelConfig cfg = parakeet_config();
+    cfg.normalize             = "per_feature";
+    cfg.n_fft                 = 400;
+    cfg.win_length            = 400;
+    cfg.window_type           = "hann_periodic";
+    transcribe::MelFrontend mf2(cfg);
+    CHECK(!mf2.supports_incremental());
+
+    transcribe::MelConfig cfg3 = qwen3_asr_config();
+    cfg3.pad_mode              = "none";
+    transcribe::MelFrontend mf3(cfg3);
+    CHECK(!mf3.supports_incremental());
+
+    transcribe::MelStreamState st;
+    std::vector<float>         out;
+    int                        m = 0, f = 0;
+    const std::vector<float>   pcm(16000, 0.1f);
+    CHECK(mf.compute_incremental(st, pcm.data(), pcm.size(), out, m, f) == TRANSCRIBE_ERR_NOT_IMPLEMENTED);
+}
+
+void test_incremental_state_reuse() {
+    const auto pcm = make_audio(40000);
+
+    transcribe::MelConfig cfg_a = qwen3_asr_config();
+    transcribe::MelConfig cfg_b = qwen3_asr_config();
+    cfg_b.n_fft                 = 200;
+    cfg_b.win_length            = 200;
+    cfg_b.normalize             = "global";
+
+    transcribe::MelFrontend    a(cfg_a);
+    transcribe::MelFrontend    b(cfg_b);
+    transcribe::MelStreamState st;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        const transcribe::MelFrontend & mf = (pass == 0) ? a : b;
+        for (size_t n = 8000; n <= pcm.size(); n += 8000) {
+            std::vector<float> inc, batch;
+            int                im = 0, ifr = 0, bm = 0, bfr = 0;
+            CHECK(mf.compute_incremental(st, pcm.data(), n, inc, im, ifr) == TRANSCRIBE_OK);
+            CHECK(mf.compute(pcm.data(), n, batch, bm, bfr) == TRANSCRIBE_OK);
+            CHECK(im == bm && ifr == bfr && inc.size() == batch.size());
+            for (size_t i = 0; i < inc.size() && i < batch.size(); ++i) {
+                CHECK(inc[i] == batch[i]);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -354,6 +572,9 @@ int main() {
     test_drop_nemo_padding_frame();
     test_hamming_window();
     test_sentence_mean();
+    test_incremental_equivalence();
+    test_incremental_rejects_unsupported();
+    test_incremental_state_reuse();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "mel_unit: %d failures\n", g_failures);
