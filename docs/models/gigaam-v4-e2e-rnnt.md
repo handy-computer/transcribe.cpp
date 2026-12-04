@@ -3,7 +3,7 @@
 <!-- catalog:intro -->
 Upstream: [`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4) at [`180301a`](https://huggingface.co/ai-sage/GigaAM-v4/commit/180301a).
 
-Transcribes Russian and English speech, with capital letters and punctuation. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Recordings of any length work. It does not transcribe live audio or translate.
+Transcribes Russian and English speech, with capital letters and punctuation. On the FLEURS Russian test it makes the fewest errors of the models in transcribe.cpp. Recordings of any length work, and the streaming API transcribes live audio. It does not translate.
 <!-- /catalog -->
 
 Other GigaAM models are on the [GigaAM page](gigaam.md).
@@ -115,6 +115,18 @@ To run the benchmark yourself:
 uv run scripts/bench/run.py --profile --models gigaam-v4-e2e-rnnt
 ```
 
+## Streaming
+
+The GGUF carries the checkpoint's streaming config, so the model also runs
+as a native stream: feed 16 kHz mono float32 PCM with
+`transcribe_stream_feed`, read partial text between calls, and call
+`transcribe_stream_finalize` at the end of the audio. The runtime uses the
+smallest advertised future context (160 ms) and a 32-frame left context; the
+attention, convolution and RNN-T states are carried between chunks. The
+caches stay the same size for any stream length; only the transcript grows. GigaAM-v3 checkpoints have no
+streaming config and stay offline. See
+[the family doc](gigaam.md#streaming) for the API-level details.
+
 ## For developers
 
 This port is checked against the original PyTorch model, layer by layer,
@@ -125,6 +137,7 @@ details.
 | Field | Value |
 | --- | --- |
 | Reference | `modeling_gigaam.py` from `ai-sage/GigaAM-v4` @ `180301a`, built in F32 on CPU by `scripts/lib/gigaam_v4_hf.py` |
+| Streaming parity | `GigaAMStreaming` from the same module: the streamed transcript on `samples/jfk.wav` matches at 160, 320 and 640 ms future context |
 | Dump script | `scripts/dump_reference_gigaam_v4_hf.py` |
 | Manifest | `tests/golden/gigaam/gigaam-v4-e2e-rnnt.manifest.json` |
 | Tolerances | `tests/tolerances/gigaam-v4.json` |
