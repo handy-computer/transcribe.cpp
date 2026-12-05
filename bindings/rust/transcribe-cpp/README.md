@@ -93,6 +93,13 @@ for turn in diarize.run(&pcm, &DiarizeOptions::default())? {
 # Ok::<(), transcribe_cpp::Error>(())
 ```
 
+When `diarize_info()?.supports_streaming`, `DiarizeSession::stream` takes live
+audio in pieces of any size: each `feed` returns every turn so far and
+`processed_ms` (a turn ending there is still in progress), and `flush` closes
+the open turns with the same result as `run` (`docs/diarize.md`; example
+`diarize-stream`). Pass the low-latency preset for live use; the default is
+the model's offline operating point.
+
 ### Language ID
 
 A model whose `roles()` contain `Role::LangId` (VoxLingua107 ECAPA-TDNN)

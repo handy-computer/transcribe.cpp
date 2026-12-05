@@ -88,6 +88,21 @@ with model.diarize_session() as diarizer:
         print(turn.speaker_id, turn.t0_ms, turn.t1_ms)
 ```
 
+When `model.diarize_info.supports_streaming`, `stream()` takes live audio in
+pieces of any size. Each `feed()` returns every turn so far and
+`processed_ms`; a turn with `t1_ms == processed_ms` is still in progress.
+`flush()` closes the open turns and equals `run()` on the same audio
+(`docs/diarize.md`).
+
+```python
+low = transcribe_cpp.SortformerDiarizeOptions(preset="low_latency")  # ~1 s behind
+with model.diarize_session() as diarizer, diarizer.stream(family=low) as stream:
+    for piece in microphone():                  # 16 kHz mono float32
+        update = stream.feed(piece)
+        live = [t for t in update.segments if t.t1_ms == update.processed_ms]
+    turns = stream.flush().segments
+```
+
 ### Language ID
 
 Models whose `model.roles` include `Role.LANGID` (VoxLingua107 ECAPA-TDNN)

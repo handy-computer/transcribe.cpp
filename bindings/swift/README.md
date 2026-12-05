@@ -113,6 +113,12 @@ let turns = try model.diarizeSession().run(
 for t in turns { print(t.speakerId, t.t0Ms, t.t1Ms) }
 ```
 
+When `diarizeInfo.supportsStreaming`, `stream(options:)` takes live audio in
+pieces of any size: each `feed` returns every turn so far and `processedMs` (a
+turn ending there is still in progress), and `flush` closes the open turns
+with the same result as `run` (`docs/diarize.md`). Pass `.lowLatency` for
+live use; the default is the model's offline operating point.
+
 `capabilities` and `session()` throw `.unsupportedRole` on a model without `.asr`.
 
 ## Language ID

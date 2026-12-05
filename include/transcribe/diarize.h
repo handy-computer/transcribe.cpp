@@ -48,9 +48,10 @@ struct transcribe_diarize_params {
 struct transcribe_diarize_result {
     uint64_t struct_size;
     /* Audio covered by final output, in ms. During a stream it lags the audio
-     * fed so far by up to the preset's chunk + lookahead; after run or flush
-     * it is the clip length. During a stream, a segment with
-     * t1_ms == processed_ms is a turn still in progress. */
+     * fed so far by up to the preset's chunk + lookahead (plus half the mel
+     * window, 16 ms for Sortformer); after run or flush it is the clip
+     * length. During a stream, a segment with t1_ms == processed_ms is a turn
+     * still in progress. */
     int64_t  processed_ms;
     int32_t  n_segments; /* = transcribe_diarize_n_segments */
 };
