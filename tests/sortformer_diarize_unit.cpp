@@ -1,6 +1,7 @@
 // sortformer_diarize_unit.cpp - Sortformer on the DIARIZE role, against a
 // real GGUF (TRANSCRIBE_SORTFORMER_GGUF; RC 77 skip when unset).
 
+#include "test-env.h"
 #include "transcribe.h"
 #include "transcribe/diarize.h"
 #include "transcribe/sortformer.h"
@@ -77,7 +78,7 @@ int main() {
         std::fprintf(stderr, "sortformer_diarize_unit: wav: %s\n", err.c_str());
         return 77;
     }
-    ::unsetenv("TRANSCRIBE_SORTFORMER_STREAM_PRESET");
+    transcribe::test::set_env("TRANSCRIBE_SORTFORMER_STREAM_PRESET", nullptr);
 
     transcribe_model * model = load_cpu(path);
     if (model == nullptr) {
@@ -117,10 +118,10 @@ int main() {
     };
     CHECK(diarize(dia, pcm, TRANSCRIBE_SORTFORMER_PRESET_DEFAULT) == golden_default);
     CHECK(diarize(dia, pcm, TRANSCRIBE_SORTFORMER_PRESET_LOW_LATENCY) == golden_low_latency);
-    ::setenv("TRANSCRIBE_SORTFORMER_STREAM_PRESET", "low_latency", 1);
+    transcribe::test::set_env("TRANSCRIBE_SORTFORMER_STREAM_PRESET", "low_latency");
     CHECK(transcribe_diarize_run(dia, pcm.data(), static_cast<int>(pcm.size()), nullptr) == TRANSCRIBE_OK);
     CHECK(diarize_rows(dia) == golden_low_latency);
-    ::unsetenv("TRANSCRIBE_SORTFORMER_STREAM_PRESET");
+    transcribe::test::set_env("TRANSCRIBE_SORTFORMER_STREAM_PRESET", nullptr);
 
     // 3. Pre-clear rejection of a bad preset keeps the previous result.
     const int                         n_before = transcribe_diarize_n_segments(dia);
