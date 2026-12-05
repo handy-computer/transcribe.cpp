@@ -23,6 +23,7 @@
  */
 
 #include "transcribe.h"
+#include "transcribe/diarize.h"
 #include "transcribe/extensions.h"
 
 #include <limits.h>
@@ -154,6 +155,10 @@ static void test_abi_metadata(void) {
     CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_TURN_PARAMS) == _Alignof(struct transcribe_turn_params));
     CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_TURN_RESULT) == sizeof(struct transcribe_turn_result));
     CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_TURN_RESULT) == _Alignof(struct transcribe_turn_result));
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_INFO) == sizeof(struct transcribe_diarize_info));
+    CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_DIARIZE_INFO) == _Alignof(struct transcribe_diarize_info));
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_RESULT) == sizeof(struct transcribe_diarize_result));
+    CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_DIARIZE_RESULT) == _Alignof(struct transcribe_diarize_result));
     CHECK(transcribe_abi_struct_size((transcribe_abi_struct) 9999) == 0);
     CHECK(transcribe_abi_struct_align((transcribe_abi_struct) 9999) == 0);
 
@@ -167,6 +172,14 @@ static void test_abi_metadata(void) {
     struct transcribe_capabilities caps;
     transcribe_capabilities_init(&caps);
     CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_CAPABILITIES) == caps.struct_size);
+
+    struct transcribe_diarize_info dinfo;
+    transcribe_diarize_info_init(&dinfo);
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_INFO) == dinfo.struct_size);
+
+    struct transcribe_diarize_result dres;
+    transcribe_diarize_result_init(&dres);
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_RESULT) == dres.struct_size);
 }
 
 static void test_backend_devices(void) {

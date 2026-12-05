@@ -411,6 +411,8 @@ typedef enum {
     TRANSCRIBE_ABI_TURN_SESSION_PARAMS    = 30,
     TRANSCRIBE_ABI_TURN_PARAMS            = 31,
     TRANSCRIBE_ABI_TURN_RESULT            = 32,
+    /* include/transcribe/diarize.h (streaming) */
+    TRANSCRIBE_ABI_DIARIZE_RESULT         = 33,
 } transcribe_abi_struct;
 
 /* sizeof / alignof of the selected public struct, or 0 for an unknown id.
