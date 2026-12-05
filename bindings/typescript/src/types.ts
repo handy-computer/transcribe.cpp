@@ -313,6 +313,8 @@ export interface DiarizeInfo {
   sampleRate: number;
   /** Speaker ids are in [1, maxSpeakers]. */
   maxSpeakers: number;
+  /** DiarizeSession.stream() is available. */
+  supportsStreaming: boolean;
 }
 
 export interface DiarizeSessionOptions {
@@ -325,6 +327,23 @@ export interface DiarizeOptions {
   signal?: AbortSignal;
   /** A diarize_run-slot family extension (e.g. sortformer_diarize). */
   family?: FamilyExtension;
+}
+
+export interface DiarizeFeedOptions {
+  /** Cancel the call cooperatively. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Every speaker turn since a diarization stream began (DiarizeStream.feed /
+ * flush). processedMs is the audio covered by final output: during a stream a
+ * turn with t1Ms === processedMs is still in progress and may extend on later
+ * feeds; every other turn is final. After flush every turn is closed,
+ * processedMs is the clip length and segments equal a run over the same audio.
+ */
+export interface DiarizeUpdate {
+  segments: SpeakerSegment[];
+  processedMs: number;
 }
 
 export interface LangIdInfo {

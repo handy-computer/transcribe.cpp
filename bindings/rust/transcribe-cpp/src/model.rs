@@ -197,6 +197,7 @@ impl Model {
         let mut info = DiarizeInfo::default();
         info.sample_rate = raw.sample_rate;
         info.max_speakers = raw.max_speakers;
+        info.supports_streaming = raw.supports_streaming;
         Ok(info)
     }
 

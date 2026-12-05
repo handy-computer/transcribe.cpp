@@ -23,7 +23,7 @@ final class NoModelTests: XCTestCase {
         // A real layout is non-zero; a garbage/empty one would be 0.
         for s in [AbiStruct.runParams, .capabilities, .segment, .sessionLimits, .langIdResult, .langIdCandidate,
                   .vadInfo, .vadSessionParams, .vadParams, .vadResult, .vadSegment,
-                  .turnInfo, .turnSessionParams, .turnParams, .turnResult] {
+                  .turnInfo, .turnSessionParams, .turnParams, .turnResult, .diarizeResult] {
             XCTAssertGreaterThan(Transcribe.abiStructSize(s), 0, "\(s)")
         }
     }

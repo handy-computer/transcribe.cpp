@@ -5,14 +5,14 @@
 
 use transcribe_cpp::{
     Backend, Capabilities, CommitPolicy, DeviceType, Diarize, DiarizeExtension, DiarizeInfo,
-    DiarizeOptions, DiarizeSessionOptions, ExtSlot, Feature, Itn, KvType, LangIdCandidate,
-    LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions, MoonshineStreamingOptions,
-    ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc, Role, Roles, RunExtension,
-    RunOptions, Segment, SessionLimits, SessionOptions, SortformerDiarizeOptions, SortformerPreset,
-    SpeakerSegment, StreamExtension, StreamOptions, StreamState, StreamText, StreamUpdate, Task,
-    TimestampKind, Timings, Token, Transcript, TurnInfo, TurnOptions, TurnResult,
-    TurnSessionOptions, VadInfo, VadOptions, VadResult, VadSegment, VadSessionOptions,
-    VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
+    DiarizeOptions, DiarizeSessionOptions, DiarizeUpdate, ExtSlot, Feature, Itn, KvType,
+    LangIdCandidate, LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions,
+    MoonshineStreamingOptions, ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc, Role,
+    Roles, RunExtension, RunOptions, Segment, SessionLimits, SessionOptions,
+    SortformerDiarizeOptions, SortformerPreset, SpeakerSegment, StreamExtension, StreamOptions,
+    StreamState, StreamText, StreamUpdate, Task, TimestampKind, Timings, Token, Transcript,
+    TurnInfo, TurnOptions, TurnResult, TurnSessionOptions, VadInfo, VadOptions, VadResult,
+    VadSegment, VadSessionOptions, VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
 };
 
 fn assert_serde<T: serde::Serialize + serde::de::DeserializeOwned>() {}
@@ -44,6 +44,7 @@ fn plain_data_types_are_serializable() {
     assert_serde::<TurnOptions>();
     // Results.
     assert_serde::<DiarizeInfo>();
+    assert_serde::<DiarizeUpdate>();
     assert_serde::<LangIdInfo>();
     assert_serde::<VadInfo>();
     assert_serde::<TurnInfo>();

@@ -7,6 +7,25 @@ public struct DiarizeInfo: Sendable, Equatable {
     public let sampleRate: Int32
     /// `SpeakerSegment.speakerId` is in `1...maxSpeakers`.
     public let maxSpeakers: Int32
+    /// `DiarizeSession.stream(options:)` is available.
+    public let supportsStreaming: Bool
+
+    public init(sampleRate: Int32, maxSpeakers: Int32, supportsStreaming: Bool = false) {
+        self.sampleRate = sampleRate
+        self.maxSpeakers = maxSpeakers
+        self.supportsStreaming = supportsStreaming
+    }
+}
+
+/// Every speaker turn since a diarization stream began (`DiarizeStream.feed`
+/// / `flush`). `processedMs` is the audio covered by final output: during a
+/// stream a turn with `t1Ms == processedMs` is still in progress and may
+/// extend on later feeds; every other turn is final. After `flush` every turn
+/// is closed, `processedMs` is the clip length and `segments` equal a run
+/// over the same audio.
+public struct DiarizeUpdate: Sendable {
+    public let segments: [SpeakerSegment]
+    public let processedMs: Int64
 }
 
 public struct DiarizeOptions: Sendable {
@@ -21,7 +40,9 @@ extension Model {
             var info = transcribe_diarize_info()
             transcribe_diarize_info_init(&info)
             try TranscribeError.check(transcribe_diarize_get_info(ptr, &info), context: "diarize_get_info")
-            return DiarizeInfo(sampleRate: info.sample_rate, maxSpeakers: info.max_speakers)
+            return DiarizeInfo(
+                sampleRate: info.sample_rate, maxSpeakers: info.max_speakers,
+                supportsStreaming: info.supports_streaming)
         }
     }
 
@@ -49,6 +70,9 @@ public final class DiarizeSession {
     let ptr: OpaquePointer
     /// Strong ref to the installed cancellation token (see `Session`).
     var cancelToken: CancellationToken?
+    /// Bumped by `stream` and `run`; a `DiarizeStream` from an older value has
+    /// ended. Guarded by the model's compute lock.
+    var streamGeneration = 0
 
     init(model: Model, ptr: OpaquePointer) {
         self.model = model
@@ -71,13 +95,51 @@ public final class DiarizeSession {
                     transcribe_diarize_run(ptr, $0.baseAddress, Int32($0.count), &params)
                 }
             }
+            streamGeneration += 1  // a run ends a live stream
             try TranscribeError.check(status, context: "diarize_run")
-            return (0..<transcribe_diarize_n_segments(ptr)).map { i in
-                var s = transcribe_speaker_segment(); transcribe_speaker_segment_init(&s)
-                _ = transcribe_diarize_get_segment(ptr, i, &s)
-                return SpeakerSegment(s)
-            }
+            return copySegments()
         }
+    }
+
+    /// Start a push-audio stream on this session (ending any stream already
+    /// live on it). `options.family` picks the operating point as for `run`;
+    /// the default preset is the model's offline one (Sortformer: ~30 s lag),
+    /// so pass `.lowLatency` for live use.
+    ///
+    /// Like a VAD stream this is session state, not an ASR stream lease: each
+    /// begin / feed / flush takes the model's compute lock for that call and
+    /// throws `.busy` while an ASR stream holds the lease. Throws
+    /// `.notImplemented` when `DiarizeInfo.supportsStreaming` is false.
+    public func stream(options: DiarizeOptions = .init()) throws -> DiarizeStream {
+        try model.withCompute(
+            busyIfStreaming: "a stream is active on this model; finish or drop it before diarize stream()"
+        ) {
+            let status = withDiarizeExtension(options.family) { ext in
+                var params = transcribe_diarize_params()
+                transcribe_diarize_params_init(&params)
+                params.family = ext
+                return transcribe_diarize_stream_begin(ptr, &params)
+            }
+            try TranscribeError.check(status, context: "diarize_stream_begin")
+            streamGeneration += 1
+            return DiarizeStream(session: self, generation: streamGeneration)
+        }
+    }
+
+    /// Copy the last call's rows out; call under the compute lock.
+    func copySegments() -> [SpeakerSegment] {
+        (0..<transcribe_diarize_n_segments(ptr)).map { i in
+            var s = transcribe_speaker_segment(); transcribe_speaker_segment_init(&s)
+            _ = transcribe_diarize_get_segment(ptr, i, &s)
+            return SpeakerSegment(s)
+        }
+    }
+
+    /// Copy the last call's result out; call under the compute lock.
+    func copyUpdate() throws -> DiarizeUpdate {
+        var res = transcribe_diarize_result(); transcribe_diarize_result_init(&res)
+        try TranscribeError.check(transcribe_diarize_get_result(ptr, &res), context: "diarize_get_result")
+        return DiarizeUpdate(segments: copySegments(), processedMs: res.processed_ms)
     }
 
     /// `run` hopped off the caller's thread/actor onto a background queue, with
@@ -106,5 +168,69 @@ public final class DiarizeSession {
         var t = transcribe_timings(); transcribe_timings_init(&t)
         _ = transcribe_diarize_get_timings(ptr, &t)
         return Timings(t)
+    }
+}
+
+/// A live diarization stream from `DiarizeSession.stream(options:)`. Feed
+/// 16 kHz mono float32 audio in pieces of any size; each call returns the
+/// whole `DiarizeUpdate` so far. `flush` ends the stream with the same turns
+/// as `DiarizeSession.run` on all fed audio; `reset` drops it and keeps the
+/// last result. Once the stream ended (flush, reset, an error, a `run` or a
+/// newer stream on the session) `feed` / `flush` throw `.invalidArgument`.
+/// Single-threaded, like its session (which it keeps alive).
+public final class DiarizeStream {
+    let session: DiarizeSession
+    let generation: Int
+
+    init(session: DiarizeSession, generation: Int) {
+        self.session = session
+        self.generation = generation
+    }
+
+    /// The session handle; throws when a newer stream or a run replaced this
+    /// one. Call under the compute lock.
+    private func livePtr() throws -> OpaquePointer {
+        guard session.streamGeneration == generation else {
+            throw TranscribeError.invalidArgument(
+                "this diarize stream has ended (a newer stream or run replaced it)")
+        }
+        return session.ptr
+    }
+
+    /// Append audio (possibly empty) and process every chunk whose window is
+    /// complete. `.invalidArgument` (e.g. NaN input) leaves the stream intact;
+    /// an abort or processing error ends it.
+    public func feed(_ pcm: [Float]) throws -> DiarizeUpdate {
+        try session.model.withCompute(
+            busyIfStreaming: "a stream is active on this model; finish or drop it before diarize feed()"
+        ) {
+            let ptr = try livePtr()
+            let status = pcm.withUnsafeBufferPointer {
+                transcribe_diarize_stream_feed(ptr, $0.baseAddress, Int32($0.count))
+            }
+            try TranscribeError.check(status, context: "diarize_stream_feed")
+            return try session.copyUpdate()
+        }
+    }
+
+    /// Process the remaining audio, close every open turn and end the stream.
+    public func flush() throws -> DiarizeUpdate {
+        try session.model.withCompute(
+            busyIfStreaming: "a stream is active on this model; finish or drop it before diarize flush()"
+        ) {
+            let ptr = try livePtr()
+            try TranscribeError.check(transcribe_diarize_stream_flush(ptr), context: "diarize_stream_flush")
+            return try session.copyUpdate()
+        }
+    }
+
+    /// End the stream and drop its pending audio; keep the last result.
+    /// Idempotent.
+    public func reset() {
+        session.model.withCompute {
+            if session.streamGeneration == generation {
+                transcribe_diarize_stream_reset(session.ptr)
+            }
+        }
     }
 }

@@ -33,7 +33,7 @@ mod types;
 mod vad;
 
 pub use backend::{BackendMask, DeviceType};
-pub use diarize::{DiarizeInfo, DiarizeOptions, DiarizeSessionOptions};
+pub use diarize::{DiarizeInfo, DiarizeOptions, DiarizeSessionOptions, DiarizeUpdate};
 pub use error::{ErrorKind, ErrorReport};
 pub use family::{
     DiarizeExtension, MoonshineStreamingOptions, ParakeetBufferedStreamOptions,

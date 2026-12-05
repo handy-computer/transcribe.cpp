@@ -52,6 +52,7 @@ fn abi_struct_sizes_are_live() {
         AbiStruct::TurnSessionParams,
         AbiStruct::TurnParams,
         AbiStruct::TurnResult,
+        AbiStruct::DiarizeResult,
     ] {
         assert!(abi_struct_size(which) > 0, "{which:?} reported size 0");
     }

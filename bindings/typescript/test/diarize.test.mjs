@@ -24,7 +24,7 @@ modelTest("sortformer serves only diarize; diarizeInfo; ASR calls are refused", 
   const m = await TranscribeModel.load(SORTFORMER_MODEL);
   try {
     assert.deepEqual(m.roles, ["diarize"]);
-    assert.deepEqual(m.diarizeInfo, { sampleRate: 16000, maxSpeakers: 4 });
+    assert.deepEqual(m.diarizeInfo, { sampleRate: 16000, maxSpeakers: 4, supportsStreaming: true });
     assert.equal(m.accepts({ kind: "sortformer_diarize" }), true);
     assert.throws(() => m.capabilities, UnsupportedRole);
     assert.throws(() => m.createSession(), UnsupportedRole);
@@ -73,6 +73,50 @@ modelTest("a bad preset or wrong-slot extension is rejected", SORTFORMER_MODEL, 
       (e) => e instanceof InvalidArgument && /unknown family extension kind/.test(e.message),
     );
     assert.ok((await d.run(pcm)).length > 0);
+    d.dispose();
+  } finally {
+    m.dispose();
+  }
+});
+
+modelTest("a diarize stream fed in pieces ends with the run's turns", SORTFORMER_MODEL, async () => {
+  // Exact flush == run per preset and piece size is pinned in C; here the
+  // binding round trip: open turns only grow, the run's turns come out.
+  const m = await TranscribeModel.load(SORTFORMER_MODEL, { backend: "cpu" });
+  try {
+    const pcm = mix();
+    const d = m.createDiarizeSession();
+    const family = { kind: "sortformer_diarize", preset: "low_latency" };
+    const turns = (rows) => rows.map((r) => [r.t0Ms, r.t1Ms, r.speakerId]);
+    const ref = turns(await d.run(pcm, { family }));
+
+    const stream = await d.stream({ family });
+    let prev = { segments: [], processedMs: 0 };
+    for (let off = 0; off < pcm.length; off += 2768) {
+      const up = await stream.feed(pcm.subarray(off, off + 2768));
+      assert.ok(up.processedMs >= prev.processedMs);
+      const now = turns(up.segments);
+      for (const [t0, t1, spk] of turns(prev.segments)) {
+        if (t1 === prev.processedMs)
+          assert.ok(now.some(([a, b, s]) => s === spk && a === t0 && b >= t1), "open turn only extends");
+        else assert.ok(now.some(([a, b, s]) => s === spk && a === t0 && b === t1), "closed turn is final");
+      }
+      prev = up;
+    }
+    assert.equal((await stream.feed(new Float32Array(0))).processedMs, prev.processedMs);
+    const last = await stream.flush();
+    assert.deepEqual(turns(last.segments), ref);
+    assert.equal(last.processedMs, Math.floor((pcm.length * 1000) / 16000));
+    await assert.rejects(() => stream.feed(pcm.subarray(0, 160)), InvalidArgument);
+
+    // A newer stream or a run ends an older stream object.
+    const older = await d.stream({ family });
+    const newer = await d.stream({ family });
+    await assert.rejects(() => older.feed(pcm.subarray(0, 160)), /has ended/);
+    await older.reset(); // does not touch the newer stream
+    assert.ok((await newer.feed(pcm.subarray(0, 5 * 16000))).processedMs > 0);
+    await d.run(pcm, { family });
+    await assert.rejects(() => newer.feed(pcm.subarray(0, 160)), /has ended/);
     d.dispose();
   } finally {
     m.dispose();

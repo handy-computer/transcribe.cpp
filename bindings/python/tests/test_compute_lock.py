@@ -205,7 +205,10 @@ def test_every_compute_site_holds_the_lock(fake, monkeypatch):
                  "transcribe_stream_begin", "transcribe_stream_feed",
                  "transcribe_stream_finalize", "transcribe_stream_reset",
                  "transcribe_batch_status", "transcribe_diarize_run",
-                 "transcribe_diarize_n_segments", "transcribe_langid_run",
+                 "transcribe_diarize_n_segments", "transcribe_diarize_stream_begin",
+                 "transcribe_diarize_stream_feed", "transcribe_diarize_stream_flush",
+                 "transcribe_diarize_stream_reset", "transcribe_diarize_get_result",
+                 "transcribe_langid_run",
                  "transcribe_langid_get_result", "transcribe_vad_run",
                  "transcribe_vad_stream_feed", "transcribe_vad_stream_flush",
                  "transcribe_vad_stream_reset", "transcribe_vad_get_segment",
@@ -249,6 +252,10 @@ def test_every_compute_site_holds_the_lock(fake, monkeypatch):
     stream.finalize()
     stream.reset()
     assert d.run(PCM) == []
+    dstream = d.stream()
+    assert dstream.feed(PCM) == t.DiarizeUpdate(segments=(), processed_ms=0)
+    assert dstream.flush().segments == ()
+    dstream.reset()
     assert lid.run(PCM).candidates == ()
     assert vad.run(PCM).probs == (0.25, 0.75)
     assert vad.stream_feed(PCM).probs == (0.25, 0.75)
@@ -267,6 +274,9 @@ def test_every_compute_site_holds_the_lock(fake, monkeypatch):
                  "transcribe_stream_begin", "transcribe_stream_feed",
                  "transcribe_stream_finalize", "transcribe_stream_reset",
                  "transcribe_diarize_run", "transcribe_diarize_n_segments",
+                 "transcribe_diarize_stream_begin", "transcribe_diarize_stream_feed",
+                 "transcribe_diarize_stream_flush", "transcribe_diarize_stream_reset",
+                 "transcribe_diarize_get_result",
                  "transcribe_langid_run", "transcribe_langid_get_result",
                  "transcribe_vad_run", "transcribe_vad_stream_feed",
                  "transcribe_vad_stream_flush", "transcribe_vad_stream_reset",
@@ -624,6 +634,59 @@ def test_diarize_run_busy_while_stream_active(fake, native, monkeypatch):
     assert calls == [] and not m._compute_lock.locked()
     stream.finalize()
     assert d.run(PCM) == [] and calls == ["run"]
+
+
+def test_diarize_stream_busy_while_stream_active(fake, native, monkeypatch):
+    # A diarize stream is session state, not the lease: begin / feed / flush
+    # raise Busy under an ASR stream lease, reset never does.
+    m = fake.model()
+    s, d = fake.session(m), fake.session(m, cls=t.DiarizeSession)
+    calls: list = []
+    for name in ("begin", "feed", "flush", "reset"):
+        monkeypatch.setattr(t._lib, f"transcribe_diarize_stream_{name}",
+                            lambda *a, name=name: calls.append(name) or 0)
+    monkeypatch.setattr(t._lib, "transcribe_diarize_get_result", lambda h, out: 0)
+    monkeypatch.setattr(t._lib, "transcribe_diarize_n_segments", lambda h: 0)
+    dstream = d.stream()
+    stream = s.stream()
+    for call, args, what in ((d.stream, (), "stream"), (dstream.feed, (PCM,), "feed"),
+                             (dstream.flush, (), "flush")):
+        with pytest.raises(t.Busy) as ei:
+            call(*args)
+        assert str(ei.value) == ("a stream is active on this model; finish or "
+                                 f"drop it before diarize {what}()")
+    assert calls == ["begin"] and not m._compute_lock.locked()
+    dstream.reset()  # never Busy
+    assert calls == ["begin", "reset"]
+    stream.finalize()
+    dstream.feed(PCM)
+    dstream.flush()
+    assert calls == ["begin", "reset", "feed", "flush"]
+
+
+def test_diarize_stale_stream_rejected(fake, monkeypatch):
+    # A newer stream or a run on the session ends an older DiarizeStream
+    # object: its feed / flush raise before the native call, its reset does
+    # not touch the newer stream.
+    m = fake.model()
+    d = fake.session(m, cls=t.DiarizeSession)
+    calls: list = []
+    for name in ("stream_begin", "stream_feed", "stream_flush", "stream_reset", "run"):
+        monkeypatch.setattr(t._lib, f"transcribe_diarize_{name}",
+                            lambda *a, name=name: calls.append(name) or 0)
+    monkeypatch.setattr(t._lib, "transcribe_diarize_get_result", lambda h, out: 0)
+    monkeypatch.setattr(t._lib, "transcribe_diarize_n_segments", lambda h: 0)
+    old = d.stream()
+    new = d.stream()
+    for call, args in ((old.feed, (PCM,)), (old.flush, ())):
+        with pytest.raises(t.InvalidArgument, match="ended"):
+            call(*args)
+    old.reset()
+    new.feed(PCM)
+    d.run(PCM)
+    with pytest.raises(t.InvalidArgument, match="ended"):
+        new.feed(PCM)
+    assert calls == ["stream_begin", "stream_begin", "stream_feed", "run"]
 
 
 # --- LangIdSession --------------------------------------------------------------
