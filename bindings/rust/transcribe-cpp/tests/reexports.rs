@@ -53,6 +53,8 @@ reexported!(
     Segment,
     SessionLimits,
     SessionOptions,
+    Nemotron3DiarDiarizeOptions,
+    Nemotron3DiarPreset,
     SortformerDiarizeOptions,
     SortformerPreset,
     SpeakerSegment,

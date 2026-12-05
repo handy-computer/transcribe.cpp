@@ -112,6 +112,11 @@ struct cli_args {
     std::vector<std::string> langid_allow;
     int                      langid_top = 0;
 
+    // DIARIZE role: streaming operating point by name (nemotron3_diar:
+    // very_high_latency | low_latency | very_low_latency | ultra_low_latency).
+    // Empty = model default. Set by --diar-preset NAME.
+    std::string diar_preset;
+
     // VAD role. --vad-threshold overrides transcribe_vad_params::threshold
     // (< 0 = the library default).
     double vad_threshold = -1.0;
