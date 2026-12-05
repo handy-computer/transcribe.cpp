@@ -1438,7 +1438,6 @@ export class Stream {
 
 // ---- DiarizeSession --------------------------------------------------------
 
-/** A DIARIZE-role session: who spoke when. Same compute rules as Session. */
 // Call inside exclusive(): the next compute replaces the session's result.
 function readDiarizeUpdate(n: Native, h: any): DiarizeUpdate {
   const F = n.F;
@@ -1451,12 +1450,22 @@ function readDiarizeUpdate(n: Native, h: any): DiarizeUpdate {
   };
 }
 
+// Statuses transcribe_diarize_run returns before it touches the result or a
+// live stream (invalid input or params).
+const DIARIZE_PRE_CLEAR_REJECTIONS = new Set<number>([
+  g.TRANSCRIBE_ERR_INVALID_ARG,
+  g.TRANSCRIBE_ERR_BAD_STRUCT_SIZE,
+  g.TRANSCRIBE_ERR_UNSUPPORTED_ROLE,
+]);
+
+/** A DIARIZE-role session: who spoke when. Same compute rules as Session. */
 export class DiarizeSession {
   #n: Native;
   #core: SessionCore;
   #model: TranscribeModel; // keep the model alive while this session lives
   #untrack: (self: DiarizeSession) => void;
-  // Bumped by stream() and run(); a DiarizeStream from an older value ended.
+  // Bumped by stream() and by a run() that reached the model (which ends a
+  // live stream); a DiarizeStream from an older value has ended.
   #streamGen = 0;
 
   /** @internal */
@@ -1489,8 +1498,8 @@ export class DiarizeSession {
       p.family = buildFamily(n, this.#model.handle, opts.family, "diarize_run");
 
     return this.#core.exclusive("diarize", async (call) => {
-      this.#streamGen++; // a run ends a live stream
       const status = await call("run()", opts.signal, F.diarizeRun, h, samples, samples.length, p);
+      if (!DIARIZE_PRE_CLEAR_REJECTIONS.has(status)) this.#streamGen++; // the run ended a live stream
       check(n, status, "transcribe_diarize_run");
       return readSpeakerSegments(n, F.diarizeNSegments(h), (i, o) =>
         F.diarizeGetSegment(h, i, o),
@@ -1506,8 +1515,8 @@ export class DiarizeSession {
    *
    * Like a VAD stream this is session state, not a stream lease: each
    * begin / feed / flush takes the model's compute lock for that call and
-   * rejects with Busy while an ASR stream holds the lease. NotImplemented when
-   * diarizeInfo.supportsStreaming is false.
+   * rejects with Busy while an ASR stream holds the lease. Rejects with
+   * NotImplementedByModel when diarizeInfo.supportsStreaming is false.
    */
   async stream(opts: DiarizeOptions = {}): Promise<DiarizeStream> {
     const n = this.#n;
@@ -1527,8 +1536,8 @@ export class DiarizeSession {
           throw new InvalidArgument("this diarize stream has ended (a newer stream or run replaced it)");
       };
       return new DiarizeStream({
-        feed: (pcm, o) => {
-          const samples = asFloat32(pcm);
+        feed: async (pcm, o) => {
+          const samples = asFloat32(pcm); // async: a bad chunk rejects, never throws
           return this.#core.exclusive("feed the diarize stream", async (c) => {
             live();
             const st = await c(
@@ -1554,7 +1563,7 @@ export class DiarizeSession {
     }).finally(() => freeRunParams(n, p));
   }
 
-  /** load_ms plus the last run's mel / encode time. */
+  /** load_ms plus the mel / encode time of the last run, stream begin, feed or flush. */
   get timings(): Timings {
     this.#core.assertNotComputing("session timings");
     const h = this.#core.handle;
@@ -1583,9 +1592,12 @@ interface DiarizeStreamOps {
  * A live diarization stream from {@link DiarizeSession.stream}. Feed 16 kHz
  * mono float32 audio in pieces of any size; each call resolves to the whole
  * {@link DiarizeUpdate} so far. flush() ends the stream with the same turns as
- * DiarizeSession.run() on all fed audio; reset() drops it and keeps the last
- * result. Once the stream ended (flush, reset, an error, a run() or a newer
- * stream on the session) feed / flush reject with InvalidArgument.
+ * DiarizeSession.run() on all fed audio; reset() (or `await using`) ends it
+ * and drops its pending audio. Dropping the object without flush / reset does
+ * not end the native stream (it stays live until the next stream(), run() or
+ * dispose() on the session). Once the stream ended (flush, reset, an abort or
+ * error, a run() or a newer stream on the session) feed / flush reject with
+ * InvalidArgument.
  */
 export class DiarizeStream {
   #ops: DiarizeStreamOps;
@@ -1609,9 +1621,13 @@ export class DiarizeStream {
     return this.#ops.flush(opts);
   }
 
-  /** End the stream and drop its pending audio; keep the last result. Idempotent. */
+  /** End the stream and drop its pending audio. Idempotent. */
   reset(): Promise<void> {
     return this.#ops.reset();
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.reset();
   }
 }
 

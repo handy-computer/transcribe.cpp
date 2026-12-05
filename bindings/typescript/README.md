@@ -139,7 +139,9 @@ the open turns with the same result as `run` (`docs/diarize.md`). Use the
 operating point.
 
 `run` accepts a `signal`; cancelling throws `Aborted` (with no partial result).
-`diarizer.timings` reports the last run. Diarize runs wait on the same
+Stream `feed` / `flush` accept a `signal` too; an aborted feed or flush ends
+the stream. `await using stream = await diarizer.stream(...)` resets it on scope
+exit. `diarizer.timings` reports the last run, stream begin, feed or flush. Diarize runs wait on the same
 model-wide lock as other compute calls (see below).
 
 ### Language ID (LANGID role)
