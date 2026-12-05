@@ -75,8 +75,9 @@ struct cli_args {
     // Streaming demo: when > 0, the single-file ASR path feeds the WAV
     // through transcribe_stream_begin/feed/finalize in fixed-size
     // ms-aligned chunks instead of one transcribe_run call. Requires
-    // the loaded model to advertise supports_streaming; the DIARIZE,
-    // LANGID and VAD drivers refuse it. Set by --stream-chunk-ms N.
+    // the loaded model to advertise supports_streaming. The DIARIZE driver
+    // feeds transcribe_diarize_stream_* instead; the LANGID and VAD drivers
+    // refuse it. Set by --stream-chunk-ms N.
     int stream_chunk_ms      = 0;
     // Parakeet streaming: pick a right-context (lookahead) setting
     // from the model's training menu. -1 = model default (max
@@ -111,6 +112,11 @@ struct cli_args {
     // candidates (0 = all). The library always ranks every allowed label.
     std::vector<std::string> langid_allow;
     int                      langid_top = 0;
+
+    // DIARIZE role: streaming operating point by name (sortformer:
+    // very_high_latency | high_latency | low_latency). Empty = model default.
+    // Set by --diar-preset NAME.
+    std::string diar_preset;
 
     // VAD role. --vad-threshold overrides transcribe_vad_params::threshold
     // (< 0 = the library default).
