@@ -698,6 +698,18 @@ const FAMILY: Record<string, FamilyReg> = {
         o.preset === undefined ? undefined : lookup(SORTFORMER_PRESET, o.preset, "sortformer preset"),
     }),
   },
+  nemotron3_diar_diarize: {
+    slot: "diarize_run",
+    kind: g.TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE,
+    type: "transcribe_nemotron3_diar_diarize_ext",
+    init: "nemotron3DiarDiarizeExtInit",
+    map: (o) => ({
+      preset:
+        o.preset === undefined
+          ? undefined
+          : lookup(NEMOTRON3_DIAR_PRESET, o.preset, "nemotron3_diar preset"),
+    }),
+  },
 };
 
 const SORTFORMER_PRESET: Record<string, number> = {
@@ -705,6 +717,14 @@ const SORTFORMER_PRESET: Record<string, number> = {
   very_high_latency: g.TRANSCRIBE_SORTFORMER_PRESET_VERY_HIGH_LATENCY,
   high_latency: g.TRANSCRIBE_SORTFORMER_PRESET_HIGH_LATENCY,
   low_latency: g.TRANSCRIBE_SORTFORMER_PRESET_LOW_LATENCY,
+};
+
+const NEMOTRON3_DIAR_PRESET: Record<string, number> = {
+  default: g.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_DEFAULT,
+  very_high_latency: g.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY,
+  low_latency: g.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_LOW_LATENCY,
+  very_low_latency: g.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_LOW_LATENCY,
+  ultra_low_latency: g.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY,
 };
 
 /**

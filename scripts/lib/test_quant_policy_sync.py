@@ -99,6 +99,9 @@ NORM = [
     "head.cls.1.bias",                      # smart_turn classifier LayerNorm bias (.bias)
     "head.pool.2.weight",                   # smart_turn one-row pooling-score projection
     "head.cls.6.weight",                    # smart_turn one-row logit projection
+    "diar.sil_emb",                         # nemotron3_diar AOSC silence embedding
+    "enc.embed.norm.weight",                # nemotron3_diar pre-block LN (dot separator)
+    "enc.blocks.0.norm_1.weight",           # nemotron3_diar pre-LN block norm (norm_ prefix)
 ]
 
 # Conv bucket: 2D / depthwise / 1x1 pointwise conv kernels. The loader has no
@@ -121,6 +124,7 @@ CONV = [
     "blk.1.res2.0.conv.weight",             # ecapa_tdnn tap-major k>1 kernel
     "vad.proj.weight",                      # parakeet-ultra VAD head 1x1 conv
     "vad.ctx.weight",                       # parakeet-ultra VAD head k=5 conv
+    "diar.upsample.conv.weight",            # nemotron3_diar subpixel Conv1d (k=3)
 ]
 
 # Linear / Embed: ggml_mul_mat operands and the decoder token embedding.
@@ -152,6 +156,8 @@ LINEAR = [
     "head.vad.readout.weight",              # sava VAD readout (NOT the parakeet vad. conv rule)
     "head.pool.0.weight",                   # smart_turn attention-pooling Linear
     "head.cls.0.weight",                    # smart_turn classifier Linear (NOT the cls.1 LayerNorm)
+    "enc.blocks.0.attn.qkv.weight",         # nemotron3_diar fused q|k|v projection
+    "enc.pre_encode.proj.weight",           # nemotron3_diar feature-stacking projection
 ]
 
 # KNOWN DRIFT — policy.cpp::classify_tensor places these in the Norm (F32) or

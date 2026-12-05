@@ -3,7 +3,14 @@
 // binding returns well-formed rows and passes the preset through.
 
 import assert from "node:assert/strict";
-import { modelTest, MODEL, SORTFORMER_MODEL, SORTFORMER_AUDIO, readWav } from "./common.mjs";
+import {
+  modelTest,
+  MODEL,
+  SORTFORMER_MODEL,
+  SORTFORMER_AUDIO,
+  NEMOTRON3_DIAR_MODEL,
+  readWav,
+} from "./common.mjs";
 import { TranscribeModel, InvalidArgument, TranscribeError, UnsupportedRole } from "../dist/index.js";
 
 const mix = () => readWav(SORTFORMER_AUDIO);
@@ -73,6 +80,27 @@ modelTest("a bad preset or wrong-slot extension is rejected", SORTFORMER_MODEL, 
       (e) => e instanceof InvalidArgument && /unknown family extension kind/.test(e.message),
     );
     assert.ok((await d.run(pcm)).length > 0);
+    d.dispose();
+  } finally {
+    m.dispose();
+  }
+});
+
+modelTest("nemotron3_diar serves diarize and honors its preset", NEMOTRON3_DIAR_MODEL, async () => {
+  const m = await TranscribeModel.load(NEMOTRON3_DIAR_MODEL, { backend: "cpu" });
+  try {
+    assert.deepEqual(m.roles, ["diarize"]);
+    assert.deepEqual(m.diarizeInfo, { sampleRate: 16000, maxSpeakers: 8 });
+    assert.equal(m.accepts({ kind: "nemotron3_diar_diarize" }), true);
+    assert.equal(m.accepts({ kind: "sortformer_diarize" }), false);
+    const d = m.createDiarizeSession();
+    const pcm = mix();
+    const rows = await d.run(pcm, { family: { kind: "nemotron3_diar_diarize", preset: "low_latency" } });
+    assert.ok(rows.length > 0);
+    await assert.rejects(
+      () => d.run(pcm, { family: { kind: "nemotron3_diar_diarize", preset: "high_latency" } }),
+      (e) => e instanceof TranscribeError && /invalid nemotron3_diar preset/.test(e.message),
+    );
     d.dispose();
   } finally {
     m.dispose();

@@ -177,6 +177,9 @@ export function bindLibrary(libraryPath: string): Bound {
     sortformerDiarizeExtInit: lib.func("transcribe_sortformer_diarize_ext_init", "void", [
       outp(T.transcribe_sortformer_diarize_ext),
     ]),
+    nemotron3DiarDiarizeExtInit: lib.func("transcribe_nemotron3_diar_diarize_ext_init", "void", [
+      outp(T.transcribe_nemotron3_diar_diarize_ext),
+    ]),
 
     // diarize role
     diarizeInfoInit: lib.func("transcribe_diarize_info_init", "void", [

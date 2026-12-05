@@ -4,12 +4,37 @@
 #include "transcribe/diarize.h"
 
 #include "cli.h"
+#include "transcribe/nemotron3_diar.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
 #include <vector>
+
+namespace {
+
+// --diar-preset NAME -> transcribe_nemotron3_diar_preset; -1 when unknown.
+int nemotron3_diar_preset(const std::string & name) {
+    static const struct {
+        const char *                     name;
+        transcribe_nemotron3_diar_preset preset;
+    } k_presets[] = {
+        { "very_high_latency", TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY },
+        { "low_latency",       TRANSCRIBE_NEMOTRON3_DIAR_PRESET_LOW_LATENCY       },
+        { "very_low_latency",  TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_LOW_LATENCY  },
+        { "ultra_low_latency", TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY },
+    };
+
+    for (const auto & p : k_presets) {
+        if (name == p.name) {
+            return p.preset;
+        }
+    }
+    return -1;
+}
+
+}  // namespace
 
 int transcribe_cli::run_diarize_file(const cli_args &           args,
                                      transcribe_model *         model,
@@ -22,6 +47,28 @@ int transcribe_cli::run_diarize_file(const cli_args &           args,
         std::fprintf(stderr, "stream: the diarize path has no streaming entry point; drop --stream-chunk-ms\n");
         transcribe_model_free(model);
         return EXIT_FAILURE;
+    }
+
+    // Family operating point (--diar-preset), on the DIARIZE_RUN slot.
+    transcribe_diarize_params dp;
+    transcribe_diarize_params_init(&dp);
+    transcribe_nemotron3_diar_diarize_ext n3d;
+    transcribe_nemotron3_diar_diarize_ext_init(&n3d);
+    if (!args.diar_preset.empty()) {
+        const int preset = nemotron3_diar_preset(args.diar_preset);
+        if (!transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_DIARIZE_RUN,
+                                               TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE)) {
+            std::fprintf(stderr, "error: --diar-preset is not supported by this model\n");
+            transcribe_model_free(model);
+            return EXIT_FAILURE;
+        }
+        if (preset < 0) {
+            std::fprintf(stderr, "error: unknown --diar-preset '%s'\n", args.diar_preset.c_str());
+            transcribe_model_free(model);
+            return EXIT_FAILURE;
+        }
+        n3d.preset = static_cast<transcribe_nemotron3_diar_preset>(preset);
+        dp.family  = &n3d.ext;
     }
 
     transcribe_diarize_session_params sp;
@@ -38,7 +85,7 @@ int transcribe_cli::run_diarize_file(const cli_args &           args,
     // --repeat N runs transcribe_diarize_run() N times for steady-state perf
     // measurements.
     for (int r = 0; r < args.repeat; ++r) {
-        st = transcribe_diarize_run(session, pcm.data(), static_cast<int>(pcm.size()), nullptr);
+        st = transcribe_diarize_run(session, pcm.data(), static_cast<int>(pcm.size()), &dp);
         if (st != TRANSCRIBE_OK) {
             break;
         }

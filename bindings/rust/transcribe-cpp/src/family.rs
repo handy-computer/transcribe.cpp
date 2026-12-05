@@ -13,7 +13,9 @@
 use std::ffi::CString;
 
 use transcribe_cpp_sys as sys;
-use transcribe_cpp_types::{DiarizeExtension, RunExtension, SortformerPreset, StreamExtension};
+use transcribe_cpp_types::{
+    DiarizeExtension, Nemotron3DiarPreset, RunExtension, SortformerPreset, StreamExtension,
+};
 
 use crate::error::{Error, Result};
 use crate::types::ToRaw;
@@ -45,9 +47,30 @@ impl ToRaw for SortformerPreset {
     }
 }
 
+impl ToRaw for Nemotron3DiarPreset {
+    type Raw = sys::transcribe_nemotron3_diar_preset;
+    fn to_raw(self) -> Self::Raw {
+        use sys::transcribe_nemotron3_diar_preset as P;
+        match self {
+            Nemotron3DiarPreset::Default => P::TRANSCRIBE_NEMOTRON3_DIAR_PRESET_DEFAULT,
+            Nemotron3DiarPreset::VeryHighLatency => {
+                P::TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY
+            }
+            Nemotron3DiarPreset::LowLatency => P::TRANSCRIBE_NEMOTRON3_DIAR_PRESET_LOW_LATENCY,
+            Nemotron3DiarPreset::VeryLowLatency => {
+                P::TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_LOW_LATENCY
+            }
+            Nemotron3DiarPreset::UltraLowLatency => {
+                P::TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY
+            }
+        }
+    }
+}
+
 /// Owns a materialized diarize-slot C extension struct.
 pub(crate) enum DiarizeExtRaw {
     Sortformer(Box<sys::transcribe_sortformer_diarize_ext>),
+    Nemotron3Diar(Box<sys::transcribe_nemotron3_diar_diarize_ext>),
 }
 
 impl DiarizeExtRaw {
@@ -55,6 +78,10 @@ impl DiarizeExtRaw {
         match self {
             DiarizeExtRaw::Sortformer(e) => {
                 (&**e) as *const sys::transcribe_sortformer_diarize_ext
+                    as *const sys::transcribe_ext
+            }
+            DiarizeExtRaw::Nemotron3Diar(e) => {
+                (&**e) as *const sys::transcribe_nemotron3_diar_diarize_ext
                     as *const sys::transcribe_ext
             }
         }
@@ -70,6 +97,13 @@ impl Materialize for DiarizeExtension {
                 unsafe { sys::transcribe_sortformer_diarize_ext_init(&mut e) };
                 set(&mut e.preset, o.preset.map(ToRaw::to_raw));
                 DiarizeExtRaw::Sortformer(Box::new(e))
+            }
+            DiarizeExtension::Nemotron3Diar(o) => {
+                let mut e: sys::transcribe_nemotron3_diar_diarize_ext =
+                    unsafe { std::mem::zeroed() };
+                unsafe { sys::transcribe_nemotron3_diar_diarize_ext_init(&mut e) };
+                set(&mut e.preset, o.preset.map(ToRaw::to_raw));
+                DiarizeExtRaw::Nemotron3Diar(Box::new(e))
             }
             other => return Err(unmapped(other)),
         })
