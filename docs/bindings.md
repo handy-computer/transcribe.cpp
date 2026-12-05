@@ -144,15 +144,19 @@ with the same family extension as `run` and returns a `DiarizeStream`.
 `feed(pcm)` and `flush()` return a copied-out update: every turn since the
 stream began and `processed_ms` / `processedMs` (a turn ending there is still
 in progress; see `docs/diarize.md`); after `flush` the turns equal `run` on
-the same audio. `reset()` drops the stream and keeps the last result (Rust:
-also on drop; Python: also on leaving a `with` block). A diarize stream is
+the same audio. `reset()` ends the stream and drops its pending audio; Rust
+also resets on drop, Swift on deinit, Python on leaving a `with` block and
+TypeScript on `await using` (`Symbol.asyncDispose`). A Python or TypeScript
+stream object dropped without flush / reset leaves the native stream live
+until the next `stream()`, `run()` or session close. A diarize stream is
 session state, not a stream lease, like a VAD stream: each begin / feed /
 flush takes the compute lock for that call and raises `Busy` while an ASR
 stream holds the lease; reset never raises `Busy`. A newer stream or a `run`
 on the same session ends an older `DiarizeStream` object: its `feed` /
 `flush` raise `InvalidArgument` without reaching the library, and its
 `reset` leaves the newer stream alone (Rust prevents this statically through
-the session borrow).
+the session borrow). A `run` the library rejects before touching anything
+(invalid input or params) does not end the stream object.
 
 ## The LANGID session
 
