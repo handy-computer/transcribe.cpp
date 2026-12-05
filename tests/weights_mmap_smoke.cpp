@@ -18,6 +18,7 @@
 //   - a model under a non-ASCII path maps (Windows wide-path conversion);
 //   - with Metal available, the same holds for Metal-mapped weights.
 
+#include "test-env.h"
 #include "transcribe.h"
 #include "transcribe/langid.h"
 #include "transcribe/vad.h"
@@ -79,18 +80,6 @@ bool log_has(const char * needle) {
     return false;
 }
 
-void set_env(const char * name, const char * value) {
-#if defined(_WIN32)
-    _putenv_s(name, value != nullptr ? value : "");
-#else
-    if (value != nullptr) {
-        setenv(name, value, 1);
-    } else {
-        unsetenv(name);
-    }
-#endif
-}
-
 // ---- loading ----------------------------------------------------------------
 
 enum class Mode {
@@ -135,13 +124,13 @@ transcribe_model * load(const std::string &        path,
         mp.struct_size = offsetof(transcribe_model_load_params, no_mmap);
     }
     if (mode == Mode::NoMmapEnv) {
-        set_env("TRANSCRIBE_NO_MMAP", "1");
+        transcribe::test::set_env("TRANSCRIBE_NO_MMAP", "1");
     }
     clear_log();
     transcribe_model *      m  = nullptr;
     const transcribe_status st = transcribe_model_load_file(path.c_str(), &mp, &m);
     if (mode == Mode::NoMmapEnv) {
-        set_env("TRANSCRIBE_NO_MMAP", nullptr);
+        transcribe::test::set_env("TRANSCRIBE_NO_MMAP", nullptr);
     }
     if (st_out != nullptr) {
         *st_out = st;
@@ -442,7 +431,7 @@ void test_metal() {
 }  // namespace
 
 int main() {
-    set_env("TRANSCRIBE_NO_MMAP", nullptr);
+    transcribe::test::set_env("TRANSCRIBE_NO_MMAP", nullptr);
     transcribe_log_set(capture_log, nullptr);
 
     test_load_only_families();

@@ -19,6 +19,7 @@
 
 #include "arch/parakeet/parakeet.h"
 #include "arch/parakeet/weights.h"
+#include "test-env.h"
 #include "transcribe-model.h"
 #include "transcribe.h"
 
@@ -129,11 +130,11 @@ void test_parse() {
             ++g_failures;
         }
     }
-    ::setenv(kEnv, "120abc", 1);
+    transcribe::test::set_env(kEnv, "120abc");
     CHECK(transcribe::parakeet::offline_full_attention_max_seconds() == kOfflineFullAttentionMaxSeconds);
-    ::setenv(kEnv, "45", 1);
+    transcribe::test::set_env(kEnv, "45");
     CHECK(transcribe::parakeet::offline_full_attention_max_seconds() == 45.0);
-    ::unsetenv(kEnv);
+    transcribe::test::set_env(kEnv, nullptr);
     CHECK(transcribe::parakeet::offline_full_attention_max_seconds() == kOfflineFullAttentionMaxSeconds);
 }
 

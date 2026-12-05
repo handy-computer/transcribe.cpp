@@ -11,6 +11,7 @@
 // Gated on TRANSCRIBE_PARAKEET_UNIFIED_GGUF (nemotron-labs-unified-asr-0.6b or
 // parakeet-unified-en-0.6b); exits 77 when unset.
 
+#include "test-env.h"
 #include "transcribe.h"
 #include "transcribe/parakeet.h"
 #include "wav.h"
@@ -46,11 +47,7 @@ bool file_exists(const std::string & path) {
 void check_batch_equals_serial(transcribe_session *                    ctx,
                                const std::vector<std::vector<float>> & clips,
                                const char *                            env_value) {
-    if (env_value != nullptr) {
-        ::setenv(kEnv, env_value, 1);
-    } else {
-        ::unsetenv(kEnv);
-    }
+    transcribe::test::set_env(kEnv, env_value);
     transcribe_run_params rp;
     transcribe_run_params_init(&rp);
     rp.language = "en";
@@ -80,7 +77,7 @@ void check_batch_equals_serial(transcribe_session *                    ctx,
             ++g_failures;
         }
     }
-    ::unsetenv(kEnv);
+    transcribe::test::set_env(kEnv, nullptr);
 }
 
 void check_off_menu_stream(transcribe_session * ctx, const std::vector<float> & pcm) {
