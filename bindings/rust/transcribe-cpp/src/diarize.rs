@@ -67,9 +67,10 @@ impl DiarizeSession {
         })
     }
 
-    /// Install a [`CancelToken`] so an in-flight run can be aborted from
-    /// another thread (the run then returns [`Error::Aborted`](crate::Error)).
-    /// Replaces any previously installed token.
+    /// Install a [`CancelToken`] so an in-flight run, stream feed or flush can
+    /// be aborted from another thread (the call then returns
+    /// [`Error::Aborted`](crate::Error); an aborted feed or flush ends the
+    /// stream). Replaces any previously installed token.
     pub fn set_cancel_token(&mut self, token: &CancelToken) {
         let flag = Arc::clone(&token.flag);
         let userdata = Arc::as_ptr(&flag) as *mut c_void;
@@ -138,10 +139,14 @@ impl DiarizeSession {
                 "diarize stream begin",
             )
         })??;
-        Ok(DiarizeStream { session: self })
+        Ok(DiarizeStream {
+            session: self,
+            live: true,
+        })
     }
 
-    /// Model load time plus the last run's stage timings (`decode_ms` is 0).
+    /// Model load time plus the stage timings of the last run, stream begin,
+    /// feed or flush (`decode_ms` is 0).
     pub fn timings(&self) -> Timings {
         let mut raw: sys::transcribe_timings = unsafe { std::mem::zeroed() };
         unsafe { sys::transcribe_timings_init(&mut raw) };
@@ -171,6 +176,7 @@ fn copy_update(ptr: *mut sys::transcribe_diarize_session) -> Result<DiarizeUpdat
     )?;
     let mut update = DiarizeUpdate::default();
     update.segments = copy_segments(ptr);
+    debug_assert_eq!(update.segments.len(), raw.n_segments as usize);
     update.processed_ms = raw.processed_ms;
     Ok(update)
 }
@@ -179,11 +185,26 @@ fn copy_update(ptr: *mut sys::transcribe_diarize_session) -> Result<DiarizeUpdat
 /// mono float32 audio in pieces of any size; each call returns the whole
 /// [`DiarizeUpdate`] so far. [`flush`](Self::flush) ends the stream with the
 /// same turns as [`DiarizeSession::run`] on all fed audio. Dropping the
-/// stream (or [`reset`](Self::reset)) discards pending audio and keeps the
-/// last result. After the stream ended, `feed` / `flush` return
-/// [`Error::InvalidArgument`](crate::Error).
+/// stream (or [`reset`](Self::reset)) ends it and discards pending audio.
+/// After the stream ended (flush, reset, an abort or processing error),
+/// `feed` / `flush` return [`Error::InvalidArgument`](crate::Error).
+///
+/// The stream borrows its session, so the session cannot run, start another
+/// stream or be dropped while the stream is alive:
+///
+/// ```compile_fail,E0499
+/// use transcribe_cpp::{DiarizeOptions, Model};
+/// let model = Model::load("diarizer.gguf").unwrap();
+/// let mut session = model.diarize_session().unwrap();
+/// let mut stream = session.stream(&DiarizeOptions::default()).unwrap();
+/// session.run(&[0.0; 160], &DiarizeOptions::default()).unwrap(); // error[E0499]
+/// stream.feed(&[0.0; 160]).unwrap();
+/// ```
 pub struct DiarizeStream<'s> {
     session: &'s mut DiarizeSession,
+    // False once the native stream ended (flush, reset, or a failed feed /
+    // flush other than rejected input).
+    live: bool,
 }
 
 impl std::fmt::Debug for DiarizeStream<'_> {
@@ -192,14 +213,22 @@ impl std::fmt::Debug for DiarizeStream<'_> {
     }
 }
 
+fn ended() -> crate::Error {
+    crate::Error::InvalidArgument("this diarize stream has ended".to_string())
+}
+
 impl DiarizeStream<'_> {
     /// Append audio (possibly empty) and process every chunk whose window is
     /// complete. [`Error::InvalidArgument`](crate::Error) (e.g. NaN input)
     /// leaves the stream intact; an abort or processing error ends it.
     pub fn feed(&mut self, pcm: &[f32]) -> Result<DiarizeUpdate> {
+        if !self.live {
+            return Err(ended());
+        }
         let n = clamp_len(pcm.len())?;
         let ptr = self.session.ptr;
-        self.session
+        let result = self
+            .session
             .model
             .with_compute(Some(BUSY_FEED), |_| -> Result<DiarizeUpdate> {
                 check(
@@ -207,13 +236,20 @@ impl DiarizeStream<'_> {
                     "diarize stream feed",
                 )?;
                 copy_update(ptr)
-            })?
+            })
+            .and_then(|r| r);
+        self.note_result(&result);
+        result
     }
 
     /// Process the remaining audio, close every open turn and end the stream.
     pub fn flush(&mut self) -> Result<DiarizeUpdate> {
+        if !self.live {
+            return Err(ended());
+        }
         let ptr = self.session.ptr;
-        self.session
+        let result = self
+            .session
             .model
             .with_compute(Some(BUSY_FLUSH), |_| -> Result<DiarizeUpdate> {
                 check(
@@ -221,16 +257,36 @@ impl DiarizeStream<'_> {
                     "diarize stream flush",
                 )?;
                 copy_update(ptr)
-            })?
+            })
+            .and_then(|r| r);
+        if result.is_ok() {
+            self.live = false;
+        } else {
+            self.note_result(&result);
+        }
+        result
     }
 
-    /// End the stream and drop its pending audio; keep the last result.
-    /// Idempotent.
+    /// End the stream and drop its pending audio. Idempotent.
     pub fn reset(&mut self) {
+        if !self.live {
+            return;
+        }
+        self.live = false;
         let ptr = self.session.ptr;
         let _ = self.session.model.with_compute(None, |_| unsafe {
             sys::transcribe_diarize_stream_reset(ptr)
         });
+    }
+
+    // The library ends the stream on every failure except rejected input
+    // (InvalidArgument) and Busy (refused before the native call).
+    fn note_result(&mut self, result: &Result<DiarizeUpdate>) {
+        if let Err(e) = result {
+            if !matches!(e, crate::Error::InvalidArgument(_) | crate::Error::Busy(_)) {
+                self.live = false;
+            }
+        }
     }
 }
 
