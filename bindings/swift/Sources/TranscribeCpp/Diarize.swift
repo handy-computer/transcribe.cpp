@@ -23,7 +23,7 @@ public struct DiarizeInfo: Sendable, Equatable {
 /// extend on later feeds; every other turn is final. After `flush` every turn
 /// is closed, `processedMs` is the clip length and `segments` equal a run
 /// over the same audio.
-public struct DiarizeUpdate: Sendable {
+public struct DiarizeUpdate: Sendable, Equatable {
     public let segments: [SpeakerSegment]
     public let processedMs: Int64
 }
@@ -70,9 +70,16 @@ public final class DiarizeSession {
     let ptr: OpaquePointer
     /// Strong ref to the installed cancellation token (see `Session`).
     var cancelToken: CancellationToken?
-    /// Bumped by `stream` and `run`; a `DiarizeStream` from an older value has
-    /// ended. Guarded by the model's compute lock.
+    /// Bumped by `stream` and by a `run` that reached the model; a
+    /// `DiarizeStream` from an older value has ended. Guarded by the model's
+    /// compute lock.
     var streamGeneration = 0
+
+    /// Statuses `transcribe_diarize_run` returns before it touches the result
+    /// or a live stream (invalid input or params).
+    static let preClearRejections: [transcribe_status] = [
+        TRANSCRIBE_ERR_INVALID_ARG, TRANSCRIBE_ERR_BAD_STRUCT_SIZE, TRANSCRIBE_ERR_UNSUPPORTED_ROLE,
+    ]
 
     init(model: Model, ptr: OpaquePointer) {
         self.model = model
@@ -95,7 +102,9 @@ public final class DiarizeSession {
                     transcribe_diarize_run(ptr, $0.baseAddress, Int32($0.count), &params)
                 }
             }
-            streamGeneration += 1  // a run ends a live stream
+            if !Self.preClearRejections.contains(status) {
+                streamGeneration += 1  // the run got past validation: it ended a live stream
+            }
             try TranscribeError.check(status, context: "diarize_run")
             return copySegments()
         }
@@ -163,7 +172,8 @@ public final class DiarizeSession {
         }
     }
 
-    /// Timings from the most recent run (`decodeMs` is 0).
+    /// Timings from the most recent run, stream begin, feed or flush
+    /// (`decodeMs` is 0).
     public var timings: Timings {
         var t = transcribe_timings(); transcribe_timings_init(&t)
         _ = transcribe_diarize_get_timings(ptr, &t)
@@ -174,9 +184,10 @@ public final class DiarizeSession {
 /// A live diarization stream from `DiarizeSession.stream(options:)`. Feed
 /// 16 kHz mono float32 audio in pieces of any size; each call returns the
 /// whole `DiarizeUpdate` so far. `flush` ends the stream with the same turns
-/// as `DiarizeSession.run` on all fed audio; `reset` drops it and keeps the
-/// last result. Once the stream ended (flush, reset, an error, a `run` or a
-/// newer stream on the session) `feed` / `flush` throw `.invalidArgument`.
+/// as `DiarizeSession.run` on all fed audio; `reset` (or releasing the
+/// object) ends it and drops its pending audio. Once the stream ended (flush,
+/// reset, an abort or error, a `run` or a newer stream on the session)
+/// `feed` / `flush` throw `.invalidArgument`.
 /// Single-threaded, like its session (which it keeps alive).
 public final class DiarizeStream {
     let session: DiarizeSession
@@ -186,6 +197,8 @@ public final class DiarizeStream {
         self.session = session
         self.generation = generation
     }
+
+    deinit { reset() }
 
     /// The session handle; throws when a newer stream or a run replaced this
     /// one. Call under the compute lock.
@@ -224,8 +237,8 @@ public final class DiarizeStream {
         }
     }
 
-    /// End the stream and drop its pending audio; keep the last result.
-    /// Idempotent.
+    /// End the stream and drop its pending audio. Idempotent; a no-op once a
+    /// newer stream or a run replaced this one.
     public func reset() {
         session.model.withCompute {
             if session.streamGeneration == generation {
