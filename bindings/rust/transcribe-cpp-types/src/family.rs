@@ -110,6 +110,36 @@ pub struct SortformerDiarizeOptions {
     pub preset: Option<SortformerPreset>,
 }
 
+/// Nemotron-3-Diarization streaming operating point (latency / accuracy
+/// trade-off). Latency = chunk + lookahead; `Default` keeps the
+/// GGUF-shipped configuration (= `VeryHighLatency`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Nemotron3DiarPreset {
+    #[default]
+    Default,
+    /// 30.4 s; the offline-file operating point.
+    VeryHighLatency,
+    /// 1.04 s.
+    LowLatency,
+    /// 0.64 s.
+    VeryLowLatency,
+    /// 0.32 s (compute-heavy per audio second).
+    UltraLowLatency,
+}
+
+/// Nemotron-3-Diarization diarize-extension knobs (diarize-run slot). `None`
+/// keeps the family default (the GGUF-shipped cfg).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
+pub struct Nemotron3DiarDiarizeOptions {
+    pub preset: Option<Nemotron3DiarPreset>,
+}
+
 /// A family extension for the diarize-run slot
 /// (`transcribe_cpp::DiarizeSession::run`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +147,7 @@ pub struct SortformerDiarizeOptions {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DiarizeExtension {
     Sortformer(SortformerDiarizeOptions),
+    Nemotron3Diar(Nemotron3DiarDiarizeOptions),
 }
 
 /// A family extension for the run slot (offline `run`/`run_batch`).

@@ -3,7 +3,14 @@
 // binding returns well-formed rows and passes the preset through.
 
 import assert from "node:assert/strict";
-import { modelTest, MODEL, SORTFORMER_MODEL, SORTFORMER_AUDIO, readWav } from "./common.mjs";
+import {
+  modelTest,
+  MODEL,
+  SORTFORMER_MODEL,
+  SORTFORMER_AUDIO,
+  NEMOTRON3_DIAR_MODEL,
+  readWav,
+} from "./common.mjs";
 import { TranscribeModel, Aborted, InvalidArgument, TranscribeError, UnsupportedRole } from "../dist/index.js";
 
 const mix = () => readWav(SORTFORMER_AUDIO);
@@ -167,6 +174,34 @@ modelTest("abort, a newer stream, a run and asyncDispose end a diarize stream", 
     await disposed.feed(pcm);
     await disposed[Symbol.asyncDispose]();
     await assert.rejects(() => disposed.feed(pcm.subarray(0, 160)), InvalidArgument);
+    d.dispose();
+  } finally {
+    m.dispose();
+  }
+});
+
+modelTest("nemotron3_diar serves diarize, honors its preset and streams", NEMOTRON3_DIAR_MODEL, async () => {
+  const m = await TranscribeModel.load(NEMOTRON3_DIAR_MODEL, { backend: "cpu" });
+  try {
+    assert.deepEqual(m.roles, ["diarize"]);
+    assert.deepEqual(m.diarizeInfo, { sampleRate: 16000, maxSpeakers: 8, supportsStreaming: true });
+    assert.equal(m.accepts({ kind: "nemotron3_diar_diarize" }), true);
+    assert.equal(m.accepts({ kind: "sortformer_diarize" }), false);
+    const d = m.createDiarizeSession();
+    const pcm = mix();
+    const rows = await d.run(pcm, { family: { kind: "nemotron3_diar_diarize", preset: "low_latency" } });
+    assert.ok(rows.length > 0);
+    await assert.rejects(
+      () => d.run(pcm, { family: { kind: "nemotron3_diar_diarize", preset: "high_latency" } }),
+      (e) => e instanceof TranscribeError && /invalid nemotron3_diar preset/.test(e.message),
+    );
+    // Stream in odd pieces at the cheapest live preset; flush equals the run.
+    const LOW = { kind: "nemotron3_diar_diarize", preset: "low_latency" };
+    const clip = pcm.subarray(0, 16000 * 20);
+    const ref = turnsOf(await d.run(clip, { family: LOW }));
+    const stream = await d.stream({ family: LOW });
+    for (let off = 0; off < clip.length; off += 2768) await stream.feed(clip.subarray(off, off + 2768));
+    assert.deepEqual(turnsOf((await stream.flush()).segments), ref);
     d.dispose();
   } finally {
     m.dispose();

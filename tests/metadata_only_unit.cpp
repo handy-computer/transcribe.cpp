@@ -1,5 +1,5 @@
 // metadata_only_unit.cpp - metadata_only loads report what full loads do, refuse
-// sessions, and load header-only GGUFs. Real Sortformer / .bin files via env vars.
+// sessions, and load header-only GGUFs. Real Sortformer / Nemotron-3-Diarization / .bin files via env vars.
 
 #include "gguf.h"
 #include "transcribe.h"
@@ -315,6 +315,9 @@ void check_old_struct_size() {
 int main() {
     if (const char * sortformer = std::getenv("TRANSCRIBE_SORTFORMER_GGUF"); sortformer != nullptr && *sortformer) {
         check_model(sortformer, "sortformer");
+    }
+    if (const char * n3d = std::getenv("TRANSCRIBE_NEMOTRON3_DIAR_GGUF"); n3d != nullptr && *n3d) {
+        check_model(n3d, "nemotron3_diar");
     }
     if (const char * bin = std::getenv("TRANSCRIBE_WHISPER_BIN_TINY_Q8_0"); bin != nullptr && *bin) {
         check_bin(bin, "whisper_bin");

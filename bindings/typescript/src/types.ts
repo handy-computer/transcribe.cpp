@@ -294,6 +294,21 @@ export type SortformerPreset =
 export interface SortformerDiarizeOptions {
   preset?: SortformerPreset;
 }
+/** Nemotron-3-Diarization streaming operating point. Latency = chunk +
+ *  lookahead: "very_high_latency" 30.4 s (the offline point; also
+ *  "default"), "low_latency" 1.04 s, "very_low_latency" 0.64 s,
+ *  "ultra_low_latency" 0.32 s. Smaller chunks cost more compute. */
+export type Nemotron3DiarPreset =
+  | "default"
+  | "very_high_latency"
+  | "low_latency"
+  | "very_low_latency"
+  | "ultra_low_latency";
+/** Nemotron-3-Diarization options for {@link DiarizeOptions.family}
+ *  (diarize_run slot). */
+export interface Nemotron3DiarDiarizeOptions {
+  preset?: Nemotron3DiarPreset;
+}
 
 export type FamilyExtension =
   | ({ kind: "whisper" } & WhisperRunOptions)
@@ -301,7 +316,8 @@ export type FamilyExtension =
   | ({ kind: "parakeet" } & ParakeetStreamOptions)
   | ({ kind: "parakeet_buffered" } & ParakeetBufferedStreamOptions)
   | ({ kind: "voxtral" } & VoxtralRealtimeStreamOptions)
-  | ({ kind: "sortformer_diarize" } & SortformerDiarizeOptions);
+  | ({ kind: "sortformer_diarize" } & SortformerDiarizeOptions)
+  | ({ kind: "nemotron3_diar_diarize" } & Nemotron3DiarDiarizeOptions);
 
 // ---- roles -----------------------------------------------------------------
 

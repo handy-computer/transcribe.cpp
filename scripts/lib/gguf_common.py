@@ -212,6 +212,9 @@ def reference_dtype_for(
     # Smart Turn: classifier LayerNorm scale and the one-row projections.
     if name in ("head.cls.1.weight", "head.pool.2.weight", "head.cls.6.weight"):
         return GGMLQuantizationType.F32
+    # Nemotron-3-Diarization learned AOSC silence embedding (1-D, d_model).
+    if name == "diar.sil_emb":
+        return GGMLQuantizationType.F32
 
     # Conv bucket (pointwise + depthwise + 2D).
     is_convpw = (
