@@ -664,6 +664,38 @@ def test_diarize_stream_busy_while_stream_active(fake, native, monkeypatch):
     assert calls == ["begin", "reset", "feed", "flush"]
 
 
+def test_diarize_stream_not_implemented(fake, monkeypatch):
+    # A model without stream hooks: the library returns NOT_IMPLEMENTED.
+    m = fake.model()
+    d = fake.session(m, cls=t.DiarizeSession)
+    monkeypatch.setattr(t._lib, "transcribe_diarize_stream_begin",
+                        lambda *a: _generated.TRANSCRIBE_ERR_NOT_IMPLEMENTED)
+    with pytest.raises(t.NotImplementedByModel):
+        d.stream()
+
+
+def test_diarize_rejected_run_keeps_the_stream(fake, monkeypatch):
+    # A run the library rejects before touching anything (INVALID_ARG) does
+    # not end the binding's stream object; one that got past validation does.
+    m = fake.model()
+    d = fake.session(m, cls=t.DiarizeSession)
+    status = {"run": _generated.TRANSCRIBE_ERR_INVALID_ARG}
+    for name in ("stream_begin", "stream_feed", "stream_reset"):
+        monkeypatch.setattr(t._lib, f"transcribe_diarize_{name}", lambda *a: 0)
+    monkeypatch.setattr(t._lib, "transcribe_diarize_run", lambda *a: status["run"])
+    monkeypatch.setattr(t._lib, "transcribe_diarize_get_result", lambda h, out: 0)
+    monkeypatch.setattr(t._lib, "transcribe_diarize_n_segments", lambda h: 0)
+    stream = d.stream()
+    with pytest.raises(t.InvalidArgument):
+        d.run(PCM)
+    stream.feed(PCM)  # still live
+    status["run"] = _generated.TRANSCRIBE_ERR_ABORTED
+    with pytest.raises(t.Aborted):
+        d.run(PCM)
+    with pytest.raises(t.InvalidArgument, match="ended"):
+        stream.feed(PCM)
+
+
 def test_diarize_stale_stream_rejected(fake, monkeypatch):
     # A newer stream or a run on the session ends an older DiarizeStream
     # object: its feed / flush raise before the native call, its reset does

@@ -92,7 +92,11 @@ When `model.diarize_info.supports_streaming`, `stream()` takes live audio in
 pieces of any size. Each `feed()` returns every turn so far and
 `processed_ms`; a turn with `t1_ms == processed_ms` is still in progress.
 `flush()` closes the open turns and equals `run()` on the same audio
-(`docs/diarize.md`).
+(`docs/diarize.md`). Unlike VAD and turn sessions, whose `stream_feed()` /
+`stream_flush()` live on the session and start implicitly, a diarize stream
+is an object from `stream()` (which takes the preset). Use it in a `with`
+block or end it with `flush()` / `reset()`: dropping it does not end the
+native stream.
 
 ```python
 low = transcribe_cpp.SortformerDiarizeOptions(preset="low_latency")  # ~1 s behind

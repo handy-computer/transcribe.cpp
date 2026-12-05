@@ -84,41 +84,86 @@ def test_diarize_session_keeps_model_alive(sortformer_model_path, mix_pcm):
         d.run(mix_pcm)
 
 
-@pytest.mark.parametrize("preset", ["very_high_latency", "low_latency"])
-def test_diarize_stream_equals_run(sortformer_model_path, mix_pcm, preset):
-    # Exact flush == run per preset and piece size is pinned in C; here the
-    # binding round trip: pieces in, the same turns out, open turns only grow.
-    opts = t.SortformerDiarizeOptions(preset=preset)
+# The exact CPU flush == run checks (every preset, 1-sample to whole-file
+# pieces) are in tests/sortformer_diarize_unit.cpp; these check the binding
+# round trip on the cheap high_latency preset (one mid-stream chunk on the clip).
+HIGH = t.SortformerDiarizeOptions(preset="high_latency")
+
+
+def _pieces(pcm):
+    """Empty, 1-sample, odd and regular sizes, covering the whole clip."""
+    sizes = [0, 1, 2768, 4097, 0, 1, 16000]
+    pos, i = 0, 0
+    while pos < len(pcm):
+        n = sizes[i % len(sizes)]
+        yield pcm[pos:pos + n]
+        pos += n
+        i += 1
+
+
+def test_diarize_stream_equals_run(sortformer_model_path, mix_pcm):
     with t.Model(sortformer_model_path, backend="cpu") as model:
         with model.diarize_session() as d:
-            ref = d.run(mix_pcm, family=opts)
-            with d.stream(family=opts) as stream:
+            ref = d.run(mix_pcm, family=HIGH)
+            with d.stream(family=HIGH) as stream:
                 prev = t.DiarizeUpdate(segments=(), processed_ms=0)
-                for pos in range(0, len(mix_pcm), 2768):  # 173 ms
-                    up = stream.feed(mix_pcm[pos:pos + 2768])
+                for piece in _pieces(mix_pcm):
+                    up = stream.feed(piece)
                     assert up.processed_ms >= prev.processed_ms
-                    for old in prev.segments:
-                        if old.t1_ms == prev.processed_ms:  # was open
-                            assert any(r.speaker_id == old.speaker_id and r.t0_ms == old.t0_ms
-                                       and r.t1_ms >= old.t1_ms for r in up.segments)
-                        else:  # final (compare without p, which is NaN)
-                            assert _turns([old])[0] in _turns(up.segments)
+                    for old in _turns(prev.segments):
+                        if old[1] == prev.processed_ms:  # was open: same start, may extend
+                            assert any(r[2] == old[2] and r[0] == old[0] and r[1] >= old[1]
+                                       for r in _turns(up.segments))
+                        else:  # final
+                            assert old in _turns(up.segments)
                     prev = up
-                assert stream.feed([]).processed_ms == prev.processed_ms
+                assert prev.processed_ms > 0
                 final = stream.flush()
-                with pytest.raises(t.InvalidArgument):
-                    stream.feed(mix_pcm[:160])
+                for call in (lambda: stream.feed(mix_pcm[:160]), stream.flush):
+                    with pytest.raises(t.InvalidArgument):
+                        call()
     assert _turns(final.segments) == _turns(ref)
     assert final.processed_ms == len(mix_pcm) * 1000 // 16000
 
 
-def test_diarize_stream_reset_keeps_result(sortformer_model_path, mix_pcm):
-    opts = t.SortformerDiarizeOptions(preset="low_latency")
+def test_diarize_stream_survives_rejected_input(sortformer_model_path, mix_pcm):
+    # NaN / Inf feeds and a rejected run() leave the live stream untouched.
     with t.Model(sortformer_model_path, backend="cpu") as model, model.diarize_session() as d:
-        stream = d.stream(family=opts)
-        up = stream.feed(mix_pcm[:5 * 16000])
+        ref = _turns(d.run(mix_pcm, family=HIGH))
+        stream = d.stream(family=HIGH)
+        half = len(mix_pcm) // 2
+        up = stream.feed(mix_pcm[:half])
+        for bad in ([float("nan")] * 16, [float("inf")] * 16):
+            with pytest.raises(t.InvalidArgument):
+                stream.feed(bad)
+        with pytest.raises(t.InvalidArgument):
+            d.run([float("nan")] * 1600, family=HIGH)
+        assert stream.feed([]).processed_ms == up.processed_ms
+        stream.feed(mix_pcm[half:])
+        assert _turns(stream.flush().segments) == ref
+
+
+def test_diarize_stream_abort_ends_it(sortformer_model_path, mix_pcm):
+    import threading
+    low = t.SortformerDiarizeOptions(preset="low_latency")  # many chunks: an early abort is caught
+    with t.Model(sortformer_model_path, backend="cpu") as model, model.diarize_session() as d:
+        stream = d.stream(family=low)
+        timer = threading.Timer(0.05, d.cancel)
+        timer.start()
+        with pytest.raises(t.Aborted):
+            stream.feed(mix_pcm)
+        timer.join()
+        with pytest.raises(t.InvalidArgument):
+            stream.feed(mix_pcm[:160])
+
+
+def test_diarize_stream_reset_ends_stream(sortformer_model_path, mix_pcm):
+    with t.Model(sortformer_model_path, backend="cpu") as model, model.diarize_session() as d:
+        stream = d.stream(family=HIGH)
+        up = stream.feed(mix_pcm)
         assert up.segments and up.processed_ms > 0
         stream.reset()
+        stream.reset()  # idempotent
         with pytest.raises(t.InvalidArgument):
             stream.flush()
         with pytest.raises(t.InvalidArgument):
