@@ -165,7 +165,7 @@ void compress_spkcache(SortformerStreamState & st, const SortformerStreamParams 
 // Scratch for one streaming diarization forward, owned by whichever session
 // drives it: the sortformer session (standalone family) or the parakeet
 // session (multitalker bundle). compute_ctx is (re)created per chunk by
-// run_diar_streaming_core and freed by the destructor.
+// diar_stream_advance and freed by the destructor.
 struct DiarStreamScratch {
     ggml_context *     compute_ctx = nullptr;
     std::vector<float> pos_buf;
@@ -173,6 +173,8 @@ struct DiarStreamScratch {
 
     // Streaming scratch (AOSC/FIFO path).
     SortformerStreamState stream;
+    int                   chunk_stt = 0;      // mel frame where the next chunk starts
+    int                   chunk_idx = 0;      // chunks run since diar_stream_start
     std::vector<float>    chunk_mel_buf;      // [n_mels * M] mel window for Graph A
     std::vector<float>    chunk_embs_host;    // [T_diar * enc_d_model] pre_encode readback
     std::vector<float>    concat_host;        // [T_concat * enc_d_model] Graph B input
@@ -180,6 +182,24 @@ struct DiarStreamScratch {
 
     DiarStreamScratch() = default;
     ~DiarStreamScratch();
+};
+
+// Push-audio state of one DIARIZE stream (transcribe_diarize_stream_*).
+// The mel is computed incrementally from the PCM (normalize=none makes
+// frames independent) and kept time-major from the oldest frame the next
+// chunk window can reach; PCM is kept from where the next mel segment starts.
+struct SortformerPushStream {
+    SortformerStreamParams P;
+    std::vector<float>     pcm_tail;  // PCM from sample pcm_tail_base on
+    int64_t                pcm_tail_base = 0;
+    int64_t                pcm_received  = 0;
+    std::vector<float>     mel_tm;          // [mel_frames - mel_base, n_mels], time-major
+    int64_t                mel_base   = 0;  // absolute index of mel_tm's first frame
+    int64_t                mel_frames = 0;  // final mel frames so far (absolute)
+    std::vector<float>     seg_mel;         // scratch: one segment's mel
+    std::vector<float>     dump_probs;      // all frames, kept only when tensor dumping is on
+
+    void clear() { *this = SortformerPushStream{}; }
 };
 
 // Concrete DIARIZE session. The per-call compute context and multi-backend
@@ -192,6 +212,8 @@ struct SortformerSession final : public transcribe_diarize_session {
     // Streaming scratch (AOSC/FIFO path + rel-pos tables, shared with the
     // offline forward's pos_emb fill).
     DiarStreamScratch scratch;
+
+    SortformerPushStream push;
 };
 
 // ---- Embedded-diarizer surface (multitalker bundle) -------------------- //
@@ -226,6 +248,45 @@ transcribe_status fuse_embedded_diar_bn(SortformerEmbedded &    e,
                                         ggml_backend_t          backend,
                                         ggml_context **         out_ctx,
                                         ggml_backend_buffer_t * out_buffer);
+
+// Mel frames visible to the chunk driver: absolute frames [base, n_frames).
+// Row-major [n_mels, n_frames] (whole-clip mel, base 0) or time-major
+// [n_frames - base, n_mels] (the push stream's growing mel).
+struct DiarMelView {
+    const float * data       = nullptr;
+    int           n_mels     = 0;
+    int64_t       base       = 0;
+    int64_t       n_frames   = 0;
+    bool          time_major = false;
+};
+
+// Incremental AOSC/FIFO driver. diar_stream_start resets the AOSC state and
+// the chunk cursor; diar_stream_advance runs every chunk whose mel window is
+// available: with feat_len < 0 (audio still arriving) only full windows
+// (chunk + right context), with feat_len >= 0 (the clip's final mel length)
+// every remaining chunk with NeMo's end-of-audio truncation. Chunk preds are
+// appended to sc.stream.total_preds. A chunk's frames depend only on its
+// window and the state before it, so advancing as frames arrive and then once
+// with feat_len produces exactly the whole-mel result. The open-stream mode
+// requires the uniform cadence (P.feat_first_chunk == 0). abort_session is
+// polled per chunk when non-null. Defined in model.cpp.
+void              diar_stream_start(DiarStreamScratch & sc, int emb_dim);
+transcribe_status diar_stream_advance(DiarStreamScratch &                           sc,
+                                      const SortformerHParams &                     hp,
+                                      const transcribe::parakeet::ParakeetHParams & chp,
+                                      const transcribe::parakeet::ParakeetWeights & conformer,
+                                      const SortformerWeights &                     w,
+                                      const char *                                  backend,
+                                      ggml_backend_sched_t                          sched,
+                                      int                                           n_threads,
+                                      const SortformerStreamParams &                P,
+                                      const DiarMelView &                           mel,
+                                      int64_t                                       feat_len,
+                                      transcribe::SessionCore *                     abort_session);
+
+// Oldest mel frame the next chunk window can read (frames before it may be
+// dropped).
+int64_t diar_stream_keep_from(const DiarStreamScratch & sc, const SortformerStreamParams & P, int sub);
 
 // Full streaming AOSC/FIFO diarization forward over a precomputed mel
 // buffer (row-major [n_mels, n_frames]), on the caller's scheduler. On
