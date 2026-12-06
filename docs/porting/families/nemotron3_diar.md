@@ -1,6 +1,6 @@
 # Nemotron3 Diarization
 
-Status: ported, Stage 4 complete pending tolerance review (Stage 1 intake 2026-09-24; Stage 2 oracle, Stage 3 BF16 GGUF, Stage 4 C++ 2026-09-25; DIARIZE role + push-audio stream 2026-12-05)
+Status: Stages 1-7 complete (intake 2026-09-24; oracle, BF16 GGUF, C++ 2026-09-25; DIARIZE role + push-audio stream 2026-12-05; quants, bench, DER sweep 2026-12-06). Shipped matrix: **BF16 + F16 + Q8_0** (see "Quant policy").
 
 Intake signed off 2026-09-24: capability scope approved as drafted, with
 live push-audio diarization added as MUST PASS. Acceptance set = AMI Test
@@ -37,19 +37,20 @@ slot), taken by both run and stream begin. CLI: `transcribe-cli -m <gguf>
   dropped each feed.
 - **Batch**: the role has no multi-recording call; each recording is one run.
 
-Streaming cost, 92 s oracle fed in 100 ms pieces as fast as possible (Apple
-M1, default threads; compute time / audio time, mean and max per feed):
+Speed, 92 s 8-speaker oracle (`scripts/diar/bench.py`; RTF = compute / audio,
+lower is faster; stream = 100 ms feeds, max feed in brackets). Q8_0:
 
-| Preset | CPU | Metal |
-| --- | --- | --- |
-| low_latency (1.04 s) | 0.56x RT; 55 ms mean, 840 ms max | 0.14x RT; 13 ms mean, 153 ms max |
-| very_low_latency (0.64 s) | 0.83x RT; 83 ms mean, 744 ms max | 0.20x RT; 20 ms mean, 157 ms max |
-| ultra_low_latency (0.32 s) | 1.78x RT: falls behind | 0.41x RT; 41 ms mean, 165 ms max |
+| Preset | M4 Max CPU | M4 Max Metal | 4750U CPU | 4750U Vulkan | L40S CUDA |
+| --- | --- | --- | --- | --- | --- |
+| very_high_latency (30.4 s), run | 0.0080 | 0.0010 | 0.032 | 0.012 | 0.0009 |
+| low_latency (1.04 s), stream | 0.22 [271 ms] | 0.034 [39 ms] | 0.61 [723 ms] | 0.35 [548 ms] | 0.012 [9 ms] |
+| very_low_latency (0.64 s), stream | 0.34 [342 ms] | 0.047 [43 ms] | 0.90 [718 ms] | 0.51 [537 ms] | 0.016 [9 ms] |
+| ultra_low_latency (0.32 s), stream | 0.65 [269 ms] | 0.093 [39 ms] | 1.79 [731 ms] | 0.89 [657 ms] | 0.028 [9 ms] |
 
-Every chunk re-encodes the whole cache + FIFO (~540 frames), so cost per
-audio second grows as the chunk shrinks. Live on this CPU: low_latency
-keeps up, very_low_latency barely, ultra_low_latency does not; Metal keeps up
-at every preset.
+Every chunk re-encodes the whole cache + FIFO (~540 frames), so cost per audio
+second grows as the chunk shrinks. All keep up live except ultra_low_latency on
+the 4750U CPU (1.79x); Metal small-chunk cells vary ~+-30% between runs.
+Per-rig detail and memory: `docs/models/Nemotron-3-Diarization.md`.
 
 ## Model
 
@@ -173,10 +174,27 @@ uv run scripts/diar/score_der.py --manifest samples/diar/$DS.manifest.jsonl \
   --pred-dir reports/diar/pred/$V-BF16-$DS-$P --out reports/diar/$V-BF16.$DS.$P.score.json
 ```
 
-Benchmarks:
+Quants and DER sweep (Stages 5, 7; CUDA cells on Modal, volume `n3d-diar` holds GGUFs + audio):
 
 ```bash
-TODO
+uv run scripts/quantize-all.py models/$V/$V-BF16.gguf          # -> F16, Q8_0 (FAMILY_PRESETS)
+uv run --with modal modal run scripts/diar/modal_nemotron3_diar_cpp.py::main \
+  --manifest samples/diar/$DS.manifest.jsonl --gguf $V-Q8_0.gguf --preset low_latency \
+  --pred-dir reports/diar/pred/$V-Q8_0-cuda-$DS-low_latency
+uv run --project scripts/envs/nemotron3_diar scripts/diar/run_cpp_nemotron3_diar.py --reuse-probs \
+  --manifest samples/diar/$DS.manifest.jsonl --gguf models/$V/$V-Q8_0.gguf --preset low_latency \
+  --pred-dir reports/diar/pred/$V-Q8_0-cuda-$DS-low_latency --out reports/diar/$V-Q8_0-cuda.$DS.low_latency.jsonl
+```
+
+Benchmarks (transcribe-bench is ASR-only; `scripts/diar/bench.py` drives the DIARIZE role):
+
+```bash
+uv run scripts/diar/bench.py --variant $V --library build-shared/src/libtranscribe.dylib   # publication cells
+S=nemotron3-diar-8spk-mix
+uv run scripts/diar/bench.py --variant $V --library build-shared/src/libtranscribe.dylib --quants Q8_0 \
+  --backends cpu,metal --samples $S,$S@low_latency-100ms,$S@ultra_low_latency-100ms --name n3d-presets
+uv run --with modal modal run scripts/diar/modal_nemotron3_diar_cpp.py::bench --samples jfk,dots   # L40S
+uv run scripts/bench/memory.py --models $V --quants BF16,F16,Q8_0 --samples $S --backend cpu -- --diar-preset low_latency
 ```
 
 ## Capability Validation
@@ -246,6 +264,41 @@ active channels, and authored speakers A..H map to channels 0..7 in arrival
 order; returning speakers keep their channel. uk-long.wav was rejected as
 speaker H because the reference merges it into speaker E's channel.
 
+## Quant policy (Stage 7)
+
+Shipped: **BF16 (reference) + F16 + Q8_0** (`FAMILY_PRESETS["nemotron3_diar"]`).
+K tiers withdrawn: Q4_K_M costs ~+0.24pp DER / +0.4pp JER on AMI on every
+backend and preset; Q6_K / Q5_K_M move 2-4x more meetings than Q8_0, run
+1.6-1.8x slower than Q8_0 on CPU and save only 24-34 MB.
+
+CPU path: BF16 / F16 weights are upcast to F32 at load (exact; F16 scores
+identically to BF16), quantized types run natively. Q8_0 holds DER on CPU and
+uses ~2.8x less RAM than the F32 upcast (266 vs 732 MB peak RSS on M4 Max).
+
+DER / JER (%), forced-alignment RTTMs, collar 0, overlap scored, onset/offset 0.5.
+very_high_latency on CPU (Apple arm64); low_latency on CUDA (L40S).
+"moved" = meetings whose DER moved >= 1pp / >= 3pp vs BF16 on the same backend
+(96 = AMI 16 + NOTSOFAR 80, very_high_latency CPU).
+
+| Quant | Size | AMI VHL | NOTSOFAR VHL (80) | NOTSOFAR 5+ spk (45) | AMI LL (CUDA) | NOTSOFAR LL (CUDA) | Moved |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| NeMo ref | | 9.212 / 12.886 | 9.85 / 12.81 | 12.14 / 15.86 | 9.529 / 13.104 | | |
+| BF16 | 199 MB | 9.212 / 12.886 | 9.853 / 12.809 | 12.135 / 15.857 | 9.485 / 13.038 | 11.069 / 15.016 | - |
+| F16 | 201 MB | 9.212 / 12.886 | 9.853 / 12.809 | 12.135 / 15.857 | 9.510 / 12.924 | 11.192 / 15.284 | 0 / 0 |
+| Q8_0 | 109 MB | 9.221 / 12.898 | 9.778 / 12.639 | 12.045 / 15.617 | 9.479 / 12.889 | 11.205 / 15.351 | 5 / 1 |
+| Q6_K | 85 MB | 9.307 / 13.107 | 9.970 / 12.886 | 12.256 / 15.892 | 9.555 / 13.270 | 11.565 / 15.819 | 11 / 2 |
+| Q5_K_M | 75 MB | 9.274 / 12.916 | 9.241 / 11.730 | 11.281 / 14.280 | 9.584 / 13.177 | 10.446 / 13.615 | 20 / 6 |
+| Q4_K_M | 64 MB | 9.448 / 13.283 | 9.921 / 12.327 | 12.108 / 15.003 | 9.761 / 13.515 | 11.293 / 14.940 | 22 / 7 |
+
+Backend noise for scale: BF16 on CUDA vs CPU moves 3 / 1 meetings (AMI 9.208,
+NOTSOFAR 9.766). Single NOTSOFAR meetings swing up to ~14pp on any perturbation
+(a near-tie cache pick flips), in both directions, so NOTSOFAR aggregates move
++-0.6pp per tier and AMI is the discriminating set. Q5_K_M's lower NOTSOFAR DER
+is fewer false alarms on the crosstalk mix, not a better model (AMI is worse).
+Largest Q8_0 move: MTG_32092 10.7 -> 13.8 (CPU). Lower-latency presets, AMI CUDA:
+very_low_latency BF16 / F16 / Q8_0 9.619 / 9.602 / 9.669; ultra_low_latency
+9.983 / 10.036 / 10.052.
+
 ## Notes
 
 ### Stage 4 (C++ port) notes
@@ -256,7 +309,6 @@ speaker H because the reference merges it into speaker E's channel.
 - **Residual divergence is fp32 GEMM noise, not a bug.** ~3e-6 input noise can move a near-tied boundary score across a ~1e-5 gap and flip one pick, after which the run differs (6 of 96 acceptance meetings at 30.4 s; the 0.64 s oracle unforced). NeMo run with different thread counts shows the same 1e-5 noise. Tensor validation therefore injects the reference's picks (forced-picks gate, like reference-mel injection) and gates selection by replay and end to end by DER/JER.
 - Input / memory contract (`docs/input-limits.md`, bucket 1): no length cap, per-step compute/memory bounded by spkcache + FIFO + chunk + lookahead; a run stores the clip's mel and 10 ms probs; a stream keeps neither. Input under one hop (160 samples) is an empty OK result (NeMo: 0 frames). Short clips match NeMo to ~1e-7 (160 / 400 / 8000 samples). Abort is polled per chunk (`TRANSCRIBE_ERR_ABORTED`). Pinned in `nemotron3_diar_diarize_unit`.
 - Frames: NeMo emits floor(n / 160) mel frames (1,471,999 samples -> 9199), not ceil; the driver consumes exactly those, so run and stream flush return NeMo's frame count.
-- Throughput (CPU, M4 Max, 12 threads): 30.4 s preset RTF ~0.02; 1.04 s preset RTF ~0.40 (every 0.72 s chunk re-encodes ~540 cache+FIFO+chunk frames through 31 layers). NeMo's CPU reference: RTF 0.25 at 1.04 s. Stage 6 owns tuning.
 - Validation hooks (not compile-gated, following the sortformer precedent so `validate.py` works on a normal build; dump-only ones are inert without `TRANSCRIBE_DUMP_DIR`): see `docs/environment-variables.md` (`TRANSCRIBE_NEMOTRON3_DIAR_*`).
 
 - Intake: `reports/porting/nemotron3_diar/Nemotron-3-Diarization/intake.json` (the `known_risks` list there is the authoritative risk inventory).

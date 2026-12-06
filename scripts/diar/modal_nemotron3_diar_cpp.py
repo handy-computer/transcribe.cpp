@@ -98,7 +98,7 @@ def run_meeting(uri: str, wav: str, gguf: str, preset: str) -> dict:
 
 
 @app.function(image=bench_image, gpu=GPU, volumes={"/data": vol}, timeout=3600)
-def bench_cells(quants: str, samples: str, iters: int, warmup: int) -> dict:
+def bench_cells(quants: str, samples: str, iters: int, warmup: int, name: str) -> dict:
     variant = "Nemotron-3-Diarization"
     mdir = Path("/repo/models") / variant
     mdir.mkdir(parents=True, exist_ok=True)
@@ -109,15 +109,16 @@ def bench_cells(quants: str, samples: str, iters: int, warmup: int) -> dict:
                          capture_output=True, text=True, check=False).stdout.strip()
     res = subprocess.run(["python", "/repo/scripts/diar/bench.py", "--variant", variant, "--library", str(lib),
                           "--quants", quants, "--backends", "cuda", "--samples", samples,
-                          "--iters", str(iters), "--warmup", str(warmup), "--name", f"n3d-cuda-{gpu}"],
+                          "--iters", str(iters), "--warmup", str(warmup), "--name", name],
                          cwd="/repo", capture_output=True, text=True, check=False)
     reports = {str(p.relative_to("/repo")): p.read_text() for p in Path("/repo/reports/perf").rglob("*.json")}
     return {"log": res.stdout[-6000:] + res.stderr[-3000:], "reports": reports, "gpu": gpu}
 
 
 @app.local_entrypoint()
-def bench(quants: str = "BF16,F16,Q8_0", samples: str = "jfk,dots", iters: int = 3, warmup: int = 1):
-    r = bench_cells.remote(quants, samples, iters, warmup)
+def bench(quants: str = "BF16,F16,Q8_0", samples: str = "jfk,dots", iters: int = 3, warmup: int = 1,
+          name: str = "n3d-cuda"):
+    r = bench_cells.remote(quants, samples, iters, warmup, name)
     print(r["log"])
     for rel, text in r["reports"].items():
         out = REPO / "reports" / "perf" / f"modal-{r['gpu'].lower().replace(' ', '-')}" / Path(rel).name
