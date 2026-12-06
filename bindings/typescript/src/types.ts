@@ -335,11 +335,8 @@ export interface DiarizeFeedOptions {
 }
 
 /**
- * Every speaker turn since a diarization stream began (DiarizeStream.feed /
- * flush). processedMs is the audio covered by final output: during a stream a
- * turn with t1Ms === processedMs is still in progress and may extend on later
- * feeds; every other turn is final. After flush every turn is closed,
- * processedMs is the clip length and segments equal a run over the same audio.
+ * Every turn since a diarization stream began. A turn with t1Ms === processedMs
+ * is still open; the rest are final. After flush all are closed and equal a run.
  */
 export interface DiarizeUpdate {
   segments: SpeakerSegment[];

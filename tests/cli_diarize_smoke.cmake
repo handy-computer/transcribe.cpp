@@ -1,8 +1,7 @@
 # transcribe-cli routes a DIARIZE model to the diarize path and prints speaker
 # segments for the 2-speaker oracle mix, writes them with -o, honours --repeat,
-# refuses --batch, and with --stream-chunk-ms (at a --diar-preset) prints
-# updates and writes the same segments as the run. Gated on
-# TRANSCRIBE_SORTFORMER_GGUF (reported as skipped).
+# refuses --batch, and with --stream-chunk-ms writes the run's segments.
+# Gated on TRANSCRIBE_SORTFORMER_GGUF (reported as skipped).
 
 if("$ENV{TRANSCRIBE_SORTFORMER_GGUF}" STREQUAL "")
     message("SKIP: TRANSCRIBE_SORTFORMER_GGUF not set")

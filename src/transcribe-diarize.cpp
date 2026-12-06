@@ -83,8 +83,8 @@ void end_stream(transcribe_diarize_session * s, const transcribe::DiarizeOps * o
     s->stream_segments.reset();
 }
 
-// After validation, a failed stream call (including an exception) clears the
-// result and ends the stream. Cleanup itself must not escape the ABI.
+// A stream call that fails past validation (or throws) clears the result and
+// ends the stream.
 struct StreamFailureGuard {
     transcribe_diarize_session *   session;
     const transcribe::DiarizeOps * ops;
@@ -98,7 +98,6 @@ struct StreamFailureGuard {
     }
 };
 
-// Fold a family delta into the live stream and publish the snapshot.
 void publish_delta(transcribe_diarize_session * s, const transcribe::DiarizeProbs & delta) {
     s->stream_segments.push(delta.probs.data(), delta.n_frames, delta.n_speakers, delta.frame_ms);
     std::vector<transcribe::SpeakerSegmentEntry> rows;

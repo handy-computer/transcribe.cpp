@@ -1,7 +1,6 @@
 // sortformer_diarize_unit.cpp - Sortformer on the DIARIZE role, against a
 // real GGUF (TRANSCRIBE_SORTFORMER_GGUF; RC 77 skip when unset): golden run
-// segments, and the push-audio stream (flush == run bit-exact on CPU at every
-// preset and piece size, open / closed turn invariants, lag, lifecycle).
+// segments; stream == run on CPU at every preset and piece size; lifecycle.
 
 #include "test-env.h"
 #include "transcribe.h"
@@ -83,8 +82,7 @@ transcribe_diarize_result get_result(const transcribe_diarize_session * s) {
     return r;
 }
 
-// (chunk + right context) in ms per preset: the stream's lag bound, plus the
-// 16 ms half STFT window a mel frame waits for.
+// Lag bound: chunk + right context, plus the 16 ms half STFT window.
 int64_t max_lag_ms(transcribe_sortformer_preset preset) {
     switch (preset) {
         case TRANSCRIBE_SORTFORMER_PRESET_VERY_HIGH_LATENCY:
@@ -98,10 +96,8 @@ int64_t max_lag_ms(transcribe_sortformer_preset preset) {
     }
 }
 
-// Stream pcm in `piece`-sample feeds and flush. Checks after every feed that
-// processed_ms only grows and lags by at most the preset's bound, that turns
-// closed earlier never change, and that an open turn (t1 == processed_ms)
-// keeps its start and only extends.
+// Streams in `piece`-sample feeds, checking per feed: processed_ms monotonic
+// and within the lag bound, closed turns unchanged, open turns only extend.
 std::vector<Row> stream(transcribe_diarize_session * s,
                         const std::vector<float> &   pcm,
                         transcribe_sortformer_preset preset,
@@ -160,7 +156,6 @@ void test_stream(transcribe_model * model, const std::vector<float> & pcm) {
     CHECK(transcribe_diarize_session_init(model, nullptr, &run_s) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_session_init(model, nullptr, &st_s) == TRANSCRIBE_OK);
 
-    // flush == run, bit-exact (same rows), at every preset and piece size.
     const transcribe_sortformer_preset presets[] = {
         TRANSCRIBE_SORTFORMER_PRESET_DEFAULT,
         TRANSCRIBE_SORTFORMER_PRESET_VERY_HIGH_LATENCY,
@@ -186,7 +181,6 @@ void test_stream(transcribe_model * model, const std::vector<float> & pcm) {
               diarize(run_s, odd, TRANSCRIBE_SORTFORMER_PRESET_LOW_LATENCY));
     }
 
-    // Lifecycle. No live stream: feed / flush are INVALID_ARG.
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(transcribe_diarize_stream_flush(st_s) == TRANSCRIBE_ERR_INVALID_ARG);
 
@@ -197,7 +191,6 @@ void test_stream(transcribe_model * model, const std::vector<float> & pcm) {
     CHECK(transcribe_diarize_stream_begin(st_s, &bad_dp) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(transcribe_diarize_n_segments(st_s) == n_before && n_before > 0);
 
-    // Invalid input leaves the live stream and the result untouched.
     transcribe_sortformer_diarize_ext ext;
     transcribe_diarize_params         dp = preset_params(ext, TRANSCRIBE_SORTFORMER_PRESET_LOW_LATENCY);
     CHECK(transcribe_diarize_stream_begin(st_s, &dp) == TRANSCRIBE_OK);
@@ -211,26 +204,22 @@ void test_stream(transcribe_model * model, const std::vector<float> & pcm) {
     CHECK(transcribe_diarize_stream_feed(st_s, nullptr, 160) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), -5) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(get_result(st_s).processed_ms == mid.processed_ms && get_result(st_s).n_segments == mid.n_segments);
-    // ... and the stream continues to the same final result.
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data() + 5 * 16000, static_cast<int>(pcm.size()) - 5 * 16000) ==
           TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_flush(st_s) == TRANSCRIBE_OK);
     CHECK(diarize_rows(st_s) == diarize(run_s, pcm, TRANSCRIBE_SORTFORMER_PRESET_LOW_LATENCY));
 
-    // Reset keeps the result and ends the stream.
     CHECK(transcribe_diarize_stream_begin(st_s, &dp) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 5 * 16000) == TRANSCRIBE_OK);
     transcribe_diarize_stream_reset(st_s);
     CHECK(get_result(st_s).processed_ms == mid.processed_ms && get_result(st_s).n_segments == mid.n_segments);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
 
-    // run ends a live stream.
     CHECK(transcribe_diarize_stream_begin(st_s, &dp) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 16000) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_run(st_s, pcm.data(), static_cast<int>(pcm.size()), &dp) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
 
-    // Abort ends the stream and clears the result.
     transcribe_diarize_set_abort_callback(st_s, abort_cb, nullptr);
     CHECK(transcribe_diarize_stream_begin(st_s, &dp) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 3 * 16000) == TRANSCRIBE_OK);
@@ -240,8 +229,7 @@ void test_stream(transcribe_model * model, const std::vector<float> & pcm) {
     CHECK(transcribe_diarize_n_segments(st_s) == 0 && get_result(st_s).processed_ms == 0);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
 
-    // Audio too short for two mel frames: run rejects it, a stream flushes
-    // to no segments.
+    // Under one hop: run rejects it, a stream flushes to no segments.
     CHECK(transcribe_diarize_stream_begin(st_s, &dp) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(st_s, pcm.data(), 100) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_flush(st_s) == TRANSCRIBE_OK);

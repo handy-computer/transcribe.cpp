@@ -95,13 +95,10 @@ point used for the DER numbers above; `LOW_LATENCY` (~1 s lookahead) is
 the real-time point and costs substantially more compute per audio
 second (many small windows).
 
-For live audio, `transcribe_diarize_stream_begin` / `_feed` / `_flush`
-take PCM in pieces of any size and return the turns so far, at most
-1.04 s + 16 ms behind the audio at `LOW_LATENCY`; after flush the turns
-equal a run on the same audio ([docs/diarize.md](../diarize.md); CLI:
-`--diar-preset low_latency --stream-chunk-ms 100`). Fed at real-time pace
-on an Apple M1, `LOW_LATENCY` takes about 185 ms per 480 ms chunk on Metal
-(keeps up) and about 490 ms on the 8-core CPU (just short of real time).
+Live audio streams through `transcribe_diarize_stream_*`
+([docs/diarize.md](../diarize.md); CLI `--stream-chunk-ms 100`), at most
+1.06 s behind at `LOW_LATENCY`. On an Apple M1 a 480 ms chunk takes ~185 ms
+on Metal and ~490 ms on the 8-core CPU (just short of real time).
 
 ## Performance
 
@@ -158,8 +155,7 @@ full 39-minute AMI meeting (87 compression calls).
   label-swap events on the 16-meeting acceptance set.
 - **`LOW_LATENCY` is compute-heavy on CPU** (~1.2x realtime on Apple M4;
   the 0.5 s chunks rebuild the compute graph often). Use Metal or a
-  higher-latency preset for offline files; for live streams on a CPU-only
-  machine, measure first (an M1 CPU falls slightly behind real time).
+  higher-latency preset for offline files.
 - **No batch mode**: run one file per call (`transcribe-cli --batch` is
   ASR-only).
 

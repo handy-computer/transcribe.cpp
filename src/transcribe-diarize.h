@@ -14,12 +14,8 @@
 
 namespace transcribe {
 
-// Incremental probs -> speaker segments. Frames arrive in order through push;
-// a speaker's turn is a contiguous run of frames with p > 0.5. snapshot lists
-// every turn so far speaker-major and time-ordered (speaker_id 1-based,
-// p = NaN); a turn still open ends at the last pushed frame. close ends every
-// open turn there. Run (push all, close) and stream (push per feed, close at
-// flush) share this, so they produce identical rows for identical frames.
+// Incremental probs -> speaker turns (runs of p > 0.5 per speaker). Shared by
+// run and stream so both give identical rows; open turns end at the last frame.
 struct DiarizeSegmentBuilder {
     int                                           n_speakers = 0;
     double                                        frame_ms   = 0.0;
@@ -28,11 +24,9 @@ struct DiarizeSegmentBuilder {
     std::vector<std::vector<SpeakerSegmentEntry>> closed;      // per speaker
 
     void    reset();
-    // probs is row-major [n, n_spk]. The first push fixes n_spk / ms;
-    // later pushes must repeat them.
+    // probs: row-major [n, n_spk]; the first push fixes n_spk and ms.
     void    push(const float * probs, int n, int n_spk, double ms);
     void    close();
-    // Appends to out.
     void    snapshot(std::vector<SpeakerSegmentEntry> & out) const;
     int64_t end_ms() const;  // llround(n_frames * frame_ms)
 };
@@ -51,10 +45,8 @@ struct transcribe_diarize_session : transcribe::SessionCore {
 
 namespace transcribe {
 
-// Family output: probs is row-major [n_frames, n_speakers]. For run it covers
-// the whole clip; for stream feed / flush it holds only the frames that became
-// final during the call (n_frames may be 0; n_speakers and frame_ms are always
-// set).
+// Family output, row-major [n_frames, n_speakers]: the whole clip for run, the
+// frames that became final for a feed / flush (n_speakers, frame_ms always set).
 struct DiarizeProbs {
     std::vector<float> probs;
     int                n_frames   = 0;
@@ -74,15 +66,9 @@ struct DiarizeOps {
                              const transcribe_diarize_params * params,
                              DiarizeProbs &                    out);
 
-    // Streaming (all four or none; info.supports_streaming is true exactly
-    // when they are set). The dispatcher validates params and input, owns the
-    // live / not-live state and calls stream_reset after a flush or failure.
-    //   stream_begin: start a fresh stream with params (validated).
-    //   stream_feed:  append finite PCM (n_samples >= 0) and run every chunk
-    //                 whose window is complete; delta = the new final frames.
-    //   stream_flush: end-of-audio rules; delta = the remaining frames, so all
-    //                 deltas together equal run's probs on the same audio.
-    //   stream_reset: drop the stream's state. Must not fail.
+    // Streaming: all four or none (= supports_streaming). Inputs are validated;
+    // the deltas of all feeds and the flush together equal run's probs.
+    // stream_reset must not fail.
     transcribe_status (*stream_begin)(transcribe_diarize_session * session, const transcribe_diarize_params * params);
     transcribe_status (*stream_feed)(transcribe_diarize_session * session,
                                      const float *                pcm,

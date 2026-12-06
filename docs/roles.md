@@ -25,9 +25,8 @@ Every role follows the same rules:
 - **Input.** 16 kHz mono float32 PCM; NaN / Inf is `INVALID_ARG`.
 - **Results** are copied out and replaced by the next run; malformed input
   is rejected before the previous result is touched.
-- **Streams** (DIARIZE, VAD, TURN) are session state: a stream holds no lock
-  between calls, and each feed or flush is one compute. ASR streams are
-  described in `include/transcribe.h`.
+- **Streams** (DIARIZE, VAD, TURN) are session state: no lock is held between
+  calls; each feed or flush is one compute.
 
 ASR models that attribute speakers inside a transcript (granite, moss,
 multitalker parakeet) keep `transcribe_run_params::diarize` and stay ASR.

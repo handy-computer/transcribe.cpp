@@ -184,10 +184,8 @@ struct DiarStreamScratch {
     ~DiarStreamScratch();
 };
 
-// Push-audio state of one DIARIZE stream (transcribe_diarize_stream_*).
-// The mel is computed incrementally from the PCM (normalize=none makes
-// frames independent) and kept time-major from the oldest frame the next
-// chunk window can reach; PCM is kept from where the next mel segment starts.
+// One DIARIZE stream: the PCM from the next mel segment's start and the mel
+// (time-major) from the oldest frame the next chunk window reads.
 struct SortformerPushStream {
     SortformerStreamParams P;
     std::vector<float>     pcm_tail;  // PCM from sample pcm_tail_base on
@@ -197,7 +195,7 @@ struct SortformerPushStream {
     int64_t                mel_base   = 0;  // absolute index of mel_tm's first frame
     int64_t                mel_frames = 0;  // final mel frames so far (absolute)
     std::vector<float>     seg_mel;         // scratch: one segment's mel
-    std::vector<float>     dump_probs;      // all frames, kept only when tensor dumping is on
+    std::vector<float>     dump_probs;      // only when tensor dumping is on
 
     void clear() { *this = SortformerPushStream{}; }
 };
@@ -249,9 +247,8 @@ transcribe_status fuse_embedded_diar_bn(SortformerEmbedded &    e,
                                         ggml_context **         out_ctx,
                                         ggml_backend_buffer_t * out_buffer);
 
-// Mel frames visible to the chunk driver: absolute frames [base, n_frames).
-// Row-major [n_mels, n_frames] (whole-clip mel, base 0) or time-major
-// [n_frames - base, n_mels] (the push stream's growing mel).
+// Absolute mel frames [base, n_frames): row-major [n_mels, n_frames] (whole
+// clip) or time-major [n_frames - base, n_mels] (stream).
 struct DiarMelView {
     const float * data       = nullptr;
     int           n_mels     = 0;
@@ -260,16 +257,10 @@ struct DiarMelView {
     bool          time_major = false;
 };
 
-// Incremental AOSC/FIFO driver. diar_stream_start resets the AOSC state and
-// the chunk cursor; diar_stream_advance runs every chunk whose mel window is
-// available: with feat_len < 0 (audio still arriving) only full windows
-// (chunk + right context), with feat_len >= 0 (the clip's final mel length)
-// every remaining chunk with NeMo's end-of-audio truncation. Chunk preds are
-// appended to sc.stream.total_preds. A chunk's frames depend only on its
-// window and the state before it, so advancing as frames arrive and then once
-// with feat_len produces exactly the whole-mel result. The open-stream mode
-// requires the uniform cadence (P.feat_first_chunk == 0). abort_session is
-// polled per chunk when non-null. Defined in model.cpp.
+// Incremental AOSC/FIFO driver: advance runs every chunk whose window is
+// available (feat_len < 0: full windows only; else the rest with end-of-audio
+// truncation), appending to sc.stream.total_preds. Advancing piecewise equals
+// one whole-mel pass. Open streams need P.feat_first_chunk == 0.
 void              diar_stream_start(DiarStreamScratch & sc, int emb_dim);
 transcribe_status diar_stream_advance(DiarStreamScratch &                           sc,
                                       const SortformerHParams &                     hp,
@@ -284,8 +275,7 @@ transcribe_status diar_stream_advance(DiarStreamScratch &                       
                                       int64_t                                       feat_len,
                                       transcribe::SessionCore *                     abort_session);
 
-// Oldest mel frame the next chunk window can read (frames before it may be
-// dropped).
+// Oldest mel frame the next chunk window reads.
 int64_t diar_stream_keep_from(const DiarStreamScratch & sc, const SortformerStreamParams & P, int sub);
 
 // Full streaming AOSC/FIFO diarization forward over a precomputed mel

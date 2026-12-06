@@ -637,8 +637,7 @@ def test_diarize_run_busy_while_stream_active(fake, native, monkeypatch):
 
 
 def test_diarize_stream_busy_while_stream_active(fake, native, monkeypatch):
-    # A diarize stream is session state, not the lease: begin / feed / flush
-    # raise Busy under an ASR stream lease, reset never does.
+    # Under an ASR lease begin / feed / flush raise Busy, reset never does.
     m = fake.model()
     s, d = fake.session(m), fake.session(m, cls=t.DiarizeSession)
     calls: list = []
@@ -675,8 +674,7 @@ def test_diarize_stream_not_implemented(fake, monkeypatch):
 
 
 def test_diarize_rejected_run_keeps_the_stream(fake, monkeypatch):
-    # A run the library rejects before touching anything (INVALID_ARG) does
-    # not end the binding's stream object; one that got past validation does.
+    # A run rejected at validation keeps the stream object; one past it ends it.
     m = fake.model()
     d = fake.session(m, cls=t.DiarizeSession)
     status = {"run": _generated.TRANSCRIBE_ERR_INVALID_ARG}
@@ -697,9 +695,7 @@ def test_diarize_rejected_run_keeps_the_stream(fake, monkeypatch):
 
 
 def test_diarize_stale_stream_rejected(fake, monkeypatch):
-    # A newer stream or a run on the session ends an older DiarizeStream
-    # object: its feed / flush raise before the native call, its reset does
-    # not touch the newer stream.
+    # A newer stream or run ends an older stream object without native calls.
     m = fake.model()
     d = fake.session(m, cls=t.DiarizeSession)
     calls: list = []

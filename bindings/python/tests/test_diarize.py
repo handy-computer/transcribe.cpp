@@ -84,9 +84,8 @@ def test_diarize_session_keeps_model_alive(sortformer_model_path, mix_pcm):
         d.run(mix_pcm)
 
 
-# The exact CPU flush == run checks (every preset, 1-sample to whole-file
-# pieces) are in tests/sortformer_diarize_unit.cpp; these check the binding
-# round trip on the cheap high_latency preset (one mid-stream chunk on the clip).
+# Exact flush == run per preset is in tests/sortformer_diarize_unit.cpp; here
+# the binding round trip on the cheap high_latency preset.
 HIGH = t.SortformerDiarizeOptions(preset="high_latency")
 
 

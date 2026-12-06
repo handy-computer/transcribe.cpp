@@ -728,26 +728,19 @@ static transcribe_status run_offline_forward(SortformerSession * pc, SortformerM
     return TRANSCRIBE_OK;
 }
 
-// ---- Streaming AOSC/FIFO forward (the product path) ----
-//
-// Chunks the mel per NeMo's streaming_feat_loader, runs Graph A (pre_encode)
-// then Graph B (blocks + proj + transformer + head) over the
-// [spkcache|fifo|chunk] concat, and drives the host streaming_update_sync /
-// _compress_spkcache state machine. Accumulates the chunk probs in
-// sc.stream.total_preds. Family-agnostic: also driven by the parakeet
-// multitalker bundle path.
+// ---- Streaming AOSC/FIFO forward (the product path; also multitalker) ----
+// Per chunk (NeMo streaming_feat_loader): Graph A pre_encode, Graph B over
+// [spkcache|fifo|chunk], then the host streaming_update_sync.
 
 namespace {
 
-// Geometry of the next chunk: mel window [win_lo, win_hi), the chunk's new
-// frames end at `end`, lc / rc diar frames of context, drop pre-encode
-// outputs to discard (external cadence only).
+// Mel window [win_lo, win_hi); new frames end at `end`; lc / rc in diar
+// frames; drop = pre-encode outputs to discard (external cadence).
 struct DiarChunkGeom {
     int win_lo = 0, win_hi = 0, end = 0, lc = 0, rc = 0, drop = 0;
 };
 
-// Whether the next chunk can run. feat_len < 0: audio still arriving, run only
-// a complete window within the n_avail mel frames available.
+// feat_len < 0 (audio still arriving): only a full window within n_avail.
 bool diar_next_chunk(const DiarStreamScratch &      sc,
                      const SortformerStreamParams & P,
                      int                            sub,
@@ -803,7 +796,6 @@ bool diar_next_chunk(const DiarStreamScratch &      sc,
     return true;
 }
 
-// Copy mel window [win_lo, win_hi) into dst as row-major [n_mels, M].
 void copy_mel_window(const DiarMelView & mel, int win_lo, int win_hi, std::vector<float> & dst) {
     const int M = win_hi - win_lo;
     dst.resize(static_cast<size_t>(mel.n_mels) * M);
@@ -898,7 +890,6 @@ transcribe_status diar_stream_advance(DiarStreamScratch &            sc,
         }
         int T_diar = static_cast<int>(A.out->ne[1]);
 
-        // ggml ne=[M, n_mels] -> offset mel*M + col.
         copy_mel_window(mel, g.win_lo, g.win_hi, sc.chunk_mel_buf);
 
         ggml_backend_sched_reset(sched);
@@ -980,7 +971,6 @@ transcribe_status diar_stream_advance(DiarStreamScratch &            sc,
     return TRANSCRIBE_OK;
 }
 
-// Whole-mel wrapper (run and the multitalker bundle).
 transcribe_status run_diar_streaming_core(DiarStreamScratch &            sc,
                                           const SortformerHParams &      hp,
                                           const pk::ParakeetHParams &    chp,
@@ -1155,8 +1145,6 @@ double diar_frame_ms(const SortformerHParams & hp) {
     return 1000.0 * static_cast<double>(hp.frame_hop) / static_cast<double>(hp.fe_sample_rate);
 }
 
-// Append frames [first, first + n) of a row-major [n_mels, stride] segment
-// mel (column col0 = frame `first`) to the time-major stream mel.
 void append_mel(SortformerPushStream & ps, const std::vector<float> & seg, int n_mels, int stride, int col0, int n) {
     const size_t old = ps.mel_tm.size();
     ps.mel_tm.resize(old + static_cast<size_t>(n) * n_mels);
@@ -1169,15 +1157,10 @@ void append_mel(SortformerPushStream & ps, const std::vector<float> & seg, int n
     ps.mel_frames += n;
 }
 
-// Compute every mel frame that is final given the PCM received so far and
-// append it. Frame t's STFT window covers samples [t*hop - n_fft/2,
-// t*hop + n_fft/2), so it is final once t*hop + n_fft/2 samples arrived; at
-// the end of audio every frame is (the centered STFT zero-pads), and NeMo's
-// ceil(n / hop) framing adds one zeroed frame past floor(n / hop) when n is
-// not a multiple of hop. Frames come from a PCM segment starting 2 hops
-// before the first new frame, so the window and the pre-emphasis predecessor
-// of every new frame lie inside it: with normalize=none frames are
-// independent, so this equals the whole-clip mel.
+// Append every mel frame that is final (frame t needs samples up to
+// t*hop + n_fft/2). normalize=none makes frames independent, and a segment
+// starting 2 hops early holds each new frame's window and pre-emphasis input,
+// so this equals the whole-clip mel.
 transcribe_status stream_mel(SortformerSession * pc, SortformerModel * pm, bool final_) {
     SortformerPushStream &    ps  = pc->push;
     const SortformerHParams & hp  = pm->hparams;
@@ -1210,7 +1193,6 @@ transcribe_status stream_mel(SortformerSession * pc, SortformerModel * pm, bool 
         ps.mel_tm.resize(ps.mel_tm.size() + static_cast<size_t>(hp.fe_num_mels), 0.0f);
         ps.mel_frames += 1;
     }
-    // Keep PCM from the next segment start.
     const int64_t next_s0 = std::max<int64_t>(0, (ps.mel_frames - 2) * hop);
     if (!final_ && next_s0 > ps.pcm_tail_base) {
         ps.pcm_tail.erase(ps.pcm_tail.begin(), ps.pcm_tail.begin() + (next_s0 - ps.pcm_tail_base));
@@ -1219,8 +1201,7 @@ transcribe_status stream_mel(SortformerSession * pc, SortformerModel * pm, bool 
     return TRANSCRIBE_OK;
 }
 
-// Run every runnable chunk (feat_len < 0: audio still arriving), then drop
-// the mel the next window no longer reaches.
+// Run the ready chunks, then drop the mel the next window no longer reaches.
 transcribe_status stream_advance(SortformerSession * pc, SortformerModel * pm, int64_t feat_len) {
     SortformerPushStream & ps = pc->push;
     if (const transcribe_status st = ensure_sched(pc, pm); st != TRANSCRIBE_OK) {
@@ -1248,8 +1229,7 @@ transcribe_status stream_advance(SortformerSession * pc, SortformerModel * pm, i
     return TRANSCRIBE_OK;
 }
 
-// Hand the chunk frames accumulated since the last call to the dispatcher,
-// at most up to frame `limit` overall, and drop them from the AOSC state.
+// New chunk frames (up to absolute frame `limit`) -> delta; not retained.
 void take_delta(SortformerSession * pc, const SortformerModel * pm, int limit, DiarizeProbs & delta) {
     SortformerStreamState & st      = pc->scratch.stream;
     const int               n_spk   = pm->hparams.max_speakers;
@@ -1276,7 +1256,7 @@ static transcribe_status diarize_stream_begin(transcribe_diarize_session *      
     if (!pm->mel.has_value()) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    // Range-checked by diarize_run_validate before the dispatcher got here.
+    // Range-checked by diarize_run_validate.
     const transcribe_sortformer_preset preset = params->family != nullptr ?
                                                     static_cast<transcribe_sortformer_preset>(ext_preset_raw(params)) :
                                                     TRANSCRIBE_SORTFORMER_PRESET_DEFAULT;
@@ -1325,8 +1305,7 @@ static transcribe_status diarize_stream_flush(transcribe_diarize_session * sessi
         return TRANSCRIBE_ERR_ABORTED;
     }
     SortformerPushStream & ps       = pc->push;
-    // run rejects audio too short for two mel frames; a stream that short has
-    // no frames.
+    // Too short for two mel frames (run rejects it): no frames.
     const int64_t          feat_len = (ps.pcm_received + hp.fe_hop_length - 1) / hp.fe_hop_length;
     int                    limit    = 0;
     if (feat_len >= 2) {

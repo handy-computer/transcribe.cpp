@@ -1,12 +1,7 @@
-//! diarize-stream — push a recording through a live diarization stream in
-//! small pieces, print the turns as they grow, and check the final turns
-//! against a whole-file run.
+//! diarize-stream — stream a recording in pieces at the low-latency preset,
+//! print the turns as they grow ("open" = in progress), check flush == run.
 //!
 //!     cargo run --example diarize-stream -- [sortformer.gguf] [audio.wav] [piece_ms]
-//!
-//! A turn whose end equals `processed_ms` is still in progress ("open"); every
-//! other turn is final. Uses the low-latency preset (about 1 s behind the
-//! audio). Skips cleanly when the model is absent.
 
 #[path = "common/mod.rs"]
 mod common;

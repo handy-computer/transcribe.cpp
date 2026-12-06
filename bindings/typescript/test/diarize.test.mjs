@@ -79,9 +79,8 @@ modelTest("a bad preset or wrong-slot extension is rejected", SORTFORMER_MODEL, 
   }
 });
 
-// The exact CPU flush == run checks (every preset, 1-sample to whole-file
-// pieces) are in tests/sortformer_diarize_unit.cpp; these check the binding
-// round trip on the cheap high_latency preset (one mid-stream chunk here).
+// Exact flush == run per preset is in tests/sortformer_diarize_unit.cpp; here
+// the binding round trip on the cheap high_latency preset.
 const HIGH = { kind: "sortformer_diarize", preset: "high_latency" };
 const turnsOf = (rows) => rows.map((r) => [r.t0Ms, r.t1Ms, r.speakerId]);
 

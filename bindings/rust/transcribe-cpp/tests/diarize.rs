@@ -112,9 +112,8 @@ fn asr_only_model_refuses_diarize() {
     assert!(!model.accepts_ext(ExtSlot::DiarizeRun, SFDR));
 }
 
-// The exact CPU flush == run checks (every preset, 1-sample to whole-file
-// pieces) are in tests/sortformer_diarize_unit.cpp; these check the binding
-// round trip on the cheap high_latency preset (one mid-stream chunk here).
+// Exact flush == run per preset is in tests/sortformer_diarize_unit.cpp; here
+// the binding round trip on the cheap high_latency preset.
 fn preset(p: SortformerPreset) -> DiarizeOptions {
     DiarizeOptions {
         family: Some(DiarizeExtension::Sortformer(SortformerDiarizeOptions {

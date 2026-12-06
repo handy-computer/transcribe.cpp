@@ -1,6 +1,5 @@
 // diarize.cpp - transcribe-cli DIARIZE driver: speaker segments for one file
-// through include/transcribe/diarize.h, offline (transcribe_diarize_run) or
-// pushed in --stream-chunk-ms pieces (transcribe_diarize_stream_*).
+// through include/transcribe/diarize.h, run or streamed (--stream-chunk-ms).
 
 #include "transcribe/diarize.h"
 
@@ -62,8 +61,7 @@ int sortformer_preset(const std::string & name) {
     return -1;
 }
 
-// Feed pcm in chunk_ms pieces, print each update (the rows that changed;
-// "open" marks a turn still in progress), then flush.
+// Prints the rows each feed changed ("open" = still in progress), then flushes.
 transcribe_status stream_file(transcribe_diarize_session *      session,
                               const transcribe_diarize_params * dp,
                               const std::vector<float> &        pcm,
@@ -142,7 +140,6 @@ int transcribe_cli::run_diarize_file(const cli_args &           args,
         return EXIT_FAILURE;
     }
 
-    // Family operating point (--diar-preset), on the DIARIZE_RUN slot.
     transcribe_diarize_params dp;
     transcribe_diarize_params_init(&dp);
     transcribe_sortformer_diarize_ext sf;
@@ -180,8 +177,7 @@ int transcribe_cli::run_diarize_file(const cli_args &           args,
         st = stream_file(session, &dp, pcm, args.stream_chunk_ms);
         std::printf("stream: %s\n", transcribe_status_string(st));
     } else {
-        // --repeat N runs transcribe_diarize_run() N times for steady-state
-        // perf measurements.
+        // --repeat N: steady-state perf.
         for (int r = 0; r < args.repeat; ++r) {
             st = transcribe_diarize_run(session, pcm.data(), static_cast<int>(pcm.size()), &dp);
             if (st != TRANSCRIBE_OK) {

@@ -78,9 +78,7 @@ final class DiarizeTests: XCTestCase {
         let (path, pcm) = try Fixtures.sortformerModelAndAudio()
         let model = try Model(path: path)
         let session = try model.diarizeSession()
-        // Sortformer cannot hold an ASR stream, so set the lease one would hold
-        // directly. A diarize stream is session state: begin / feed / flush are
-        // busy under the lease, reset is not.
+        // Set the ASR lease directly (Sortformer has no ASR stream).
         let stream = try session.stream()
         model.withCompute { model.streamActive = true }
         defer { model.withCompute { model.streamActive = false } }
@@ -102,9 +100,8 @@ final class DiarizeTests: XCTestCase {
         stream.reset()
     }
 
-    // The exact CPU flush == run checks (every preset, 1-sample to whole-file
-    // pieces) are in tests/sortformer_diarize_unit.cpp; these check the binding
-    // round trip on the cheap .highLatency preset (one mid-stream chunk here).
+    // Exact flush == run per preset is in tests/sortformer_diarize_unit.cpp;
+    // here the binding round trip on the cheap .highLatency preset.
     private let high = DiarizeOptions(family: .sortformer(SortformerDiarizeOptions(preset: .highLatency)))
 
     private func assertInvalid<T>(_ call: @autoclosure () throws -> T, _ what: String = "",
@@ -179,7 +176,7 @@ final class DiarizeTests: XCTestCase {
         assertInvalid(try stream.feed(Array(pcm[0..<160])), "feed after abort")
         session.clearCancellationToken()
 
-        // A newer stream or a run that reached the model ends an older stream object.
+        // A newer stream or a run ends an older stream object.
         let old = try session.stream(options: high)
         let new = try session.stream(options: high)
         assertInvalid(try old.feed(Array(pcm[0..<160])), "stale stream")

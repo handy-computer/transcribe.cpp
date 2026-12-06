@@ -45,14 +45,9 @@ pub struct DiarizeOptions {
     pub family: Option<DiarizeExtension>,
 }
 
-/// The state of a diarization stream after `transcribe_cpp::DiarizeStream::feed`
-/// or `flush`: every speaker turn since the stream began.
-///
-/// `processed_ms` is the audio covered by final output. During a stream a
-/// turn with `t1_ms == processed_ms` is still in progress and may extend on
-/// later feeds; every other turn is final. After `flush` every turn is
-/// closed, `processed_ms` is the clip length and `segments` equal a run over
-/// the same audio.
+/// Every turn since a diarization stream began (`DiarizeStream::feed` / `flush`).
+/// A turn with `t1_ms == processed_ms` is still open; the rest are final. After
+/// `flush` all are closed and equal a run over the same audio.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(

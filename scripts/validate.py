@@ -457,9 +457,8 @@ def cmd_ref(args: argparse.Namespace) -> int:
         # (--preset) and the C++ side (TRANSCRIBE_SORTFORMER_STREAM_PRESET in
         # cmd_cpp); unset -> the checkpoint-shipped cfg (single chunk on the
         # short oracle, i.e. diar.probs == diar.preds_offline).
-        # VALIDATE_SORTFORMER_STREAM_CHUNK_MS=N makes cmd_cpp gate the
-        # diar.probs of a push-audio stream fed in N ms pieces instead of the
-        # run's (same reference).
+        # VALIDATE_SORTFORMER_STREAM_CHUNK_MS=N: cmd_cpp gates a stream's
+        # diar.probs (N ms pieces) instead of the run's.
         #
         # ecapa_tdnn (language ID) is one forward pass: the `encoder`
         # subcommand dumps the front end, encoder, classifier and
@@ -610,11 +609,7 @@ def cmd_cpp(args: argparse.Namespace) -> int:
             )
         stream_ms = os.environ.get("VALIDATE_SORTFORMER_STREAM_CHUNK_MS")
         if args.family == "sortformer" and stream_ms:
-            # Stream stage: diarize the same clip again through
-            # transcribe_diarize_stream_* (fed in stream_ms pieces, same
-            # operating point) and gate the streamed diar.probs instead of the
-            # run's: it replaces the run dump, so compare checks it against
-            # the reference with the diar.probs tolerance.
+            # Stream stage: the streamed diar.probs replace the run's dump.
             stream_dir = out_dir.parent / "cpp-stream"
             if stream_dir.exists():
                 shutil.rmtree(stream_dir)

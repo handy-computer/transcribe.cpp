@@ -1450,8 +1450,7 @@ function readDiarizeUpdate(n: Native, h: any): DiarizeUpdate {
   };
 }
 
-// Statuses transcribe_diarize_run returns before it touches the result or a
-// live stream (invalid input or params).
+// transcribe_diarize_run statuses that leave a live stream untouched.
 const DIARIZE_PRE_CLEAR_REJECTIONS = new Set<number>([
   g.TRANSCRIBE_ERR_INVALID_ARG,
   g.TRANSCRIBE_ERR_BAD_STRUCT_SIZE,
@@ -1464,8 +1463,7 @@ export class DiarizeSession {
   #core: SessionCore;
   #model: TranscribeModel; // keep the model alive while this session lives
   #untrack: (self: DiarizeSession) => void;
-  // Bumped by stream() and by a run() that reached the model (which ends a
-  // live stream); a DiarizeStream from an older value has ended.
+  // Bumped by stream() and a run() past validation; older streams have ended.
   #streamGen = 0;
 
   /** @internal */
@@ -1508,15 +1506,10 @@ export class DiarizeSession {
   }
 
   /**
-   * Start a push-audio stream on this session (ending any stream already live
-   * on it). opts.family picks the operating point as for run(); the default
-   * preset is the model's offline one (Sortformer: ~30 s lag), so pass
-   * { kind: "sortformer_diarize", preset: "low_latency" } for live use.
-   *
-   * Like a VAD stream this is session state, not a stream lease: each
-   * begin / feed / flush takes the model's compute lock for that call and
-   * rejects with Busy while an ASR stream holds the lease. Rejects with
-   * NotImplementedByModel when diarizeInfo.supportsStreaming is false.
+   * Start a stream (ending any live one); opts as for run(). The default preset
+   * is the offline one: pass preset "low_latency" for live use. Rejects with
+   * Busy under an ASR stream lease, NotImplementedByModel unless
+   * diarizeInfo.supportsStreaming.
    */
   async stream(opts: DiarizeOptions = {}): Promise<DiarizeStream> {
     const n = this.#n;
@@ -1563,7 +1556,7 @@ export class DiarizeSession {
     }).finally(() => freeRunParams(n, p));
   }
 
-  /** load_ms plus the mel / encode time of the last run, stream begin, feed or flush. */
+  /** load_ms plus the last run, stream begin, feed or flush. */
   get timings(): Timings {
     this.#core.assertNotComputing("session timings");
     const h = this.#core.handle;
@@ -1589,15 +1582,10 @@ interface DiarizeStreamOps {
 }
 
 /**
- * A live diarization stream from {@link DiarizeSession.stream}. Feed 16 kHz
- * mono float32 audio in pieces of any size; each call resolves to the whole
- * {@link DiarizeUpdate} so far. flush() ends the stream with the same turns as
- * DiarizeSession.run() on all fed audio; reset() (or `await using`) ends it
- * and drops its pending audio. Dropping the object without flush / reset does
- * not end the native stream (it stays live until the next stream(), run() or
- * dispose() on the session). Once the stream ended (flush, reset, an abort or
- * error, a run() or a newer stream on the session) feed / flush reject with
- * InvalidArgument.
+ * A live diarization stream: feed pieces of any size; each call resolves to the
+ * whole {@link DiarizeUpdate}. flush() equals run() on all fed audio. reset()
+ * or `await using` ends it (dropping it does not); after any end feed / flush
+ * reject with InvalidArgument.
  */
 export class DiarizeStream {
   #ops: DiarizeStreamOps;
@@ -1608,15 +1596,14 @@ export class DiarizeStream {
   }
 
   /**
-   * Append audio (possibly empty) and process every chunk whose window is
-   * complete. The chunk is borrowed, not copied (see Stream.feed). Invalid
-   * input leaves the stream unchanged; an abort or processing error ends it.
+   * Append audio (may be empty; borrowed, not copied). Invalid input leaves the
+   * stream intact; an abort or processing error ends it.
    */
   feed(pcm: PcmLike, opts: DiarizeFeedOptions = {}): Promise<DiarizeUpdate> {
     return this.#ops.feed(pcm, opts);
   }
 
-  /** Process the remaining audio, close every open turn and end the stream. */
+  /** Process the rest, close open turns and end the stream. */
   flush(opts: DiarizeFeedOptions = {}): Promise<DiarizeUpdate> {
     return this.#ops.flush(opts);
   }

@@ -1,7 +1,6 @@
 // diarize_dispatch_unit.cpp - DIARIZE role dispatcher (transcribe-diarize.cpp)
-// against fake arches: role checks, pre-clear validation, probs -> segments,
-// accessors, the incremental segment builder, and the stream state machine
-// (with stream hooks, and NOT_IMPLEMENTED without them).
+// against fake arches: role checks, validation, segments, accessors, and the
+// stream state machine (and NOT_IMPLEMENTED without stream hooks).
 
 #include "transcribe-arch.h"
 #include "transcribe-diarize.h"
@@ -85,8 +84,8 @@ const transcribe::Arch k_arch = {
     /* .diarize          = */ &k_ops,
 };
 
-// Streaming fake: every 160 fed samples become one 80 ms frame whose probs
-// are g_stream_probs[frame % size]; flush adds one frame for a partial tail.
+// Streaming fake: one 80 ms frame per 160 samples (flush: a partial tail too),
+// probs cycling through g_stream_probs.
 std::vector<float> g_stream_probs = { 0.9f, 0.1f, 0.9f, 0.9f, 0.1f, 0.9f, 0.1f, 0.1f };  // [4 frames, 2 spk]
 int64_t            g_stream_fed   = 0;
 int64_t            g_stream_out   = 0;
@@ -285,8 +284,7 @@ void test_pre_clear_rejections_preserve_result() {
     g_run_status = TRANSCRIBE_OK;
 }
 
-// Pushing frames in pieces gives the same rows as one push, open turns end at
-// the last frame, and close ends them there.
+// Any split of the pushes gives the same rows; open turns end at the last frame.
 void test_segment_builder() {
     const float probs[] = { 0.6f, 0.0f, 0.6f, 0.0f, 0.4f, 0.0f, 0.9f, 0.51f, 0.0f, 0.7f };
     std::vector<transcribe::SpeakerSegmentEntry> whole;
@@ -337,8 +335,7 @@ bool rows_equal(const transcribe_diarize_session * a, const transcribe_diarize_s
     return true;
 }
 
-// A family without stream hooks: supports_streaming is false and every stream
-// call is NOT_IMPLEMENTED (reset is a no-op).
+// No stream hooks: supports_streaming false, stream calls NOT_IMPLEMENTED.
 void test_stream_not_implemented() {
     Fixture                 f;
     transcribe_diarize_info info;
@@ -368,11 +365,9 @@ void test_stream_lifecycle() {
     CHECK(transcribe_diarize_get_info(&f.model, &info) == TRANSCRIBE_OK);
     CHECK(info.supports_streaming);
 
-    // No live stream.
     CHECK(transcribe_diarize_stream_feed(f.session, f.pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(transcribe_diarize_stream_flush(f.session) == TRANSCRIBE_ERR_INVALID_ARG);
 
-    // get_result arguments.
     transcribe_diarize_result r;
     transcribe_diarize_result_init(&r);
     CHECK(r.struct_size == sizeof(r));
@@ -381,7 +376,7 @@ void test_stream_lifecycle() {
     r.struct_size = 8;
     CHECK(transcribe_diarize_get_result(f.session, &r) == TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
 
-    // Begin clears a previous run; bad params are rejected before that.
+    // Bad params are rejected before begin clears the previous run.
     CHECK(f.run() == TRANSCRIBE_OK);
     const int                 n_run = transcribe_diarize_n_segments(f.session);
     transcribe_ext            ext{ sizeof(transcribe_ext), 0x12345678u };
@@ -395,9 +390,7 @@ void test_stream_lifecycle() {
     CHECK(transcribe_diarize_stream_begin(f.session, nullptr) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_n_segments(f.session) == 0 && get_result(f.session).processed_ms == 0);
 
-    // Feeds: 4 frames (speaker 1 frames 0, 2; speaker 2 frames 1, 2), 1 sample
-    // at a time across the first frame, then the rest. Open turns end at
-    // processed_ms.
+    // 1-sample feeds across the first frame, then the rest.
     for (int i = 0; i < 160; ++i) {
         CHECK(transcribe_diarize_stream_feed(f.session, f.pcm.data(), 1) == TRANSCRIBE_OK);
     }
@@ -408,7 +401,6 @@ void test_stream_lifecycle() {
     CHECK(row.speaker_id == 1 && row.t0_ms == 0 && row.t1_ms == 80);  // open
     CHECK(transcribe_diarize_stream_feed(f.session, nullptr, 0) == TRANSCRIBE_OK);
 
-    // Invalid input leaves stream and result alone.
     std::vector<float> bad(160, 0.0f);
     bad[3] = std::numeric_limits<float>::infinity();
     CHECK(transcribe_diarize_stream_feed(f.session, bad.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
@@ -423,12 +415,10 @@ void test_stream_lifecycle() {
     CHECK(transcribe_diarize_stream_feed(f.session, f.pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(transcribe_diarize_stream_flush(f.session) == TRANSCRIBE_ERR_INVALID_ARG);
 
-    // flush == run on the same audio.
     CHECK(transcribe_diarize_run(ref.session, f.pcm.data(), 4 * 160 + 50, nullptr) == TRANSCRIBE_OK);
     CHECK(rows_equal(f.session, ref.session));
     CHECK(get_result(f.session).processed_ms == get_result(ref.session).processed_ms);
 
-    // Reset keeps the result; reset without a stream does nothing.
     CHECK(transcribe_diarize_stream_begin(f.session, nullptr) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(f.session, f.pcm.data(), 320) == TRANSCRIBE_OK);
     const int n_live = transcribe_diarize_n_segments(f.session);
@@ -447,7 +437,6 @@ void test_stream_lifecycle() {
     CHECK(f.run() == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(f.session, f.pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
 
-    // A failed feed ends the stream and clears the result.
     CHECK(transcribe_diarize_stream_begin(f.session, nullptr) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_feed(f.session, f.pcm.data(), 320) == TRANSCRIBE_OK);
     g_feed_status = TRANSCRIBE_ERR_ABORTED;
@@ -456,7 +445,6 @@ void test_stream_lifecycle() {
     CHECK(transcribe_diarize_n_segments(f.session) == 0 && get_result(f.session).processed_ms == 0);
     CHECK(transcribe_diarize_stream_feed(f.session, f.pcm.data(), 160) == TRANSCRIBE_ERR_INVALID_ARG);
 
-    // An empty stream flushes to an empty result.
     CHECK(transcribe_diarize_stream_begin(f.session, nullptr) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_stream_flush(f.session) == TRANSCRIBE_OK);
     CHECK(transcribe_diarize_n_segments(f.session) == 0 && get_result(f.session).processed_ms == 0);

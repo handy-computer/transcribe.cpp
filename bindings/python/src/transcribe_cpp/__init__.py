@@ -607,13 +607,9 @@ class DiarizeInfo:
 
 @dataclass(frozen=True)
 class DiarizeUpdate:
-    """Every speaker turn since the stream began, as after
-    ``transcribe_diarize_stream_feed`` / ``_flush``. ``processed_ms`` is the
-    audio covered by final output; during a stream a turn with
-    ``t1_ms == processed_ms`` is still in progress and may extend on later
-    feeds, every other turn is final. After ``flush()`` every turn is closed,
-    ``processed_ms`` is the clip length and ``segments`` equal ``run()`` on
-    the same audio."""
+    """Every turn since a diarization stream began. A turn with
+    ``t1_ms == processed_ms`` is still open; the rest are final. After
+    ``flush()`` all are closed and equal ``run()`` on the same audio."""
 
     segments: tuple[SpeakerSegment, ...]
     processed_ms: int
@@ -2053,8 +2049,7 @@ class Stream:
             pass
 
 
-# Statuses transcribe_diarize_run returns before it touches the result or a
-# live stream (invalid input or params).
+# transcribe_diarize_run statuses that leave a live stream untouched.
 _DIARIZE_PRE_CLEAR_REJECTIONS = frozenset({
     _generated.TRANSCRIBE_ERR_INVALID_ARG,
     _generated.TRANSCRIBE_ERR_BAD_STRUCT_SIZE,
@@ -2081,8 +2076,7 @@ class DiarizeSession(_SessionBase):
         if not handle.value:
             raise TranscribeError("diarize session init returned a null handle")
         self._handle = handle
-        # Bumped when stream() begins or a run() reaches the model (which ends
-        # a live stream); a DiarizeStream from an older value has ended.
+        # Bumped by stream() and a run() past validation; older streams ended.
         self._stream_gen = 0
         self._arm_abort(_lib.transcribe_diarize_set_abort_callback)
 
@@ -2106,13 +2100,13 @@ class DiarizeSession(_SessionBase):
             h = self._h  # captured under the lock; close() defers its free
             status = _lib.transcribe_diarize_run(h, array, n_samples, _byref(params))
             if status not in _DIARIZE_PRE_CLEAR_REJECTIONS:
-                self._stream_gen += 1  # the run got past validation: it ended a live stream
+                self._stream_gen += 1  # past validation: the run ended a live stream
             _check(status, "transcribe_diarize_run")
             return self._copy_segments(h)
 
     @staticmethod
     def _copy_segments(h) -> list[SpeakerSegment]:
-        """Copy the last call's rows out. Caller holds the compute lock."""
+        """Caller holds the compute lock."""
         rows = []
         for i in range(_lib.transcribe_diarize_n_segments(h)):
             s = _SpeakerSegment()
@@ -2124,7 +2118,7 @@ class DiarizeSession(_SessionBase):
 
     @staticmethod
     def _copy_update(h) -> DiarizeUpdate:
-        """Copy the last call's result out. Caller holds the compute lock."""
+        """Caller holds the compute lock."""
         res = _generated.transcribe_diarize_result()
         _lib.transcribe_diarize_result_init(_byref(res))
         _check(_lib.transcribe_diarize_get_result(h, _byref(res)),
@@ -2133,17 +2127,10 @@ class DiarizeSession(_SessionBase):
                              processed_ms=res.processed_ms)
 
     def stream(self, *, family: FamilyExtension | None = None) -> "DiarizeStream":
-        """Start a push-audio stream on this session and return it. Ends any
-        stream already live on the session. ``family`` picks the operating
-        point exactly as for :meth:`run`; the default preset is the model's
-        offline one (Sortformer: ~30 s lag), so pass a low-latency preset
-        (``SortformerDiarizeOptions(preset="low_latency")``) for live use.
-
-        Like a VAD stream, this is session state, not an ASR stream lease:
-        each begin / feed / flush is one locked compute call and raises
-        :class:`Busy` while an ASR stream holds the model's lease. Raises
-        :class:`NotImplementedByModel` when ``diarize_info.supports_streaming``
-        is false."""
+        """Start a stream (ending any live one); ``family`` as for :meth:`run`.
+        The default preset is the offline one: pass ``preset="low_latency"``
+        for live use. Raises :class:`Busy` under an ASR stream lease and
+        :class:`NotImplementedByModel` unless ``supports_streaming``."""
         self._cancel.clear()
         params = _generated.transcribe_diarize_params()
         _lib.transcribe_diarize_params_init(_byref(params))
@@ -2168,34 +2155,24 @@ class DiarizeSession(_SessionBase):
 
 
 class DiarizeStream:
-    """A live diarization stream from :meth:`DiarizeSession.stream`. Feed
-    16 kHz mono float32 audio in pieces of any size; each call returns the
-    whole :class:`DiarizeUpdate` so far. ``flush()`` ends the stream with the
-    same turns as ``DiarizeSession.run()`` on all fed audio; ``reset()`` (or
-    leaving a ``with`` block) ends it and drops its pending audio. Use it as a
-    context manager or call ``flush()`` / ``reset()``: dropping the object
-    does not end the native stream (it stays live until the next
-    ``stream()``, ``run()`` or ``close()`` on the session). Once the stream
-    ended (flush, reset, an abort or error, a ``run()`` or a newer stream on
-    the session) feed / flush raise :class:`InvalidArgument`."""
+    """A live diarization stream: feed pieces of any size; each call returns the
+    whole :class:`DiarizeUpdate`. ``flush()`` equals ``run()`` on all fed
+    audio. ``reset()`` or leaving ``with`` ends it; dropping it does not.
+    After any end, feed / flush raise :class:`InvalidArgument`."""
 
     def __init__(self, session: DiarizeSession, gen: int):
         self._session = session
         self._gen = gen
 
     def _live_h(self):
-        """The session handle, or InvalidArgument when a newer stream or a run
-        replaced this one. Caller holds the compute lock."""
+        """Caller holds the compute lock."""
         if self._session._stream_gen != self._gen:
             raise InvalidArgument("this diarize stream has ended (a newer stream or run replaced it)")
         return self._session._h
 
     def feed(self, pcm: PCMLike) -> DiarizeUpdate:
-        """Append audio (possibly empty) and process every chunk whose window
-        is complete. Rejected input leaves the stream unchanged; an abort or
-        processing error ends it. Raises :class:`Aborted` after
-        ``DiarizeSession.cancel()`` and :class:`Busy` under an ASR stream
-        lease."""
+        """Append audio (may be empty). Invalid input leaves the stream
+        intact; an abort (:class:`Aborted`) or processing error ends it."""
         sess = self._session
         sess._cancel.clear()
         array, n_samples = _pcm_to_carray(pcm, allow_empty=True)
@@ -2208,8 +2185,7 @@ class DiarizeStream:
             return DiarizeSession._copy_update(h)
 
     def flush(self) -> DiarizeUpdate:
-        """Process the remaining audio, close every open turn and end the
-        stream. Raises like :meth:`feed`."""
+        """Process the rest, close open turns and end the stream."""
         sess = self._session
         sess._cancel.clear()
         with sess._model._exclusive(
@@ -2220,9 +2196,8 @@ class DiarizeStream:
             return DiarizeSession._copy_update(h)
 
     def reset(self) -> None:
-        """End the stream and drop its pending audio. Idempotent; never
-        raises ``Busy``; a silent no-op once the session is closed or a newer
-        stream or run replaced this one."""
+        """End the stream and drop its pending audio. Idempotent, never
+        ``Busy``; a no-op once the session is closed or the stream replaced."""
         sess = self._session
         if sess._handle is None:
             return
