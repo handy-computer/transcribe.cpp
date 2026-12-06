@@ -72,7 +72,17 @@ MAX_FETCH = 256 << 20
 
 
 class Unavailable(Exception):
-    """The published file cannot be read (not public, missing, network)."""
+    """The record's repo is not public: skipped, counted, never named."""
+
+
+class FetchError(RuntimeError):
+    """A public repo could not be read (transport, rate limit, missing file):
+    a failure, so --check exits non-zero."""
+
+
+class VisibilityError(FetchError):
+    """The repo's visibility could not be read. Cached per repo, and reported
+    once for the record rather than once per file."""
 
 
 # Published means public. huggingface_hub sends a maintainer's cached token
@@ -81,22 +91,34 @@ class Unavailable(Exception):
 # token on the machine cannot change what counts as published.
 ANONYMOUS = False
 
-_public: dict[str, bool] = {}
+_public: dict[str, bool | VisibilityError] = {}
 
 
 def is_public(repo: str | None) -> bool:
-    """Whether anonymous callers can see `repo`. Any error (401/403/404,
-    network) counts as not public."""
+    """Whether anonymous callers can see `repo`. Only an answer that says so
+    (not found, gated, 401/403/404, or private) means not public; a
+    transport error or rate limit raises FetchError instead of hiding a
+    public repo as a skip. The verdict, error included, is cached per repo."""
     if not repo:
         return False
     if repo not in _public:
         from huggingface_hub import HfApi
+        from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, RepositoryNotFoundError
 
         try:
             _public[repo] = not HfApi().model_info(repo, token=ANONYMOUS).private
-        except Exception:  # noqa: BLE001 - not visible anonymously
+        except (RepositoryNotFoundError, GatedRepoError):
             _public[repo] = False
-    return _public[repo]
+        except HfHubHTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            _public[repo] = (False if status in (401, 403, 404) else
+                             VisibilityError(f"repo visibility: HTTP {status}"))
+        except Exception as exc:  # noqa: BLE001 - transport: a failure, not a skip
+            _public[repo] = VisibilityError(f"repo visibility: {type(exc).__name__}")
+    verdict = _public[repo]
+    if isinstance(verdict, VisibilityError):
+        raise verdict
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -205,8 +227,8 @@ def materialize(record: dict, filename: str, local_only: bool):
         url = hf_hub_url(record["published_repo"], filename)
         total = get_hf_file_metadata(url, token=ANONYMOUS).size
         prefix = _header_bytes(url, total)
-    except Exception as exc:  # noqa: BLE001 - any transport failure is just "unavailable"
-        raise Unavailable(f"{type(exc).__name__}: {str(exc)[:70]}") from exc
+    except Exception as exc:  # noqa: BLE001 - the repo is public, so this is a failure
+        raise FetchError(f"header fetch: {type(exc).__name__}: {str(exc)[:70]}") from exc
     with tempfile.TemporaryDirectory(prefix="tc-limits-") as tmp:
         header = pathlib.Path(tmp) / filename
         header.write_bytes(prefix)
@@ -315,8 +337,11 @@ def main() -> int:
     parser.add_argument("--full", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--local-only", action="store_true",
-                        help="skip the header fetch (the anonymous public-repo "
-                             "check still runs)")
+                        help="read only files on disk, skipping the header "
+                             "fetch. The anonymous public-repo check still "
+                             "needs the Hub, so offline every record fails "
+                             "(exit 1): nothing may be written for a model "
+                             "whose repo is not known to be public")
     parser.add_argument("--models", default="",
                         help="comma-separated variants; every published quant "
                              "of each is loaded (default: all variants, one "
@@ -361,6 +386,9 @@ def main() -> int:
             except Unavailable:
                 unavailable += 1
                 continue
+            except VisibilityError as exc:
+                failed.append((variant, "*", str(exc)))
+                break  # every file of the record shares the verdict
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                 failed.append((variant, filename, str(exc)))
                 continue
@@ -407,12 +435,13 @@ def main() -> int:
         for variant, filename in mismatched:
             print(f"  {variant}/{filename}")
     if failed:
-        print(f"\n{len(failed)} file(s) failed to load:")
+        print(f"\n{len(failed)} load failure(s) (variant/file, or variant/* for the whole repo):")
         for variant, filename, error in failed:
             print(f"  {variant}/{filename}: {error}")
     if unavailable:
         # Counted, not named: a repo that is not public stays unnamed here.
-        print(f"\n{unavailable} file(s) skipped: published repo not readable")
+        print(f"\n{unavailable} file(s) skipped: published repo not public"
+              + (" or file not on disk" if args.local_only else ""))
     if args.dry_run:
         print("\ndry run: nothing written")
     bad = bool(failed or mismatched)
