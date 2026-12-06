@@ -237,6 +237,10 @@ static transcribe_status diarize_session_init_impl(transcribe_model *           
     if (ops == nullptr) {
         return TRANSCRIBE_ERR_UNSUPPORTED_ROLE;
     }
+    if (const auto st = transcribe::reject_metadata_only(model, "transcribe_diarize_session_init");
+        st != TRANSCRIBE_OK) {
+        return st;
+    }
     transcribe_diarize_session_params defaults;
     transcribe_diarize_session_params_init(&defaults);
     if (params == nullptr) {

@@ -14,6 +14,7 @@
   "docs_page": "moss-transcribe-diarize.md",
   "languages": ["en","zh"],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 9845.84,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

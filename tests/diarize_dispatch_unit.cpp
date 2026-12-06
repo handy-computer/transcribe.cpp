@@ -70,7 +70,8 @@ const transcribe::DiarizeOps k_ops = { fake_max_speakers, fake_new_session, fake
 
 const transcribe::Arch k_arch = {
     /* .name             = */ "fake-diarize",
-    /* .load             = */ nullptr,
+    /* .load_header      = */ nullptr,
+    /* .load_weights     = */ nullptr,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,
@@ -149,7 +150,8 @@ const transcribe::DiarizeOps k_stream_ops = {
 
 const transcribe::Arch k_stream_arch = {
     /* .name             = */ "fake-diarize-stream",
-    /* .load             = */ nullptr,
+    /* .load_header      = */ nullptr,
+    /* .load_weights     = */ nullptr,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

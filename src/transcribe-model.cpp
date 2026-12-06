@@ -5,12 +5,22 @@
 #include "transcribe-model.h"
 
 #include "transcribe-backend.h"
+#include "transcribe-log.h"
 #include "transcribe-session.h"
 
 #include <cstring>
 #include <utility>
 
 transcribe_model::~transcribe_model() = default;
+
+transcribe_status transcribe::reject_metadata_only(const transcribe_model * m, const char * entry) {
+    if (m == nullptr || !m->metadata_only) {
+        return TRANSCRIBE_OK;
+    }
+    log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+            "%s: the model was loaded with metadata_only (no weights); load it again without it to run", entry);
+    return TRANSCRIBE_ERR_INVALID_ARG;
+}
 
 // Scheduler first, then the compute context (release_compute_scratch keeps
 // that order). Runs after the derived destructors; see the header note.

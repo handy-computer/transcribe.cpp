@@ -20,6 +20,7 @@
     "mt", "pl", "pt", "ro", "sk", "sl", "sv"
   ],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 2439.36,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

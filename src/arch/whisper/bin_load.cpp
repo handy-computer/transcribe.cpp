@@ -547,15 +547,11 @@ std::vector<int32_t> synthesize_bin_suppress_tokens(bool is_multilingual, int n_
     return result;
 }
 
-transcribe_status load_from_bin(const char *                                path,
-                                const struct transcribe_model_load_params * params,
-                                struct transcribe_model **                  out_model) {
-    if (out_model == nullptr || path == nullptr || params == nullptr) {
+transcribe_status load_from_bin_header(const char * path, struct transcribe_model ** out_model) {
+    if (out_model == nullptr || path == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
     *out_model = nullptr;
-
-    const int64_t t_load_start = ggml_time_us();
 
     // ---- Parse the .bin (metadata only) ----
     transcribe::bin_loader::WhisperBinModel bm;
@@ -608,6 +604,20 @@ transcribe_status load_from_bin(const char *                                path
         return st;
     }
 
+    m->bin_path           = bm.path;
+    m->bin_slots          = std::move(stream_slots);
+    m->bin_mel_filterbank = std::move(bm.mel_filterbank);
+    *out_model            = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_from_bin_weights(const struct transcribe_model_load_params * params,
+                                        struct transcribe_model *                   model) {
+    if (model == nullptr || params == nullptr) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    auto * m = static_cast<WhisperModel *>(model);
+
     // ---- Backend plan ----
     if (auto st = transcribe::load_common::init_backends(params->backend, params->device, "whisper", m->plan);
         st != TRANSCRIBE_OK) {
@@ -626,14 +636,14 @@ transcribe_status load_from_bin(const char *                                path
     }
 
     // ---- Stream tensor bytes from the .bin ----
-    if (auto st = transcribe::bin_loader::stream_tensor_data_from_bin(bm.path, stream_slots, "whisper");
+    if (auto st = transcribe::bin_loader::stream_tensor_data_from_bin(m->bin_path, m->bin_slots, "whisper");
         st != TRANSCRIBE_OK) {
         return st;
     }
 
     // ---- Frontend: fill the catalog tensors and install MelFrontend ----
     {
-        std::vector<float> filterbank = bm.mel_filterbank;  // copy
+        std::vector<float> filterbank = std::move(m->bin_mel_filterbank);
         std::vector<float> window     = hann_periodic(m->hparams.fe_n_fft);
 
         // weights.frontend.* are populated for catalog completeness only (the
@@ -670,8 +680,7 @@ transcribe_status load_from_bin(const char *                                path
         }
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
+    m->bin_slots.clear();
     return TRANSCRIBE_OK;
 }
 

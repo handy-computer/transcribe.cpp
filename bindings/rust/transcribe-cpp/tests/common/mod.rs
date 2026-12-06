@@ -140,6 +140,20 @@ pub fn smoke_langid_model(test: &str) -> Option<PathBuf> {
     model
 }
 
+/// A toy GGUF under tests/fixtures/, or `None` (with a skip note).
+pub fn toy_fixture(file: &str, test: &str) -> Option<PathBuf> {
+    ensure_backends();
+    let path = repo_root().join("tests/fixtures").join(file);
+    if !path.is_file() {
+        eprintln!(
+            "skip {test}: {} absent (build the C++ `fixtures` target)",
+            path.display()
+        );
+        return None;
+    }
+    Some(path)
+}
+
 /// The toy ecapa_tdnn GGUF the C++ build generates under tests/fixtures/
 /// (5 labels aa..ee, alias xx=aa, random weights), or `None` (with a skip
 /// note) before the C++ test fixtures have been built.

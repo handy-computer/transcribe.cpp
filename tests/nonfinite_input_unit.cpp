@@ -65,7 +65,8 @@ transcribe_status fake_stream_finalize(transcribe_session *, transcribe_stream_u
 
 const transcribe::Arch k_arch = {
     /* .name             = */ "fake-nonfinite",
-    /* .load             = */ nullptr,
+    /* .load_header      = */ nullptr,
+    /* .load_weights     = */ nullptr,
     /* .init_context     = */ nullptr,
     /* .run              = */ fake_run,
     /* .run_batch        = */ fake_run_batch,

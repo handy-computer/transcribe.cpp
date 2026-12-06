@@ -197,9 +197,9 @@ transcribe_status fuse_batch_norm(GraniteNarModel & m) {
     return TRANSCRIBE_OK;
 }
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<GraniteNarModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -271,6 +271,13 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
                 (int64_t) m->hparams.dec_n_kv_heads * m->hparams.dec_head_dim * m->hparams.dec_n_layers * 2;
         }
     }
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<GraniteNarModel *>(model);
 
     // Mel frontend.
     // The NLE shares the whisper-mode feature extractor with AR Granite
@@ -349,8 +356,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -750,7 +755,8 @@ transcribe_status run(transcribe_session *          ctx_base,
 
 extern const Arch arch = {
     /* .name             = */ "granite_speech_nar",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ nullptr,

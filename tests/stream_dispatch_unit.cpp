@@ -237,6 +237,7 @@ void test_begin_rejects_unknown_ext_kind_before_hook() {
         nullptr,
         nullptr,
         nullptr,
+        nullptr,
         nullptr,  // run_batch
         nullptr,  // stream_validate
         fake_stream_begin,
@@ -274,6 +275,7 @@ void test_begin_rejects_unknown_ext_kind_before_hook() {
 void test_begin_rejects_tiny_ext_before_hook() {
     const transcribe::Arch arch = {
         "fake-stream",
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -321,6 +323,7 @@ void test_begin_rejects_tiny_ext_before_hook() {
 void test_begin_family_preflight_reject_preserves_snapshot() {
     const transcribe::Arch arch = {
         "fake-stream",
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -595,6 +598,7 @@ const transcribe::Arch & sequence_arch() {
         nullptr,
         nullptr,
         nullptr,
+        nullptr,
         nullptr,  // run_batch
         nullptr,
         fake_sequence_stream_begin,
@@ -612,6 +616,7 @@ const transcribe::Arch & sequence_arch_named_parakeet() {
         nullptr,
         nullptr,
         nullptr,
+        nullptr,
         nullptr,  // run_batch
         nullptr,
         fake_sequence_stream_begin,
@@ -626,6 +631,7 @@ const transcribe::Arch & sequence_arch_named_parakeet() {
 const transcribe::Arch & sequence_arch_named_moonshine_streaming() {
     static const transcribe::Arch arch = {
         "moonshine_streaming",
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -1201,6 +1207,7 @@ const transcribe::Arch & failing_arch() {
         nullptr,
         nullptr,
         nullptr,
+        nullptr,
         nullptr,            // run_batch
         nullptr,
         fake_stream_begin,  // begin succeeds -> ACTIVE
@@ -1215,6 +1222,7 @@ const transcribe::Arch & failing_arch() {
 const transcribe::Arch & aborting_arch() {
     static const transcribe::Arch arch = {
         "fake-aborting-stream",
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -1423,6 +1431,7 @@ void test_begin_copies_param_strings_out() {
         nullptr,
         nullptr,
         nullptr,
+        nullptr,
         nullptr,  // run_batch
         nullptr,  // stream_validate
         retain_stream_begin,
@@ -1488,6 +1497,7 @@ void test_begin_accepts_min_prefix_run_params() {
     // already implements.
     const transcribe::Arch arch = {
         "fake-retaining-stream-minprefix",
+        nullptr,
         nullptr,
         nullptr,
         nullptr,
@@ -1562,8 +1572,19 @@ transcribe_status capture_stream_begin(transcribe_session *             session,
 // context prompt reach the hook through library-owned copies.
 void test_begin_prompting() {
     const transcribe::Arch arch = {
-        "fake-stream-prompt", nullptr, nullptr, nullptr, nullptr, nullptr, capture_stream_begin, fake_stream_feed,
-        fake_stream_finalize, nullptr, nullptr, nullptr,
+        "fake-stream-prompt",
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        capture_stream_begin,
+        fake_stream_feed,
+        fake_stream_finalize,
+        nullptr,
+        nullptr,
+        nullptr,
     };
     transcribe_model model;
     model.arch                    = &arch;

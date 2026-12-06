@@ -526,9 +526,9 @@ StreamInferBuild build_stream_infer_graph(ggml_context *              ctx,
 
 }  // namespace
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<SortformerModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -540,6 +540,17 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
     fill_conformer_hp(m->hparams, m->conformer_hp);
+
+    m->roles = TRANSCRIBE_ROLE_DIARIZE;
+    // The abort callback is honored (transcribe_diarize_set_abort_callback).
+    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<SortformerModel *>(model);
 
     // Mel front-end (NeMo AudioToMelSpectrogramPreprocessor; normalize=none).
     {
@@ -601,11 +612,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->roles = TRANSCRIBE_ROLE_DIARIZE;
-    // The abort callback is honored (transcribe_diarize_set_abort_callback).
-    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -1355,7 +1361,8 @@ static const DiarizeOps k_diarize_ops = {
 
 extern const Arch arch = {
     /* .name             = */ "sortformer",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

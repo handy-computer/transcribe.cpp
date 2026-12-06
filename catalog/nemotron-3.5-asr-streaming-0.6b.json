@@ -21,6 +21,7 @@
     "bg-BG", "fi-FI", "hr-HR", "sk-SK", "zh-CN", "hu-HU", "ro-RO", "et-EE"
   ],
   "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

@@ -492,15 +492,16 @@ void reset_streaming_decoder_state(ParakeetSession * pc, const ParakeetModel * p
 namespace {
 
 // Forward declarations for the Arch trait below.
-extern transcribe_status load(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_header(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_weights(Loader &, const transcribe_model_load_params *, transcribe_model *);
 extern transcribe_status init_context(transcribe_model *, const transcribe_session_params *, transcribe_session **);
 extern transcribe_status run(transcribe_session *, const float *, int, const transcribe_run_params *);
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     // The dispatcher has verified out_model is non-null and cleared it,
     // and the loader has a valid gguf_context.
-
-    const int64_t t_load_start = ggml_time_us();
 
     auto m       = std::make_unique<ParakeetModel>();
     m->arch      = &arch;
@@ -594,6 +595,25 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         lf.enc_att_context_size_choices.assign(1, std::make_pair(kLongformAttContext, kLongformAttContext));
         m->hparams_longform = std::move(lf);
     }
+
+    // Vocabulary terms bias the greedy transducer decoders (TDT and RNN-T);
+    // CTC heads do not take them yet.
+    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->hparams.head_kind != HeadKind::CTC);
+
+    // A multitalker bundle embeds a diarizer: DIARIZATION comes from the file.
+    {
+        const int64_t k_embedded = gguf_find_key(loader.gguf(), "stt.parakeet.diarizer.embedded");
+        if (k_embedded >= 0 && gguf_get_val_bool(loader.gguf(), k_embedded)) {
+            transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_DIARIZATION, true);
+        }
+    }
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<ParakeetModel *>(model);
 
     // Construct the mel front-end (precomputes Hann window + Slaney mel
     // filterbank); amortized across every run on every context.
@@ -703,13 +723,8 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    // Vocabulary terms bias the greedy transducer decoders (TDT and RNN-T);
-    // CTC heads do not take them yet.
-    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->host_decoder.head_kind != HostHeadKind::CTC);
-
     // Multitalker bundle post-load: fuse the diarizer conformer's BN (needs
-    // uploaded data), build its ceil-framed mel frontend, and publish the
-    // DIARIZATION capability — for a bundle it is a property of the file.
+    // uploaded data) and build its ceil-framed mel frontend.
     if (m->diar != nullptr) {
         if (const transcribe_status st = transcribe::sortformer::fuse_embedded_diar_bn(
                 *m->diar, m->plan.scheduler_list.back(), &m->diar_bn_ctx, &m->diar_bn_buffer);
@@ -729,13 +744,8 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
             cfg.nemo_seq_len_ceil = true;  // sortformer port framing
             m->diar_mel.emplace(cfg);
         }
-        transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_DIARIZATION, true);
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-
-    // The caller now owns the model and must call transcribe_model_free.
-    *out_model = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -4224,7 +4234,8 @@ bool accepts_ext_kind(const transcribe_model * model, transcribe_ext_slot slot, 
 // is internal-linkage in C++ otherwise).
 extern const Arch arch = {
     /* .name             = */ "parakeet",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

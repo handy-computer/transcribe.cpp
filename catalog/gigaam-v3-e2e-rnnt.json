@@ -14,6 +14,7 @@
   "docs_page": "gigaam.md",
   "languages": ["ru"],
   "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

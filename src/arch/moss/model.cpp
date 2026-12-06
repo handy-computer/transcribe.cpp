@@ -277,9 +277,46 @@ int moss_context_ceiling(int32_t n_ctx_knob, const MossHParams & hp) {
     return ceiling;
 }
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
+double moss_ms_per_audio_token(const MossHParams & hp) {
+    return static_cast<double>(hp.fe_hop_length) * 2.0 * hp.audio_merge_size * 1000.0 / hp.fe_sample_rate;
+}
 
+// Most audio tokens whose prompt (time markers included, via build_audio_span)
+// plus k_max_new fits the context: run()'s gate at n_ctx == 0. 0 if unknown.
+int moss_max_audio_tokens(const MossHParams & hp) {
+    const int budget = hp.dec_max_position_embeddings - static_cast<int>(hp.prompt_prefix_tokens.size()) -
+                       static_cast<int>(hp.prompt_suffix_tokens.size()) - k_max_new;
+    if (hp.dec_max_position_embeddings <= 0 || hp.fe_hop_length <= 0 || hp.fe_sample_rate <= 0 || budget <= 0) {
+        return 0;
+    }
+    std::vector<int32_t> ids;
+    std::vector<int32_t> offsets;
+    auto                 fits = [&](int n) {
+        build_audio_span(hp, n, ids, offsets);
+        return static_cast<int>(ids.size()) <= budget;
+    };
+    // The span grows with n, so bisect for the last n that fits.
+    int lo = 0;
+    int hi = budget;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo + 1) / 2;
+        if (fits(mid)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return lo;
+}
+
+// Advisory: a vocabulary hint lengthens the prompt and lowers the real bound.
+int64_t moss_max_audio_ms(const MossHParams & hp) {
+    return static_cast<int64_t>(moss_max_audio_tokens(hp) * moss_ms_per_audio_token(hp));
+}
+
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<MossModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -322,19 +359,30 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return TRANSCRIBE_ERR_GGUF;
     }
 
-    // Publish an advisory input bound (decoder context / audio-token rate).
+    m->caps.max_audio_ms = moss_max_audio_ms(m->hparams);
+
+    // The time markers are folded into ms_per_audio_token, so the session
+    // limit at n_ctx 0 is caps.max_audio_ms (+0.5 against truncation).
     if (m->hparams.dec_max_position_embeddings > 0 && m->hparams.fe_hop_length > 0 && m->hparams.fe_sample_rate > 0) {
         m->limits.has_context_cap = true;
         m->limits.model_max_ctx   = m->hparams.dec_max_position_embeddings;
         m->limits.prompt_overhead =
             static_cast<int>(m->hparams.prompt_prefix_tokens.size() + m->hparams.prompt_suffix_tokens.size());
         m->limits.gen_reserve        = k_max_new;
-        // audio_tokens ~= samples / (hop*2*merge) ; ms = tokens * hop*2*merge*1000/sr
-        m->limits.ms_per_audio_token = static_cast<double>(m->hparams.fe_hop_length) * 2.0 *
-                                       m->hparams.audio_merge_size * 1000.0 / m->hparams.fe_sample_rate;
+        const int budget             = m->limits.model_max_ctx - m->limits.prompt_overhead - k_max_new;
+        m->limits.ms_per_audio_token = (m->caps.max_audio_ms > 0 && budget > 0) ?
+                                           (static_cast<double>(m->caps.max_audio_ms) + 0.5) / budget :
+                                           moss_ms_per_audio_token(m->hparams);
         m->limits.kv_elems_per_ctx_token =
             static_cast<int64_t>(m->hparams.dec_n_kv_heads) * m->hparams.dec_head_dim * m->hparams.dec_n_layers * 2;
     }
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<MossModel *>(model);
 
     // Mel frontend (Whisper feature extractor; per-utterance log norm).
     {
@@ -413,8 +461,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         }
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -1435,7 +1481,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 extern const Arch arch = {
     /* .name             = */ "moss",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

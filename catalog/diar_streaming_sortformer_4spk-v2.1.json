@@ -14,7 +14,8 @@
   "published_repo": "handy-computer/diar_streaming_sortformer_4spk-v2.1-gguf",
   "docs_page": "diar_streaming_sortformer_4spk-v2.1.md",
   "languages": ["en"],
-  "long_form_strategy": "hard-cap",
+  "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
   "capabilities": {
     "transcribe": {"supported":false},
     "translate": {"supported":false},

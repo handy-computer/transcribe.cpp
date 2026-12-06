@@ -136,9 +136,9 @@ transcribe_status fuse_batch_norm(Granite5CtcModel & m) {
     return TRANSCRIBE_OK;
 }
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<Granite5CtcModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -161,6 +161,13 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_granite5_ctc_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<Granite5CtcModel *>(model);
 
     // Mel frontend. The converter bakes the torchaudio htk filterbank and
     // the periodic Hann window into the GGUF, so the C++ frontend runs on
@@ -229,8 +236,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -555,7 +560,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 extern const Arch arch = {
     /* .name             = */ "granite_speech5_ctc",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

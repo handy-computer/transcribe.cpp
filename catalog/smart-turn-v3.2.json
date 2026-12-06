@@ -17,6 +17,7 @@
     "ja", "ko", "mr", "no", "pl", "pt", "ru", "es", "tr", "uk", "vi"
   ],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 8.0,
   "capabilities": {
     "transcribe": {"supported":false},
     "translate": {"supported":false},

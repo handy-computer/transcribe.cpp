@@ -141,11 +141,14 @@ transcribe_status parse_whisper_bin(const char * path, WhisperBinModel & out) {
     }
     out.path = path;
 
-    std::ifstream fin(path_from_utf8(path), std::ios::binary);
+    std::ifstream fin(path_from_utf8(path), std::ios::binary | std::ios::ate);
     if (!fin) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: failed to open %s", kTag, path);
         return TRANSCRIBE_ERR_GGUF;
     }
+    // A seek past the end succeeds, so payloads are bounded by the file size.
+    const uint64_t file_size = static_cast<uint64_t>(fin.tellg());
+    fin.seekg(0);
 
     // ---- magic ----
     uint32_t magic = 0;
@@ -356,7 +359,7 @@ transcribe_status parse_whisper_bin(const char * path, WhisperBinModel & out) {
 
         // Skip the payload to land on the next tensor header.
         fin.seekg(static_cast<std::streamoff>(entry.nbytes), std::ios::cur);
-        if (!fin) {
+        if (!fin || entry.nbytes > file_size || entry.offset > file_size - entry.nbytes) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                     "%s: tensor \"%s\" payload runs past end of file "
                     "(offset=%llu nbytes=%llu) — file is truncated",

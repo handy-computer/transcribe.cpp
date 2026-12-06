@@ -14,6 +14,7 @@
   "docs_page": "canary.md",
   "languages": ["en","de","es","fr"],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 400.0,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":true,"targets":["en","de","es","fr"],"pairs":["en>de","de>en","en>es","es>en","en>fr","fr>en"],"verified":false},

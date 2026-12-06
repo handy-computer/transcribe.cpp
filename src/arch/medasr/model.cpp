@@ -127,9 +127,9 @@ int64_t medasr_max_audio_ms(const MedAsrHParams & hp) {
     return static_cast<int64_t>(hp.enc_max_pos_emb) * ms_per_frame;
 }
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<MedAsrModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -160,6 +160,13 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     // length; this is the window past which RoPE degrades. See
     // docs/input-limits.md.
     m->caps.max_audio_ms = medasr_max_audio_ms(m->hparams);
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<MedAsrModel *>(model);
 
     // Reopen for tensor metadata.
     gguf_init_params init_params{};
@@ -247,8 +254,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         m->mel.emplace(cfg);
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -958,7 +963,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 const Arch arch = {
     /*.name             =*/"medasr",
-    /*.load             =*/load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /*.init_context     =*/init_context,
     /*.run              =*/run,
     /*.run_batch        =*/run_batch,

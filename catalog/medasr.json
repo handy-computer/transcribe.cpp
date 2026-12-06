@@ -16,6 +16,7 @@
   "docs_page": "medasr.md",
   "languages": ["en"],
   "long_form_strategy": "soft-window",
+  "max_audio_s": 400.0,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

@@ -200,9 +200,9 @@ transcribe_status install_mel(Loader & loader, Model & m) {
     return whisper::install_mel_from_buffers(w, std::move(fb), std::move(win), m.mel);
 }
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m     = std::make_unique<Model>();
     m->arch    = &arch;
     m->variant = loader.variant().empty() ? k_default_variant : loader.variant();
@@ -210,6 +210,20 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+
+    m->turn_info.max_audio_samples = m->hparams.max_audio_samples;  // a clip model: no frames, no speech track
+    m->turn_info.threshold         = m->hparams.threshold;
+
+    m->roles = TRANSCRIBE_ROLE_TURN;
+    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<Model *>(model);
+
     if (auto st = install_mel(loader, *m); st != TRANSCRIBE_OK) {
         return st;
     }
@@ -259,13 +273,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     bool dec_flash_unused = false;
     flash::apply_env_overrides(m->use_flash, dec_flash_unused);
 
-    m->turn_info.max_audio_samples = m->hparams.max_audio_samples;  // a clip model: no frames, no speech track
-    m->turn_info.threshold         = m->hparams.threshold;
-
-    m->roles = TRANSCRIBE_ROLE_TURN;
-    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -475,7 +482,8 @@ Model::~Model() {
 
 const Arch arch = {
     /* .name             = */ "smart_turn",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

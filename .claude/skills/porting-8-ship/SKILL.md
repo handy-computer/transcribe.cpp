@@ -82,6 +82,7 @@ Then audit the files that will be uploaded:
 ```bash
 uv run --project scripts/envs/moonshine scripts/audit_gguf_metadata.py models/<variant>
 uv run scripts/catalog/sync_capabilities.py --check --models <variant>
+uv run scripts/catalog/sync_limits.py --check --models <variant>  # max_audio_s vs the library
 ```
 
 `audit_gguf_metadata.py` exits non-zero on any metadata issue.

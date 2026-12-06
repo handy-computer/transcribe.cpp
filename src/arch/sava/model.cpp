@@ -48,9 +48,9 @@ struct GgufGuard {
     GgufGuard & operator=(const GgufGuard &) = delete;
 };
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m     = std::make_unique<Model>();
     m->arch    = &arch;
     m->variant = loader.variant().empty() ? k_default_variant : loader.variant();
@@ -58,6 +58,24 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+
+    TurnModelInfo & ti         = m->turn_info;
+    ti.max_audio_samples       = 0;
+    ti.frame_samples           = m->hparams.frame_samples;
+    ti.has_speech              = true;
+    ti.speech_lookahead_frames = m->hparams.lookahead_frames;
+    ti.threshold               = m->hparams.threshold;
+
+    m->roles = TRANSCRIBE_ROLE_VAD | TRANSCRIBE_ROLE_TURN;
+    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<Model *>(model);
+
     const size_t half = static_cast<size_t>(m->hparams.attn.head_dim / 2);
     if (load_common::read_f32_tensor_checked(loader.gguf(), loader.path(), "rope.freqs", half, kTag, m->rope_freqs) !=
         load_common::ReadF32Result::Ok) {
@@ -124,17 +142,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    TurnModelInfo & ti         = m->turn_info;
-    ti.max_audio_samples       = 0;
-    ti.frame_samples           = m->hparams.frame_samples;
-    ti.has_speech              = true;
-    ti.speech_lookahead_frames = m->hparams.lookahead_frames;
-    ti.threshold               = m->hparams.threshold;
-
-    m->roles = TRANSCRIBE_ROLE_VAD | TRANSCRIBE_ROLE_TURN;
-    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -362,7 +369,8 @@ Model::~Model() {
 
 const Arch arch = {
     /* .name             = */ "sava",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

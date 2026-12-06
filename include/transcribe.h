@@ -1087,12 +1087,18 @@ TRANSCRIBE_API transcribe_device_t transcribe_model_device(const struct transcri
  *
  *          Setting the TRANSCRIBE_NO_MMAP environment variable (to anything
  *          but "0") forces no_mmap for every load in the process.
+ *
+ * metadata_only: reads only the GGUF header; info calls answer as after a full
+ *          load, session inits refuse it (INVALID_ARG). A legacy .bin must be
+ *          complete (tensor table checked, bytes not read). Uses former
+ *          padding: initialise with transcribe_model_load_params_init.
  */
 struct transcribe_model_load_params {
     uint64_t                   struct_size;
     transcribe_backend_request backend;
     transcribe_device_t        device;
     bool                       no_mmap;
+    bool                       metadata_only;
 };
 
 TRANSCRIBE_API void transcribe_model_load_params_init(struct transcribe_model_load_params * params);

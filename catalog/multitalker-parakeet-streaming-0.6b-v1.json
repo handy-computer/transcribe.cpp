@@ -16,6 +16,7 @@
   "docs_page": "multitalker-parakeet-streaming-0.6b-v1.md",
   "languages": ["en"],
   "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

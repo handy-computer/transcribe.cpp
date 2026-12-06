@@ -132,6 +132,8 @@ General rules:
   load: they are memory-mapped from the file wherever the device allows it, so
   a write crashes. Load-time transforms (fusions, promotions, packing) write
   new tensors into their own buffer and repoint the weight slot.
+- A family's `load_header` sets everything a model reports without running, from
+  GGUF KVs alone; `load_weights` reads tensors. `metadata_only` runs only the first.
 - Do not mix functional changes with broad reformatting or unrelated cleanup.
 - Keep comments concise. Explain non-obvious invariants, ABI contracts, tensor
   layout, numerical choices, and portability traps. Do not preserve local task

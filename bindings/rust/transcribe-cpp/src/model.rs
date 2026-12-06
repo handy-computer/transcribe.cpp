@@ -39,6 +39,8 @@ use crate::vad::VadSession;
 use crate::version;
 
 /// Options for loading a model.
+///
+/// Build it with `..Default::default()` so new fields do not break your code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelOptions {
     /// Which backend to request. Default [`Backend::Auto`]. An explicit device
@@ -54,6 +56,9 @@ pub struct ModelOptions {
     /// place; write a new file and rename it over the old one. The
     /// `TRANSCRIBE_NO_MMAP=1` environment variable forces `true`.
     pub no_mmap: bool,
+    /// Read only the GGUF header: info calls answer as after a full load;
+    /// opening a session fails with `Error::InvalidArgument`. Default `false`.
+    pub metadata_only: bool,
 }
 
 impl Default for ModelOptions {
@@ -62,6 +67,7 @@ impl Default for ModelOptions {
             backend: Backend::Auto,
             device: None,
             no_mmap: false,
+            metadata_only: false,
         }
     }
 }
@@ -150,6 +156,7 @@ impl Model {
             .as_ref()
             .map_or(std::ptr::null_mut(), |device| device.handle);
         params.no_mmap = options.no_mmap;
+        params.metadata_only = options.metadata_only;
 
         let mut out: *mut sys::transcribe_model = std::ptr::null_mut();
         let status = unsafe { sys::transcribe_model_load_file(c_path.as_ptr(), &params, &mut out) };

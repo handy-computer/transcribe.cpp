@@ -156,6 +156,9 @@ export interface ModelOptions {
    *  write a new file and rename it over the old one. The
    *  `TRANSCRIBE_NO_MMAP=1` environment variable forces true. */
   noMmap?: boolean;
+  /** Read only the GGUF header: info calls answer as after a full load;
+   *  opening a session throws InvalidArgument. Default false. */
+  metadataOnly?: boolean;
 }
 
 export interface SessionOptions {

@@ -225,13 +225,14 @@ namespace {
 
 constexpr const char k_default_variant[] = "moonshine-streaming";
 
-extern transcribe_status load(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_header(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_weights(Loader &, const transcribe_model_load_params *, transcribe_model *);
 extern transcribe_status init_context(transcribe_model *, const transcribe_session_params *, transcribe_session **);
 extern transcribe_status run(transcribe_session *, const float *, int, const transcribe_run_params *);
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<MoonshineStreamingModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -260,6 +261,13 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     // Publish the advisory window now that the decoder position cap is known
     // (first point it's available after hparams).
     m->caps.max_audio_ms = moonshine_streaming_max_audio_ms(m->hparams);
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<MoonshineStreamingModel *>(model);
 
     gguf_init_params init_params{};
     init_params.no_alloc     = true;
@@ -292,8 +300,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     }
     gguf_free(gguf_data);
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -2415,7 +2421,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 extern const Arch arch = {
     /* .name             = */ "moonshine_streaming",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

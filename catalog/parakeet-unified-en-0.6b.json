@@ -17,6 +17,7 @@
   "languages": ["en"],
   "language_tag_form": "bare-bcp47",
   "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
   "capabilities": {
     "transcribe": {"supported":true,"verified":true},
     "translate": {"supported":false},

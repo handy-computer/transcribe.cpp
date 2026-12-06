@@ -143,6 +143,11 @@ repoint the weight slot (see `fuse_batch_norm`, cohere's
 `fuse_encoder_q_bias`). A stray write crashes the process on CPU and Metal;
 compare a default run against `--no-mmap` to confirm the outputs match.
 
+Split loading into two Arch hooks: `load_header` builds the model from GGUF KVs
+(caps incl. `max_audio_ms`, roles, features, limits, tokenizer, role info) and
+`load_weights` does frontends, tensors and backends. Add the family's fixture to
+`tests/metadata_only_unit.cpp`.
+
 Wire the new family into the arch dispatch in `src/` per the existing
 family wiring. Build iteratively:
 

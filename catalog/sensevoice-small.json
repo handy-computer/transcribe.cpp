@@ -16,6 +16,7 @@
   "docs_page": "sensevoice-small.md",
   "languages": ["zh","yue","en","ja","ko"],
   "long_form_strategy": "soft-window",
+  "max_audio_s": 30.0,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},
