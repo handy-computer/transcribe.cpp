@@ -14,6 +14,7 @@
   "docs_page": "granite-speech.md",
   "languages": ["en","fr","de","es","pt","ja"],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 377.4,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":true,"verified":false,"targets":["en","fr","de","es","pt","ja","it","zh"],"pairs":["en>fr","fr>en","en>de","de>en","en>es","es>en","en>pt","pt>en","en>ja","ja>en","en>it","en>zh"],"note":"translation is reached via a separate chat-template prompt; scripts/convert-granite.py is authoritative for the target set"},

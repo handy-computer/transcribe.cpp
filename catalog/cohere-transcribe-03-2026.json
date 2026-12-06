@@ -14,6 +14,7 @@
   "docs_page": "cohere.md",
   "languages": ["en","fr","de","es","it","pt","nl","pl","el","ar","ja","zh","vi","ko"],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 400.0,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

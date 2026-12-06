@@ -16,6 +16,7 @@
   "docs_page": "nemotron-speech-streaming-en-0.6b.md",
   "languages": ["en"],
   "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

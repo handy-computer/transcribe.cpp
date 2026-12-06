@@ -14,6 +14,7 @@
   "docs_page": "voxtral.md",
   "languages": ["en","fr","de","es","it","pt","nl","hi"],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 10448.64,
   "benchmark_exceptions": [
     {"kind":"speed","match":{"machine":"m4-max","backend":"cpu"},"reason":"The model card explicitly scopes this 24B GPU-class model to Metal; CPU execution is impractical at its 14.3-25.8 GB publication-quant footprint."}
   ],

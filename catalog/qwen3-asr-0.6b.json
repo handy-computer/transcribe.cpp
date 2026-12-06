@@ -18,6 +18,7 @@
     "fil", "fa", "el", "ro", "hu", "mk"
   ],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 5218.56,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

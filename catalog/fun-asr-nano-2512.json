@@ -16,6 +16,7 @@
   "docs_page": "fun-asr-nano.md",
   "languages": ["zh","en","ja"],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 19514.88,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

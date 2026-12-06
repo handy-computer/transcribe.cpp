@@ -14,6 +14,7 @@
   "docs_page": "granite-speech.md",
   "languages": ["en","fr","de","es","pt"],
   "long_form_strategy": "hard-cap",
+  "max_audio_s": 384.0,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},

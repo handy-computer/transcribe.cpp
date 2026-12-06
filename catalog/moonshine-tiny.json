@@ -14,6 +14,7 @@
   "docs_page": "moonshine.md",
   "languages": ["en"],
   "long_form_strategy": "soft-window",
+  "max_audio_s": 48.5,
   "capabilities": {
     "transcribe": {"supported":true,"verified":false},
     "translate": {"supported":false},
