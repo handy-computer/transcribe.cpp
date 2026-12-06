@@ -223,6 +223,11 @@ truncate or rewrite a model file in place while it is loaded; write a new file
 and rename it over the old one. Set `ModelOptions::no_mmap` (or the
 `TRANSCRIBE_NO_MMAP=1` environment variable) to copy the weights instead.
 
+Set `ModelOptions::metadata_only` to read only the GGUF header: no weights, no
+backend. The model reports its capabilities (including `max_audio_ms`), roles
+and role info as a full load would, even from a file truncated right after its
+header, and refuses to open a session.
+
 ## Packaging a distributable (`shared` / `dynamic-backends`)
 
 With the **default static** build there is nothing to do — the native code is

@@ -413,6 +413,63 @@ transcribe_status whisper_load(Loader &                             loader,
         m->tok.set_pretokenizer("gpt2");
     }
 
+    // Capabilities: apply family invariants, then let the GGUF KV
+    // override, then install the language list from general.languages.
+    apply_family_invariants(*m);
+    m->caps.n_languages = 0;
+    m->caps.languages   = nullptr;
+
+    if (const transcribe_status st = read_capability_kv(loader.gguf(), m->caps); st != TRANSCRIBE_OK) {
+        return st;
+    }
+    if (const transcribe_status st = read_languages_kv(loader.gguf(), *m); st != TRANSCRIBE_OK) {
+        return st;
+    }
+
+    // Resolve per-language token ids and keep an owned copy of the language
+    // list (decoder code reads m->lang_codes directly rather than walking the
+    // capability chain). Hydrating here surfaces a vocab drift at load.
+    //
+    // .en models advertise ["en"] but their vocab has no "<|en|>" token (the
+    // .en prefix is bare <|sot|>), so keep lang_codes (to accept
+    // params.language == "en") but leave lang_token_ids empty; the run path
+    // gates <|lang|>/<|task|> emission on supports_language_detect.
+    m->lang_codes.clear();
+    m->lang_token_ids.clear();
+    const bool is_multilingual = m->caps.supports_language_detect;
+    if (m->caps.languages != nullptr && m->caps.n_languages > 0) {
+        m->lang_codes.reserve(static_cast<size_t>(m->caps.n_languages));
+        if (is_multilingual) {
+            m->lang_token_ids.reserve(static_cast<size_t>(m->caps.n_languages));
+        }
+        for (int i = 0; i < m->caps.n_languages; ++i) {
+            const char * code = m->caps.languages[i];
+            if (code == nullptr || code[0] == '\0') {
+                continue;
+            }
+            m->lang_codes.emplace_back(code);
+            if (!is_multilingual) {
+                continue;
+            }
+            const std::string piece = std::string("<|") + code + "|>";
+            const int         id    = m->tok.find(piece);
+            if (id < 0) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                        "whisper: language '%s' has no '%s' token "
+                        "in tokenizer vocab",
+                        code, piece.c_str());
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            m->lang_token_ids.push_back(static_cast<int32_t>(id));
+        }
+    }
+
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Mel frontend. Whisper-style 80-bin log-mel at 16 kHz, with
     // per-utterance log10 + clamp(max-8) + (+4)/4 normalization,
     // periodic Hann window, and reflect padding around the centered
@@ -484,57 +541,6 @@ transcribe_status whisper_load(Loader &                             loader,
         return st;
     }
     gguf_free(gguf_data);
-
-    // Capabilities: apply family invariants, then let the GGUF KV
-    // override, then install the language list from general.languages.
-    apply_family_invariants(*m);
-    m->caps.n_languages = 0;
-    m->caps.languages   = nullptr;
-
-    if (const transcribe_status st = read_capability_kv(loader.gguf(), m->caps); st != TRANSCRIBE_OK) {
-        return st;
-    }
-    if (const transcribe_status st = read_languages_kv(loader.gguf(), *m); st != TRANSCRIBE_OK) {
-        return st;
-    }
-
-    // Resolve per-language token ids and keep an owned copy of the language
-    // list (decoder code reads m->lang_codes directly rather than walking the
-    // capability chain). Hydrating here surfaces a vocab drift at load.
-    //
-    // .en models advertise ["en"] but their vocab has no "<|en|>" token (the
-    // .en prefix is bare <|sot|>), so keep lang_codes (to accept
-    // params.language == "en") but leave lang_token_ids empty; the run path
-    // gates <|lang|>/<|task|> emission on supports_language_detect.
-    m->lang_codes.clear();
-    m->lang_token_ids.clear();
-    const bool is_multilingual = m->caps.supports_language_detect;
-    if (m->caps.languages != nullptr && m->caps.n_languages > 0) {
-        m->lang_codes.reserve(static_cast<size_t>(m->caps.n_languages));
-        if (is_multilingual) {
-            m->lang_token_ids.reserve(static_cast<size_t>(m->caps.n_languages));
-        }
-        for (int i = 0; i < m->caps.n_languages; ++i) {
-            const char * code = m->caps.languages[i];
-            if (code == nullptr || code[0] == '\0') {
-                continue;
-            }
-            m->lang_codes.emplace_back(code);
-            if (!is_multilingual) {
-                continue;
-            }
-            const std::string piece = std::string("<|") + code + "|>";
-            const int         id    = m->tok.find(piece);
-            if (id < 0) {
-                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                        "whisper: language '%s' has no '%s' token "
-                        "in tokenizer vocab",
-                        code, piece.c_str());
-                return TRANSCRIBE_ERR_GGUF;
-            }
-            m->lang_token_ids.push_back(static_cast<int32_t>(id));
-        }
-    }
 
     m->t_load_us = ggml_time_us() - t_load_start;
     *out_model   = m.release();

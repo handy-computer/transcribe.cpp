@@ -103,6 +103,15 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
+    m->roles = TRANSCRIBE_ROLE_VAD;
+    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (load_common::metadata_only(params)) {
+        return load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     GgufGuard guard;
     {
         gguf_init_params init_params{};
@@ -131,8 +140,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->roles = TRANSCRIBE_ROLE_VAD;
-    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
     m->t_load_us = ggml_time_us() - t_load_start;
     *out_model   = m.release();
     return TRANSCRIBE_OK;
@@ -407,6 +414,15 @@ transcribe_status load_from_bin(const char *                         path,
     hp.chunk      = 576;
     hp.padded     = 640;
 
+    m->roles = TRANSCRIBE_ROLE_VAD;
+    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    // Metadata-only load: everything above came from the record table; stop
+    // before any tensor data, backend or weight allocation.
+    if (load_common::metadata_only(params)) {
+        return load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     ggml_init_params ip{};
     ip.no_alloc = true;
     ip.mem_size = k_bin_count * ggml_tensor_overhead();
@@ -464,8 +480,6 @@ transcribe_status load_from_bin(const char *                         path,
     if (auto st = build_derived_weights(*m); st != TRANSCRIBE_OK) {
         return st;
     }
-    m->roles = TRANSCRIBE_ROLE_VAD;
-    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
     m->t_load_us = ggml_time_us() - t_load_start;
     *out_model   = m.release();
     return TRANSCRIBE_OK;

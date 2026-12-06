@@ -54,6 +54,14 @@ pub struct ModelOptions {
     /// place; write a new file and rename it over the old one. The
     /// `TRANSCRIBE_NO_MMAP=1` environment variable forces `true`.
     pub no_mmap: bool,
+    /// Read only the GGUF header: no weights are read and no backend is
+    /// opened, and a file truncated right after its header loads too.
+    /// Default `false`. The model answers every introspection call
+    /// (capabilities including `max_audio_ms`, roles, features, role info)
+    /// as a full load would; opening any session on it fails with an invalid
+    /// argument error. For catalogs and model pickers that need a model's
+    /// limits before downloading its weights.
+    pub metadata_only: bool,
 }
 
 impl Default for ModelOptions {
@@ -62,6 +70,7 @@ impl Default for ModelOptions {
             backend: Backend::Auto,
             device: None,
             no_mmap: false,
+            metadata_only: false,
         }
     }
 }
@@ -150,6 +159,7 @@ impl Model {
             .as_ref()
             .map_or(std::ptr::null_mut(), |device| device.handle);
         params.no_mmap = options.no_mmap;
+        params.metadata_only = options.metadata_only;
 
         let mut out: *mut sys::transcribe_model = std::ptr::null_mut();
         let status = unsafe { sys::transcribe_model_load_file(c_path.as_ptr(), &params, &mut out) };

@@ -391,6 +391,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return TRANSCRIBE_ERR_GGUF;
     }
 
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Reopen with no_alloc to bind the tensor catalog.
     gguf_init_params init_params{};
     init_params.no_alloc = true;

@@ -541,6 +541,16 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     }
     fill_conformer_hp(m->hparams, m->conformer_hp);
 
+    m->roles = TRANSCRIBE_ROLE_DIARIZE;
+    // The abort callback is honored (transcribe_diarize_set_abort_callback).
+    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Mel front-end (NeMo AudioToMelSpectrogramPreprocessor; normalize=none).
     {
         transcribe::MelConfig cfg{};
@@ -601,9 +611,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->roles = TRANSCRIBE_ROLE_DIARIZE;
-    // The abort callback is honored (transcribe_diarize_set_abort_callback).
-    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
     m->t_load_us = ggml_time_us() - t_load_start;
     *out_model   = m.release();
     return TRANSCRIBE_OK;

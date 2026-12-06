@@ -1021,6 +1021,22 @@ static bool transcribe_backend_available_impl(int raw) {
 
 // Lifecycle
 
+// A family loader that ignored metadata_only would hand back a fully loaded
+// model the caller asked not to pay for: refuse it rather than return it.
+// Every loader honours the flag (load_common::finish_metadata_only); this
+// keeps a new family from silently skipping it.
+static transcribe_status check_metadata_only(const struct transcribe_model_load_params * params,
+                                             transcribe_status                           st,
+                                             struct transcribe_model **                  out_model) {
+    if (st != TRANSCRIBE_OK || !params->metadata_only || *out_model == nullptr || (*out_model)->metadata_only) {
+        return st;
+    }
+    transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                        "transcribe_model_load_file: arch '%s' does not support metadata_only",
+                        transcribe_model_arch_string(*out_model));
+    return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
+}
+
 static transcribe_status transcribe_model_load_file_impl(const char *                                path,
                                                          const struct transcribe_model_load_params * params,
                                                          struct transcribe_model **                  out_model) {
@@ -1048,17 +1064,18 @@ static transcribe_status transcribe_model_load_file_impl(const char *           
     }
     // Full-size view for the family loaders: defaults first, then only the
     // prefix the caller's struct_size covers, so every trailing field is
-    // readable (no_mmap reads false for a caller built before it existed).
-    // The bool is re-derived from its raw byte: a C caller can store any
-    // value there, and loading a non-0/1 byte as bool is UB.
+    // readable (no_mmap / metadata_only read false for a caller built before
+    // they existed). The bools are re-derived from their raw bytes: a C
+    // caller can store any value there, and loading a non-0/1 byte as bool
+    // is UB.
     struct transcribe_model_load_params params_view;
     transcribe_model_load_params_init(&params_view);
     std::memcpy(&params_view, params,
                 static_cast<size_t>(std::min<uint64_t>(params->struct_size, sizeof(params_view))));
-    {
-        unsigned char no_mmap_raw = 0;
-        std::memcpy(&no_mmap_raw, &params_view.no_mmap, sizeof(no_mmap_raw));
-        params_view.no_mmap = no_mmap_raw != 0;
+    for (bool * flag : { &params_view.no_mmap, &params_view.metadata_only }) {
+        unsigned char raw = 0;
+        std::memcpy(&raw, flag, sizeof(raw));
+        *flag = raw != 0;
     }
     params = &params_view;
 
@@ -1119,8 +1136,10 @@ static transcribe_status transcribe_model_load_file_impl(const char *           
     }
 
     if (magic == 0x67676d6cu) {
-        return silero_bin ? transcribe::silero_vad::load_from_bin(path, params, out_model) :
-                            transcribe::whisper::load_from_bin(path, params, out_model);
+        return check_metadata_only(params,
+                                   silero_bin ? transcribe::silero_vad::load_from_bin(path, params, out_model) :
+                                                transcribe::whisper::load_from_bin(path, params, out_model),
+                                   out_model);
     }
 
     // Header-only GGUF inspection. The Loader is stack-allocated; if
@@ -1158,7 +1177,7 @@ static transcribe_status transcribe_model_load_file_impl(const char *           
     if (st == TRANSCRIBE_OK && *out_model != nullptr) {
         (*out_model)->meta = loader.meta();
     }
-    return st;
+    return check_metadata_only(params, st, out_model);
 }
 
 static void transcribe_model_free_impl(struct transcribe_model * model) {

@@ -336,6 +336,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
             static_cast<int64_t>(m->hparams.dec_n_kv_heads) * m->hparams.dec_head_dim * m->hparams.dec_n_layers * 2;
     }
 
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Mel frontend (Whisper feature extractor; per-utterance log norm).
     {
         transcribe::MelConfig cfg{};

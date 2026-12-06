@@ -275,6 +275,11 @@ rewrite a model file in place while it is loaded; write a new file and rename
 it over the old one. `{ noMmap: true }` (or `TRANSCRIBE_NO_MMAP=1`) copies the
 weights instead.
 
+`{ metadataOnly: true }` reads only the GGUF header: no weights, no backend. The
+model reports its capabilities (including `maxAudioMs`), roles and role info as
+a full load would, even from a file truncated right after its header, and
+refuses to open a session.
+
 ## Thread-safety
 
 Your JavaScript runs on one thread, but `run`/`feed`/`finalize` dispatch the

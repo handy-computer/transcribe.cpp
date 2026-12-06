@@ -210,6 +210,19 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+
+    m->turn_info.max_audio_samples = m->hparams.max_audio_samples;  // a clip model: no frames, no speech track
+    m->turn_info.threshold         = m->hparams.threshold;
+
+    m->roles = TRANSCRIBE_ROLE_TURN;
+    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (load_common::metadata_only(params)) {
+        return load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     if (auto st = install_mel(loader, *m); st != TRANSCRIBE_OK) {
         return st;
     }
@@ -259,11 +272,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     bool dec_flash_unused = false;
     flash::apply_env_overrides(m->use_flash, dec_flash_unused);
 
-    m->turn_info.max_audio_samples = m->hparams.max_audio_samples;  // a clip model: no frames, no speech track
-    m->turn_info.threshold         = m->hparams.threshold;
-
-    m->roles = TRANSCRIBE_ROLE_TURN;
-    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
     m->t_load_us = ggml_time_us() - t_load_start;
     *out_model   = m.release();
     return TRANSCRIBE_OK;

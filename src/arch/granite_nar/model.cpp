@@ -272,6 +272,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         }
     }
 
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Mel frontend.
     // The NLE shares the whisper-mode feature extractor with AR Granite
     // but the NAR GGUF doesn't ship pre_emphasis / f_min / f_max KVs (the

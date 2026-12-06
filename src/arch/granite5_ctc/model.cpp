@@ -162,6 +162,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Mel frontend. The converter bakes the torchaudio htk filterbank and
     // the periodic Hann window into the GGUF, so the C++ frontend runs on
     // bit-identical buffers rather than recomputed ones.

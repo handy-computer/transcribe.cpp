@@ -195,6 +195,18 @@ rather than process memory. Don't truncate or rewrite a model file in place
 while it is loaded; write a new file and rename it over the old one.
 `Model(no_mmap=True)` copies the weights instead.
 
+`Model(path, metadata_only=True)` reads only the GGUF header: no weights, no
+backend. The model answers `capabilities` (including `max_audio_ms`), `roles`,
+`supports()`, `arch`, `variant` and the role `*_info` queries as a
+full load would, and works on a file truncated right after its header, so a
+catalog or model picker can learn a model's limits before downloading it.
+Opening any session on it raises `InvalidArgument`.
+
+```python
+with transcribe_cpp.Model("model.gguf", metadata_only=True) as model:
+    print(model.capabilities.max_audio_ms)  # 0 = no practical limit
+```
+
 | Variable | Effect |
 |---|---|
 | `TRANSCRIBE_BACKEND` | overrides the `"auto"` default; explicit `backend=` still wins |

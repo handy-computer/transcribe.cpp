@@ -161,6 +161,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     // docs/input-limits.md.
     m->caps.max_audio_ms = medasr_max_audio_ms(m->hparams);
 
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Reopen for tensor metadata.
     gguf_init_params init_params{};
     init_params.no_alloc     = true;

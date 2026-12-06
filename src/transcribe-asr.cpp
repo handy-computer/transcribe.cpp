@@ -753,6 +753,9 @@ static transcribe_status transcribe_session_init_impl(struct transcribe_model * 
     if ((model->roles & TRANSCRIBE_ROLE_ASR) == 0) {
         return TRANSCRIBE_ERR_UNSUPPORTED_ROLE;
     }
+    if (const auto st = transcribe::reject_metadata_only(model, "transcribe_session_init"); st != TRANSCRIBE_OK) {
+        return st;
+    }
     // NULL params means "all defaults" (see transcribe_model_load_file).
     struct transcribe_session_params params_defaults;
     transcribe_session_params_init(&params_defaults);

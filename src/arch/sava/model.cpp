@@ -58,6 +58,23 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+
+    TurnModelInfo & ti         = m->turn_info;
+    ti.max_audio_samples       = 0;
+    ti.frame_samples           = m->hparams.frame_samples;
+    ti.has_speech              = true;
+    ti.speech_lookahead_frames = m->hparams.lookahead_frames;
+    ti.threshold               = m->hparams.threshold;
+
+    m->roles = TRANSCRIBE_ROLE_VAD | TRANSCRIBE_ROLE_TURN;
+    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (load_common::metadata_only(params)) {
+        return load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     const size_t half = static_cast<size_t>(m->hparams.attn.head_dim / 2);
     if (load_common::read_f32_tensor_checked(loader.gguf(), loader.path(), "rope.freqs", half, kTag, m->rope_freqs) !=
         load_common::ReadF32Result::Ok) {
@@ -124,15 +141,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    TurnModelInfo & ti         = m->turn_info;
-    ti.max_audio_samples       = 0;
-    ti.frame_samples           = m->hparams.frame_samples;
-    ti.has_speech              = true;
-    ti.speech_lookahead_frames = m->hparams.lookahead_frames;
-    ti.threshold               = m->hparams.threshold;
-
-    m->roles = TRANSCRIBE_ROLE_VAD | TRANSCRIBE_ROLE_TURN;
-    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
     m->t_load_us = ggml_time_us() - t_load_start;
     *out_model   = m.release();
     return TRANSCRIBE_OK;

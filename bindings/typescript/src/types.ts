@@ -156,6 +156,12 @@ export interface ModelOptions {
    *  write a new file and rename it over the old one. The
    *  `TRANSCRIBE_NO_MMAP=1` environment variable forces true. */
   noMmap?: boolean;
+  /** Read only the GGUF header: no weights are read and no backend is opened,
+   *  and a file truncated right after its header loads too. Default false.
+   *  The model answers every introspection call (capabilities including
+   *  `maxAudioMs`, roles, role info) as a full load would; opening any session
+   *  on it throws an invalid-argument error. */
+  metadataOnly?: boolean;
 }
 
 export interface SessionOptions {

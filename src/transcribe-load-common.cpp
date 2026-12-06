@@ -17,6 +17,7 @@
 #include "transcribe-backend.h"
 #include "transcribe-env.h"
 #include "transcribe-log.h"
+#include "transcribe-model.h"
 #include "transcribe-path.h"
 
 #include <algorithm>
@@ -466,6 +467,19 @@ bool mmap_allowed(const transcribe_model_load_params * params) {
         return false;
     }
     return !env::flag("TRANSCRIBE_NO_MMAP");
+}
+
+bool metadata_only(const transcribe_model_load_params * params) {
+    return params != nullptr && params->metadata_only;
+}
+
+transcribe_status finish_metadata_only(transcribe_model *  model,
+                                       int64_t             t_load_start_us,
+                                       transcribe_model ** out_model) {
+    model->metadata_only = true;
+    model->t_load_us     = ggml_time_us() - t_load_start_us;
+    *out_model           = model;
+    return TRANSCRIBE_OK;
 }
 
 namespace {

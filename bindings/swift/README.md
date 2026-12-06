@@ -224,6 +224,11 @@ truncate or rewrite a model file in place while it is loaded; write a new file
 and rename it over the old one. `ModelOptions(noMmap: true)` copies the weights
 instead.
 
+`ModelOptions(metadataOnly: true)` reads only the GGUF header: no weights, no
+backend. The model reports its capabilities (including the audio length limit),
+roles and role info as a full load would, even from a file truncated right
+after its header, and refuses to open a session.
+
 ## Concurrency and lifetime
 
 - `Model` is shareable. In 0.x, compute is serialized per model, so concurrent

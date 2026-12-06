@@ -215,6 +215,13 @@ loaded; write a new file and rename it over the old one. `--no-mmap`
 (`transcribe_model_load_params::no_mmap`, or `TRANSCRIBE_NO_MMAP=1`) copies the
 weights instead.
 
+`transcribe_model_load_params::metadata_only` loads only the GGUF header: no
+weights are read and no backend is opened. The model answers every
+introspection call (capabilities including `max_audio_ms`, roles, role info)
+as a full load would, even from a file truncated right after its header, so
+an app can learn a model's limits before downloading its weights. It cannot
+open a session.
+
 Models whose FFN gate and up weights are stored back to back (every packed
 variant: granite, canary-qwen, qwen3-asr, voxtral, voxtral-realtime, moss,
 funasr-nano) are fused at load time by pointing one tensor at those bytes

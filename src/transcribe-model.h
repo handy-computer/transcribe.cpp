@@ -133,6 +133,13 @@ struct transcribe_model {
     // derived from this model — load time is a model-scoped fact.
     int64_t t_load_us = 0;
 
+    // Loaded with transcribe_model_load_params::metadata_only: header-derived
+    // state only (caps, roles, features, limits, variant, tokenizer, role
+    // info), no backend and no weights. Set by
+    // load_common::finish_metadata_only; every session init refuses such a
+    // model (transcribe::reject_metadata_only).
+    bool metadata_only = false;
+
     // Explicitly defaulted because the deleted copy/move declarations
     // below otherwise suppress the implicit default constructor.
     transcribe_model() = default;
@@ -224,6 +231,11 @@ inline void set_feature(transcribe_model * m, int f, bool on) {
         m->feature_bits &= ~mask;
     }
 }
+
+// Session-init guard for a model loaded with metadata_only (it has no backend
+// or weights to run on). Returns TRANSCRIBE_OK for an ordinary model;
+// otherwise logs an ERROR naming `entry` and returns TRANSCRIBE_ERR_INVALID_ARG.
+transcribe_status reject_metadata_only(const transcribe_model * m, const char * entry);
 
 inline bool has_feature(const transcribe_model * m, int f) {
     if (m == nullptr) {

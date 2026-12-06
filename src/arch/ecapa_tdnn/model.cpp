@@ -256,6 +256,14 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
     m->hparams.n_labels = static_cast<int32_t>(m->labels.codes.size());
+    m->roles            = TRANSCRIBE_ROLE_LANGID;
+    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
+
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
 
     // ---- front end ------------------------------------------------------
     // The filterbank is ne = [n_freq, n_mels], i.e. mel-major as MelConfig
@@ -333,8 +341,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->roles = TRANSCRIBE_ROLE_LANGID;
-    set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
     m->t_load_us = ggml_time_us() - t_load_start;
     *out_model   = m.release();
     return TRANSCRIBE_OK;

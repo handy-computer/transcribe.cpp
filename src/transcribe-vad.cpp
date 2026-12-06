@@ -370,6 +370,9 @@ static transcribe_status vad_session_init_impl(transcribe_model *               
     if (ops == nullptr) {
         return TRANSCRIBE_ERR_UNSUPPORTED_ROLE;
     }
+    if (const auto st = transcribe::reject_metadata_only(model, "transcribe_vad_session_init"); st != TRANSCRIBE_OK) {
+        return st;
+    }
     transcribe_vad_session_params defaults;
     transcribe_vad_session_params_init(&defaults);
     if (params == nullptr) {

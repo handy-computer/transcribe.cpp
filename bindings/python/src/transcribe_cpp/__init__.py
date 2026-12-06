@@ -1120,11 +1120,17 @@ class Model:
     rewrite the file in place while the model is open (write a new file and
     rename it over the old one). ``no_mmap=True``, or the
     ``TRANSCRIBE_NO_MMAP=1`` environment variable, copies them instead.
+
+    ``metadata_only=True`` reads only the GGUF header: no weights are read and
+    no backend is opened, and a file truncated after its header loads too.
+    Every introspection property answers as for a full load (``capabilities``,
+    ``roles``, ``supports()``, the ``*_info`` properties, ...); ``backend`` is
+    ``""`` and opening any session raises :class:`InvalidArgument`.
     """
 
     def __init__(self, path: str | os.PathLike, *,
                  backend: Backend = "auto", device: BackendDevice | None = None,
-                 no_mmap: bool = False):
+                 no_mmap: bool = False, metadata_only: bool = False):
         # Live sessions, tracked weakly: close() must free them before the
         # model, because transcribe_model_free is only valid once every
         # derived session is gone (use-after-free otherwise). Created before
@@ -1143,6 +1149,7 @@ class Model:
                 raise TypeError("device must be a BackendDevice returned by backends()")
             params.device = device._handle
         params.no_mmap = bool(no_mmap)
+        params.metadata_only = bool(metadata_only)
 
         handle = ctypes.c_void_p()
         status = _lib.transcribe_model_load_file(

@@ -1087,12 +1087,35 @@ TRANSCRIBE_API transcribe_device_t transcribe_model_device(const struct transcri
  *
  *          Setting the TRANSCRIBE_NO_MMAP environment variable (to anything
  *          but "0") forces no_mmap for every load in the process.
+ *
+ * metadata_only: false (the default) loads the model for inference. true
+ *          reads only the GGUF header (key-value metadata and tensor
+ *          infos): no tensor data is read, no backend is initialized and no
+ *          weight memory is allocated, so a file truncated at the start of
+ *          its tensor data (the header plus its alignment padding) loads
+ *          too. The model answers every introspection call —
+ *          transcribe_model_get_capabilities (including max_audio_ms),
+ *          transcribe_model_roles, transcribe_model_supports,
+ *          transcribe_model_accepts_ext_kind, the arch / variant / meta
+ *          strings, transcribe_tokenize, and the role info queries
+ *          (transcribe_langid_get_info and the label accessors,
+ *          transcribe_turn_get_info, transcribe_vad_get_info,
+ *          transcribe_diarize_get_info) — exactly as a full load would.
+ *          transcribe_model_backend() returns "" and transcribe_model_device()
+ *          NULL. Every session init (transcribe_session_init, transcribe_open
+ *          and the diarize / langid / vad / turn session inits) returns
+ *          TRANSCRIBE_ERR_INVALID_ARG. backend, device and no_mmap are
+ *          ignored. Meant for catalogs and model pickers that need a model's
+ *          limits before downloading its weights. A whisper.cpp or Silero
+ *          .bin file has no separate header: it must be complete, its tensor
+ *          table is still checked, and its weights are not loaded.
  */
 struct transcribe_model_load_params {
     uint64_t                   struct_size;
     transcribe_backend_request backend;
     transcribe_device_t        device;
     bool                       no_mmap;
+    bool                       metadata_only;
 };
 
 TRANSCRIBE_API void transcribe_model_load_params_init(struct transcribe_model_load_params * params);

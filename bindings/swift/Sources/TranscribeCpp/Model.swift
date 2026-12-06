@@ -58,6 +58,7 @@ public final class Model: @unchecked Sendable {
         params.backend = options.backend.cValue
         params.device = options.device?.handle
         params.no_mmap = options.noMmap
+        params.metadata_only = options.metadataOnly
         var out: OpaquePointer?
         let status = transcribe_model_load_file(path, &params, &out)
         try TranscribeError.check(status, context: "loading \(path)")

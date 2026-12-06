@@ -1017,6 +1017,22 @@ if(TRANSCRIBE_UV)
 endif()
 
 # -----------------------------------------------------------------------------
+# Metadata-only loads (transcribe_model_load_params::metadata_only) across the
+# fixture families: same introspection as a full load, header-only files,
+# sessions refused, old struct_size.
+# -----------------------------------------------------------------------------
+
+if(TRANSCRIBE_UV)
+    add_executable(transcribe_metadata_only_unit metadata_only_unit.cpp)
+    target_link_libraries(transcribe_metadata_only_unit PRIVATE transcribe ggml)
+    target_compile_definitions(transcribe_metadata_only_unit PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_metadata_only_unit)
+    add_dependencies(transcribe_metadata_only_unit fixtures)
+    add_test(NAME transcribe_metadata_only_unit COMMAND transcribe_metadata_only_unit)
+endif()
+
+# -----------------------------------------------------------------------------
 # Real-model gated test (developer-local, never CI)
 # -----------------------------------------------------------------------------
 #

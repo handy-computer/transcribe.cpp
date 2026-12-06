@@ -595,6 +595,26 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         m->hparams_longform = std::move(lf);
     }
 
+    // Vocabulary terms bias the greedy transducer decoders (TDT and RNN-T);
+    // CTC heads do not take them yet.
+    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->hparams.head_kind != HeadKind::CTC);
+
+    // A multitalker bundle (scripts/compose-multitalker-bundle.py) embeds a
+    // Sortformer diarizer: DIARIZATION is a property of the file. The
+    // diarizer itself is claimed after the weights load, below.
+    {
+        const int64_t k_embedded = gguf_find_key(loader.gguf(), "stt.parakeet.diarizer.embedded");
+        if (k_embedded >= 0 && gguf_get_val_bool(loader.gguf(), k_embedded)) {
+            transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_DIARIZATION, true);
+        }
+    }
+
+    // Metadata-only load: everything above came from the GGUF header; stop
+    // before any tensor data, backend or weight allocation.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
+    }
+
     // Construct the mel front-end (precomputes Hann window + Slaney mel
     // filterbank); amortized across every run on every context.
     {
@@ -703,13 +723,8 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    // Vocabulary terms bias the greedy transducer decoders (TDT and RNN-T);
-    // CTC heads do not take them yet.
-    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->host_decoder.head_kind != HostHeadKind::CTC);
-
     // Multitalker bundle post-load: fuse the diarizer conformer's BN (needs
-    // uploaded data), build its ceil-framed mel frontend, and publish the
-    // DIARIZATION capability — for a bundle it is a property of the file.
+    // uploaded data) and build its ceil-framed mel frontend.
     if (m->diar != nullptr) {
         if (const transcribe_status st = transcribe::sortformer::fuse_embedded_diar_bn(
                 *m->diar, m->plan.scheduler_list.back(), &m->diar_bn_ctx, &m->diar_bn_buffer);
@@ -729,7 +744,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
             cfg.nemo_seq_len_ceil = true;  // sortformer port framing
             m->diar_mel.emplace(cfg);
         }
-        transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_DIARIZATION, true);
     }
 
     m->t_load_us = ggml_time_us() - t_load_start;
