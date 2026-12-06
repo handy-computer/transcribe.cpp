@@ -79,13 +79,14 @@ constexpr const char k_default_variant[] = "sensevoice-small";
 // WARN and for transcribe_capabilities::max_audio_ms.
 constexpr int k_safe_audio_ms = 30000;
 
-extern transcribe_status load(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_header(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_weights(Loader &, const transcribe_model_load_params *, transcribe_model *);
 extern transcribe_status init_context(transcribe_model *, const transcribe_session_params *, transcribe_session **);
 extern transcribe_status run(transcribe_session *, const float *, int, const transcribe_run_params *);
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<SenseVoiceModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -122,11 +123,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     // WARNs and proceeds past it rather than rejecting. See docs/input-limits.md.
     m->caps.max_audio_ms = k_safe_audio_ms;
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (transcribe::load_common::metadata_only(params)) {
-        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<SenseVoiceModel *>(model);
 
     gguf_init_params init_params{};
     init_params.no_alloc     = true;
@@ -183,8 +185,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         m->frontend = std::make_unique<transcribe::KaldiFbankFrontend>(std::move(fe_params));
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -865,7 +865,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 extern const Arch arch = {
     /* .name             = */ "sensevoice",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

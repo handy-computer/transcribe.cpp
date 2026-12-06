@@ -40,8 +40,9 @@ std::vector<int32_t> synthesize_bin_suppress_tokens(bool is_multilingual, int n_
 //   TRANSCRIBE_ERR_GGUF             - structural / tensor failure
 //   TRANSCRIBE_ERR_INVALID_ARG      - bad params
 //   TRANSCRIBE_ERR_BACKEND          - backend init failure
-transcribe_status load_from_bin(const char *                                path,
-                                const struct transcribe_model_load_params * params,
-                                struct transcribe_model **                  out_model);
+// Two phases, like Arch::load_header / load_weights.
+transcribe_status load_from_bin_header(const char * path, struct transcribe_model ** out_model);
+transcribe_status load_from_bin_weights(const struct transcribe_model_load_params * params,
+                                        struct transcribe_model *                   model);
 
 }  // namespace transcribe::whisper

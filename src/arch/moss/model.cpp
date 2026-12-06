@@ -277,18 +277,12 @@ int moss_context_ceiling(int32_t n_ctx_knob, const MossHParams & hp) {
     return ceiling;
 }
 
-// Milliseconds of 16 kHz audio per audio token: the Whisper encoder halves
-// the mel frames and the adaptor merges audio_merge_size of them.
 double moss_ms_per_audio_token(const MossHParams & hp) {
     return static_cast<double>(hp.fe_hop_length) * 2.0 * hp.audio_merge_size * 1000.0 / hp.fe_sample_rate;
 }
 
-// Largest audio-token count whose prompt (baked prefix + audio span with its
-// time markers + baked suffix) plus the k_max_new generation reserve fits the
-// decoder context: the bound run()'s up-front gate enforces at n_ctx == 0.
-// The span is counted with build_audio_span itself, so the digit markers
-// (every time_marker_every_seconds, ~6% of a two-hour span) are included.
-// 0 when the context or rate constants are missing.
+// Most audio tokens whose prompt (time markers included, via build_audio_span)
+// plus k_max_new fits the context: run()'s gate at n_ctx == 0. 0 if unknown.
 int moss_max_audio_tokens(const MossHParams & hp) {
     const int budget = hp.dec_max_position_embeddings - static_cast<int>(hp.prompt_prefix_tokens.size()) -
                        static_cast<int>(hp.prompt_suffix_tokens.size()) - k_max_new;
@@ -315,17 +309,14 @@ int moss_max_audio_tokens(const MossHParams & hp) {
     return lo;
 }
 
-// transcribe_capabilities::max_audio_ms: the longest audio the up-front gate
-// accepts with the baked prompt (a vocabulary hint lengthens the prompt and
-// lowers it). Advisory, like the other decoder-context families: the encoder
-// token count for a given clip length is approximate.
+// Advisory: a vocabulary hint lengthens the prompt and lowers the real bound.
 int64_t moss_max_audio_ms(const MossHParams & hp) {
     return static_cast<int64_t>(moss_max_audio_tokens(hp) * moss_ms_per_audio_token(hp));
 }
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<MossModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -368,20 +359,10 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return TRANSCRIBE_ERR_GGUF;
     }
 
-    // Publish the input-length ceiling (decoder context / audio-token rate).
     m->caps.max_audio_ms = moss_max_audio_ms(m->hparams);
 
-    // Basis for transcribe_session_get_limits. The time markers ride on the
-    // audio, so they are folded into the rate: ms_per_audio_token is the
-    // audio per context token left after the prompt and the reserve, which
-    // makes the query's (model_max_ctx - prompt_overhead - gen_reserve) *
-    // ms_per_audio_token exactly caps.max_audio_ms at n_ctx == 0 (the +0.5
-    // keeps the double product from truncating 1 ms low), and a slight
-    // underestimate at a lower n_ctx, where markers have fewer digits. The
-    // guard is the context and rate constants, not caps.max_audio_ms: a header
-    // whose prompt leaves no room (max_audio_ms 0) keeps the cap, so the query
-    // reports no audio rather than "unbounded" for a family whose run() then
-    // rejects every clip; the rate falls back to the raw audio-token rate.
+    // The time markers are folded into ms_per_audio_token, so the session
+    // limit at n_ctx 0 is caps.max_audio_ms (+0.5 against truncation).
     if (m->hparams.dec_max_position_embeddings > 0 && m->hparams.fe_hop_length > 0 && m->hparams.fe_sample_rate > 0) {
         m->limits.has_context_cap = true;
         m->limits.model_max_ctx   = m->hparams.dec_max_position_embeddings;
@@ -396,11 +377,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
             static_cast<int64_t>(m->hparams.dec_n_kv_heads) * m->hparams.dec_head_dim * m->hparams.dec_n_layers * 2;
     }
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (transcribe::load_common::metadata_only(params)) {
-        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<MossModel *>(model);
 
     // Mel frontend (Whisper feature extractor; per-utterance log norm).
     {
@@ -479,8 +461,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         }
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -1501,7 +1481,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 extern const Arch arch = {
     /* .name             = */ "moss",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

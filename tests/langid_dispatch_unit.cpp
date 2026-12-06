@@ -64,7 +64,8 @@ const transcribe::LangidOps k_ops = { fake_labels, fake_new_session, fake_run };
 
 const transcribe::Arch k_arch = {
     /* .name             = */ "fake-langid",
-    /* .load             = */ nullptr,
+    /* .load_header      = */ nullptr,
+    /* .load_weights     = */ nullptr,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

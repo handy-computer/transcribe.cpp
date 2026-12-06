@@ -379,11 +379,9 @@ bool whisper_perf_enabled() {
 }
 
 // load
-transcribe_status whisper_load(Loader &                             loader,
-                               const transcribe_model_load_params * params,
-                               transcribe_model **                  out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status whisper_load_header(Loader &                             loader,
+                                      const transcribe_model_load_params * params,
+                                      transcribe_model **                  out_model) {
     auto m       = std::make_unique<WhisperModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -464,11 +462,14 @@ transcribe_status whisper_load(Loader &                             loader,
         }
     }
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (transcribe::load_common::metadata_only(params)) {
-        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status whisper_load_weights(Loader &                             loader,
+                                       const transcribe_model_load_params * params,
+                                       transcribe_model *                   model) {
+    auto * m = static_cast<WhisperModel *>(model);
 
     // Mel frontend. Whisper-style 80-bin log-mel at 16 kHz, with
     // per-utterance log10 + clamp(max-8) + (+4)/4 normalization,
@@ -542,8 +543,6 @@ transcribe_status whisper_load(Loader &                             loader,
     }
     gguf_free(gguf_data);
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -3566,7 +3565,8 @@ static transcribe_status whisper_run_validate(const transcribe_session * ctx, co
 
 extern const Arch arch = {
     /* .name             = */ "whisper",
-    /* .load             = */ whisper_load,
+    /* .load_header      = */ whisper_load_header,
+    /* .load_weights     = */ whisper_load_weights,
     /* .init_context     = */ whisper_init_context,
     /* .run              = */ whisper_run,
     /* .run_batch        = */ whisper_run_batch,

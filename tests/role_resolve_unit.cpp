@@ -33,7 +33,8 @@ transcribe_status fake_run(transcribe_session *, const float *, int, const trans
 
 const transcribe::Arch k_asr_arch = {
     /* .name             = */ "fake_asr",
-    /* .load             = */ nullptr,
+    /* .load_header      = */ nullptr,
+    /* .load_weights     = */ nullptr,
     /* .init_context     = */ fake_init_context,
     /* .run              = */ fake_run,
 };
@@ -41,7 +42,8 @@ const transcribe::Arch k_asr_arch = {
 // init_context without run: not a usable ASR arch.
 const transcribe::Arch k_half_asr_arch = {
     /* .name             = */ "fake_half_asr",
-    /* .load             = */ nullptr,
+    /* .load_header      = */ nullptr,
+    /* .load_weights     = */ nullptr,
     /* .init_context     = */ fake_init_context,
 };
 

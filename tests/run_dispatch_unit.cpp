@@ -96,7 +96,8 @@ transcribe_status fake_run_validate(const transcribe_session * ctx, const transc
 const transcribe::Arch & run_validate_arch() {
     static const transcribe::Arch arch = {
         "fake-run",
-        nullptr,  // load
+        nullptr,  // load_header
+        nullptr,  // load_weights
         nullptr,  // init_context
         fake_run,
         nullptr,  // run_batch
@@ -311,7 +312,8 @@ transcribe_status fake_run_batch_abort(transcribe_session *          session,
 const transcribe::Arch & run_batch_abort_arch() {
     static const transcribe::Arch arch = {
         "fake-run-batch",
-        nullptr,               // load
+        nullptr,               // load_header
+        nullptr,               // load_weights
         nullptr,               // init_context
         fake_run,              // run (required; dispatcher gates on it)
         fake_run_batch_abort,  // run_batch (fast path)
@@ -400,8 +402,8 @@ void test_raw_text_single_batch_and_alias() {
     // Serial-fallback arch: no run_batch hook, so the dispatcher snapshots
     // the scratch slot per utterance.
     const transcribe::Arch serial_arch = {
-        "fake-raw-serial", nullptr, nullptr, fake_run_with_raw, nullptr, nullptr,
-        nullptr,           nullptr, nullptr, nullptr,           nullptr, nullptr,
+        "fake-raw-serial", nullptr, nullptr, nullptr, fake_run_with_raw, nullptr, nullptr,
+        nullptr,           nullptr, nullptr, nullptr, nullptr,           nullptr,
     };
 
     transcribe_model model;
@@ -437,8 +439,8 @@ void test_raw_text_single_batch_and_alias() {
     // the dispatcher's utterance-0 mirror must carry raw_text back into the
     // scratch slot for the single accessors.
     const transcribe::Arch fast_arch = {
-        "fake-raw-fast", nullptr, nullptr, fake_run_with_raw, fake_run_batch_with_raw, nullptr, nullptr, nullptr,
-        nullptr,         nullptr, nullptr, nullptr,
+        "fake-raw-fast", nullptr, nullptr, nullptr, fake_run_with_raw, fake_run_batch_with_raw, nullptr, nullptr,
+        nullptr,         nullptr, nullptr, nullptr, nullptr,
     };
     model.arch = &fast_arch;
     CHECK(transcribe_run_batch(&session, pcm, ns, 1, &params) == TRANSCRIBE_OK);
@@ -587,6 +589,7 @@ void test_batch_serial_truncation_is_per_utterance() {
         "fake-family-serial",
         nullptr,
         nullptr,
+        nullptr,
         fake_family_run,
         fake_family_run_batch,
         nullptr,
@@ -602,6 +605,7 @@ void test_batch_serial_truncation_is_per_utterance() {
     // No run_batch hook: the dispatcher's generic serial fallback.
     const transcribe::Arch dispatcher_arch = {
         "fake-dispatcher-serial",
+        nullptr,
         nullptr,
         nullptr,
         fake_family_run,
@@ -640,8 +644,8 @@ transcribe_status capture_run(transcribe_session *          session,
 
 const transcribe::Arch & capture_arch() {
     static const transcribe::Arch arch = {
-        "fake-prompt", nullptr, nullptr, capture_run, nullptr, nullptr,
-        nullptr,       nullptr, nullptr, nullptr,     nullptr, nullptr,
+        "fake-prompt", nullptr, nullptr, nullptr, capture_run, nullptr, nullptr,
+        nullptr,       nullptr, nullptr, nullptr, nullptr,     nullptr,
     };
     return arch;
 }

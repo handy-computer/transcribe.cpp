@@ -94,9 +94,9 @@ constexpr const char k_default_variant[] = "gigaam-v3-e2e-rnnt";
 // hardcode the upstream 25 s limit.
 constexpr int64_t k_safe_audio_ms = 25000;
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<GigaamModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -131,11 +131,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     // Long audio is windowed internally (plan_windows): no practical limit.
     m->caps.max_audio_ms = 0;
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (transcribe::load_common::metadata_only(params)) {
-        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<GigaamModel *>(model);
 
     // Reopen for tensor metadata.
     gguf_init_params init_params{};
@@ -179,8 +180,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     // copies them out of backend memory rather than recomputing.
     m->mel.init(m->hparams, m->weights);
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -960,7 +959,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 const Arch arch = {
     /*.name             =*/"gigaam",
-    /*.load             =*/load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /*.init_context     =*/init_context,
     /*.run              =*/run,
     /*.run_batch        =*/run_batch,

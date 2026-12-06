@@ -23,7 +23,9 @@
 #include "transcribe-model.h"
 #include "transcribe-vad.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 struct ggml_context;
@@ -99,6 +101,13 @@ struct HostDecoder {
     float              head_b = 0.0f;
 };
 
+struct BinRecord {
+    uint64_t offset = 0;
+    size_t   count  = 1;
+    uint32_t type   = 0;
+    bool     seen   = false;
+};
+
 struct Model final : public transcribe_model {
     HParams hparams;
     Weights weights;
@@ -111,16 +120,19 @@ struct Model final : public transcribe_model {
 
     HostDecoder host;
 
+    // .bin loads: the record table, for load_from_bin_weights.
+    std::string            bin_path;
+    std::vector<BinRecord> bin_records;
+
     Model() = default;
     ~Model() override;
 };
 
 transcribe_status build_derived_weights(Model & m);
 
-// Published whisper.cpp Silero weight files; inference remains upstream Silero.
-transcribe_status load_from_bin(const char *                         path,
-                                const transcribe_model_load_params * params,
-                                transcribe_model **                  out_model);
+// Published whisper.cpp Silero weight files, in the two load phases.
+transcribe_status load_from_bin_header(const char * path, transcribe_model ** out_model);
+transcribe_status load_from_bin_weights(const transcribe_model_load_params * params, transcribe_model * model);
 
 // Debug dump accumulators (TRANSCRIBE_DUMP_DIR only): every scored frame of
 // the current stream, appended block by block.

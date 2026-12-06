@@ -510,13 +510,14 @@ transcribe_status promote_linears_bf16_to_f32_on_cpu(CanaryQwenModel & m) {
 }
 
 // Loader entry points (forward-declared so we can register `arch` after).
-extern transcribe_status load(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_header(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_weights(Loader &, const transcribe_model_load_params *, transcribe_model *);
 extern transcribe_status init_context(transcribe_model *, const transcribe_session_params *, transcribe_session **);
 extern transcribe_status run(transcribe_session *, const float *, int, const transcribe_run_params *);
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m       = std::make_unique<CanaryQwenModel>();
     m->arch      = &arch;
     m->t_load_us = 0;
@@ -583,11 +584,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (transcribe::load_common::metadata_only(params)) {
-        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<CanaryQwenModel *>(model);
 
     // Mel frontend.
     {
@@ -686,8 +688,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         }
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -1673,7 +1673,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 extern const Arch arch = {
     /* .name             = */ "canary_qwen",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

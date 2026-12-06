@@ -92,9 +92,9 @@ transcribe_status init_storage(Model &                              m,
     return load_common::allocate_copied_weights(m.ctx_meta, m.plan, kTag, m.weight_storage);
 }
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m     = std::make_unique<Model>();
     m->arch    = &arch;
     m->variant = loader.variant().empty() ? k_default_variant : loader.variant();
@@ -106,11 +106,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     m->roles = TRANSCRIBE_ROLE_VAD;
     set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (load_common::metadata_only(params)) {
-        return load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<Model *>(model);
 
     GgufGuard guard;
     {
@@ -140,8 +141,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -304,13 +303,10 @@ struct BinReader {
 
 }  // namespace
 
-transcribe_status load_from_bin(const char *                         path,
-                                const transcribe_model_load_params * params,
-                                transcribe_model **                  out_model) {
-    *out_model                 = nullptr;
-    const int64_t t_load_start = ggml_time_us();
-    BinReader     r(path);
-    auto          bad = []() {
+transcribe_status load_from_bin_header(const char * path, transcribe_model ** out_model) {
+    *out_model = nullptr;
+    BinReader r(path);
+    auto      bad = []() {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: invalid or unsupported Silero .bin", kTag);
         return TRANSCRIBE_ERR_GGUF;
     };
@@ -331,12 +327,7 @@ transcribe_status load_from_bin(const char *                         path,
         }
     }
 
-    struct Record {
-        std::streampos offset{};
-        size_t         count = 1;
-        uint32_t       type  = 0;
-        bool           seen  = false;
-    } records[k_bin_count];
+    BinRecord records[k_bin_count];
 
     // First pass checks exact ranks/shapes and all payload bounds. Multiplication
     // uses only trusted dimensions, never attacker-supplied dimensions.
@@ -367,7 +358,7 @@ transcribe_status load_from_bin(const char *                         path,
             return bad();
         }
         const BinTensor & spec = k_bin_tensors[index];
-        Record &          rec  = records[index];
+        BinRecord &       rec  = records[index];
         if (rank != static_cast<uint32_t>(spec.rank)) {
             return bad();
         }
@@ -383,14 +374,14 @@ transcribe_status load_from_bin(const char *                         path,
         }
         rec.seen   = true;
         rec.type   = type;
-        rec.offset = r.file.tellg();
+        rec.offset = static_cast<uint64_t>(r.file.tellg());
         r.file.seekg(static_cast<std::streamoff>(bytes), std::ios::cur);
         if (!r.file) {
             return bad();
         }
         r.remaining -= static_cast<int64_t>(bytes);
     }
-    for (const Record & rec : records) {
+    for (const BinRecord & rec : records) {
         if (!rec.seen) {
             return bad();
         }
@@ -417,12 +408,21 @@ transcribe_status load_from_bin(const char *                         path,
     m->roles = TRANSCRIBE_ROLE_VAD;
     set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
 
-    // Metadata-only load: everything above came from the record table; stop
-    // before any tensor data, backend or weight allocation.
-    if (load_common::metadata_only(params)) {
-        return load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    m->bin_path.assign(path);
+    m->bin_records.assign(records, records + k_bin_count);
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
 
+transcribe_status load_from_bin_weights(const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<Model *>(model);
+
+    HParams & hp = m->hparams;
+    BinReader r(m->bin_path.c_str());
+    auto      bad = []() {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: invalid or unsupported Silero .bin", kTag);
+        return TRANSCRIBE_ERR_GGUF;
+    };
     ggml_init_params ip{};
     ip.no_alloc = true;
     ip.mem_size = k_bin_count * ggml_tensor_overhead();
@@ -451,9 +451,9 @@ transcribe_status load_from_bin(const char *                         path,
         return st;
     }
     for (size_t i = 0; i < k_bin_count; ++i) {
-        const Record & rec   = records[i];
-        const size_t   bytes = rec.count * (rec.type == 0 ? 4 : 2);
-        r.file.seekg(rec.offset);
+        const BinRecord & rec   = m->bin_records[i];
+        const size_t      bytes = rec.count * (rec.type == 0 ? 4 : 2);
+        r.file.seekg(static_cast<std::streamoff>(rec.offset));
         r.remaining = static_cast<int64_t>(bytes);
         std::vector<uint8_t> raw(bytes);
         std::vector<float>   values(rec.count);
@@ -480,8 +480,7 @@ transcribe_status load_from_bin(const char *                         path,
     if (auto st = build_derived_weights(*m); st != TRANSCRIBE_OK) {
         return st;
     }
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
+    m->bin_records.clear();
     return TRANSCRIBE_OK;
 }
 
@@ -516,7 +515,8 @@ Model::~Model() {
 
 const Arch arch = {
     /* .name             = */ "silero_vad",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

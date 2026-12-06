@@ -63,7 +63,8 @@ void fake_reset(transcribe_session *) {
 
 const transcribe::Arch k_arch = {
     /* .name             = */ "fake-stream-throw",
-    /* .load             = */ nullptr,
+    /* .load_header      = */ nullptr,
+    /* .load_weights     = */ nullptr,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

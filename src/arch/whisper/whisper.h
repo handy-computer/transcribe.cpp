@@ -7,6 +7,7 @@
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "transcribe-backend.h"
+#include "transcribe-bin-loader.h"
 #include "transcribe-load-common.h"
 #include "transcribe-mel.h"
 #include "transcribe-model.h"
@@ -271,6 +272,11 @@ struct WhisperModel final : public transcribe_model {
     // Runtime backend plan. See transcribe-backend.h.
     transcribe::BackendPlan                plan;
     transcribe::load_common::WeightStorage weight_storage;
+
+    // .bin loads: the tensor table and filterbank, for load_from_bin_weights.
+    std::string                                        bin_path;
+    std::vector<transcribe::bin_loader::BinStreamSlot> bin_slots;
+    std::vector<float>                                 bin_mel_filterbank;
 
     // Language token ids keyed by BCP-47 short code (from general.languages).
     // Resolves a params.language string to the <|lang_xx|> token id (whisper

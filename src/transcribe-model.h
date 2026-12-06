@@ -127,17 +127,12 @@ struct transcribe_model {
         int64_t kv_elems_per_ctx_token = 0;
     } limits{};
 
-    // Wall-clock load time in microseconds, captured by per-family
-    // load() (start at function entry, stop just before *out_model
-    // is set). Surfaced via transcribe_get_timings on any context
+    // Wall-clock load time in microseconds, captured around the load
+    // phases (load_phases). Surfaced via transcribe_get_timings on any context
     // derived from this model — load time is a model-scoped fact.
     int64_t t_load_us = 0;
 
-    // Loaded with transcribe_model_load_params::metadata_only: header-derived
-    // state only (caps, roles, features, limits, variant, tokenizer, role
-    // info), no backend and no weights. Set by
-    // load_common::finish_metadata_only; every session init refuses such a
-    // model (transcribe::reject_metadata_only).
+    // Loaded with metadata_only: header phase only, no backend or weights.
     bool metadata_only = false;
 
     // Explicitly defaulted because the deleted copy/move declarations
@@ -232,9 +227,7 @@ inline void set_feature(transcribe_model * m, int f, bool on) {
     }
 }
 
-// Session-init guard for a model loaded with metadata_only (it has no backend
-// or weights to run on). Returns TRANSCRIBE_OK for an ordinary model;
-// otherwise logs an ERROR naming `entry` and returns TRANSCRIBE_ERR_INVALID_ARG.
+// INVALID_ARG (logged under `entry`) for a metadata_only model, else OK.
 transcribe_status reject_metadata_only(const transcribe_model * m, const char * entry);
 
 inline bool has_feature(const transcribe_model * m, int f) {

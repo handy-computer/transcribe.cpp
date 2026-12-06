@@ -36,9 +36,15 @@ struct Arch {
     // Must be a NUL-terminated string with static lifetime.
     const char * name;
 
-    transcribe_status (*load)(Loader &                             loader,
-                              const transcribe_model_load_params * params,
-                              struct transcribe_model **           out_model);
+    // Header phase: the model from GGUF KVs alone; metadata_only stops here.
+    transcribe_status (*load_header)(Loader &                             loader,
+                                     const transcribe_model_load_params * params,
+                                     struct transcribe_model **           out_model);
+
+    // Weights phase: frontends, tensor catalog, backends and weights.
+    transcribe_status (*load_weights)(Loader &                             loader,
+                                      const transcribe_model_load_params * params,
+                                      struct transcribe_model *            model);
 
     transcribe_status (*init_context)(struct transcribe_model *         model,
                                       const transcribe_session_params * params,

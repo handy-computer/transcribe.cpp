@@ -240,9 +240,9 @@ transcribe_status build_derived_weights(Model & m) {
 // load
 // ---------------------------------------------------------------------------
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m     = std::make_unique<Model>();
     m->arch    = &arch;
     m->variant = loader.variant().empty() ? k_default_variant : loader.variant();
@@ -250,7 +250,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (auto st = read_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
-    const HParams & hp = m->hparams;
 
     if (auto st = read_labels(loader.gguf(), m->labels); st != TRANSCRIBE_OK) {
         return st;
@@ -259,11 +258,14 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     m->roles            = TRANSCRIBE_ROLE_LANGID;
     set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (transcribe::load_common::metadata_only(params)) {
-        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<Model *>(model);
+
+    const HParams & hp = m->hparams;
 
     // ---- front end ------------------------------------------------------
     // The filterbank is ne = [n_freq, n_mels], i.e. mel-major as MelConfig
@@ -341,8 +343,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -549,7 +549,8 @@ Model::~Model() {
 
 const Arch arch = {
     /* .name             = */ "ecapa_tdnn",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

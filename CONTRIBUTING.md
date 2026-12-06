@@ -132,11 +132,8 @@ General rules:
   load: they are memory-mapped from the file wherever the device allows it, so
   a write crashes. Load-time transforms (fusions, promotions, packing) write
   new tensors into their own buffer and repoint the weight slot.
-- Everything a model reports without running (capabilities including
-  `max_audio_ms`, roles, features, role info) must come from the GGUF header,
-  so a `metadata_only` load can answer it without the weights. A family's
-  `load()` sets those fields, then returns through
-  `load_common::finish_metadata_only` before any tensor data is read.
+- A family's `load_header` sets everything a model reports without running, from
+  GGUF KVs alone; `load_weights` reads tensors. `metadata_only` runs only the first.
 - Do not mix functional changes with broad reformatting or unrelated cleanup.
 - Keep comments concise. Explain non-obvious invariants, ABI contracts, tensor
   layout, numerical choices, and portability traps. Do not preserve local task

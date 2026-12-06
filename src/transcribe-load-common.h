@@ -139,20 +139,6 @@ class WeightStorage {
 // transcribe_model_load_file passes to the family loaders.
 bool mmap_allowed(const transcribe_model_load_params * params);
 
-// Whether this is a metadata-only load (transcribe_model_load_params::
-// metadata_only). `params` may be NULL (defaults: false).
-bool metadata_only(const transcribe_model_load_params * params);
-
-// Finish a metadata-only load. A family calls this once every header-derived
-// field is set (variant, caps incl. max_audio_ms, feature bits, roles,
-// limits, tokenizer, role info) and before it reads any tensor data, opens
-// a backend or allocates weights. Marks the model metadata_only, stamps its
-// load time from `t_load_start_us` (ggml_time_us()), hands it to *out_model
-// and returns TRANSCRIBE_OK. Takes ownership of `model`.
-transcribe_status finish_metadata_only(transcribe_model *  model,
-                                       int64_t             t_load_start_us,
-                                       transcribe_model ** out_model);
-
 // Give every tensor in `ctx_meta` storage on plan.primary, without filling
 // the copied ones.
 //

@@ -48,9 +48,9 @@ struct GgufGuard {
     GgufGuard & operator=(const GgufGuard &) = delete;
 };
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
-    const int64_t t_load_start = ggml_time_us();
-
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     auto m     = std::make_unique<Model>();
     m->arch    = &arch;
     m->variant = loader.variant().empty() ? k_default_variant : loader.variant();
@@ -69,11 +69,12 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     m->roles = TRANSCRIBE_ROLE_VAD | TRANSCRIBE_ROLE_TURN;
     set_feature(m.get(), TRANSCRIBE_FEATURE_CANCELLATION, true);
 
-    // Metadata-only load: everything above came from the GGUF header; stop
-    // before any tensor data, backend or weight allocation.
-    if (load_common::metadata_only(params)) {
-        return load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<Model *>(model);
 
     const size_t half = static_cast<size_t>(m->hparams.attn.head_dim / 2);
     if (load_common::read_f32_tensor_checked(loader.gguf(), loader.path(), "rope.freqs", half, kTag, m->rope_freqs) !=
@@ -141,8 +142,6 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-    *out_model   = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -370,7 +369,8 @@ Model::~Model() {
 
 const Arch arch = {
     /* .name             = */ "sava",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ nullptr,
     /* .run              = */ nullptr,
     /* .run_batch        = */ nullptr,

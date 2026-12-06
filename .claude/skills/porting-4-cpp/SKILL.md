@@ -143,15 +143,9 @@ repoint the weight slot (see `fuse_batch_norm`, cohere's
 `fuse_encoder_q_bias`). A stray write crashes the process on CPU and Metal;
 compare a default run against `--no-mmap` to confirm the outputs match.
 
-Honour `transcribe_model_load_params::metadata_only`. Set everything a caller
-can introspect from the GGUF header first (variant, `caps` including
-`max_audio_ms`, feature bits, `roles`, `limits`, tokenizer, role info), then
-`return load_common::finish_metadata_only(m.release(), t_load_start, out_model)`
-when `load_common::metadata_only(params)` is set, before the first tensor read
-(`read_f32_tensor_checked`, the mel frontend), `init_backends` or
-`load_weights`. Nothing set after the weights load may be introspectable; derive
-it from KVs or hparams instead. The central loader refuses a model that ignored
-the flag; add the family's fixture to `tests/metadata_only_unit.cpp`.
+Split loading into two Arch hooks: `load_header` builds the model from GGUF KVs
+(caps incl. `max_audio_ms`, roles, features, limits, tokenizer, role info) and
+`load_weights` does frontends, tensors and backends.
 
 Wire the new family into the arch dispatch in `src/` per the existing
 family wiring. Build iteratively:
