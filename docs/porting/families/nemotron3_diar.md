@@ -6,8 +6,7 @@ Intake signed off 2026-09-24: capability scope approved as drafted, with
 live push-audio diarization added as MUST PASS. Acceptance set = AMI Test
 MHM forced-alignment (primary) + NOTSOFAR1 Eval MHM (5-8 speaker
 coverage); DER + JER vs the measured NeMo reference, plus prob-tensor
-parity. Reference dtype BF16. License (`openmdw-1.1`) still to be
-interpreted before ship.
+parity. Reference dtype BF16. License `openmdw-1.1` (see Identity).
 
 ## DIARIZE role
 
@@ -81,7 +80,7 @@ different:
 - Architecture pattern: `encoder-diarizer`
 - Hugging Face repo: `nvidia/Nemotron-3-Diarization`
 - Hugging Face revision: `f667ed73aee57d40cc39428eb768b4fd87a0a29e`
-- License: `openmdw-1.1` (needs human interpretation before ship)
+- License: `openmdw-1.1` (OpenMDW-1.1): permissive, MIT-like incl. patent/database rights, no restrictions on outputs. Redistribution keeps a copy of the agreement (`scripts/hf_cards/files/openmdw-1.1/LICENSE`, uploaded with the GGUFs) and upstream notices; rights terminate for anyone suing over IP in the model.
 - Variants:
   - `Nemotron-3-Diarization` — this port. Reference dtype **BF16**: the `.nemo` state_dict is all BF16, and the HF `model.safetensors` F32 is a verified lossless upcast.
 

@@ -69,6 +69,8 @@ def main() -> int:
     ap.add_argument("--postprocessing-yaml", default=None,
                     help="Optional NeMo post-processing YAML; default = onset/offset 0.5, no filtering.")
     ap.add_argument("--limit", type=int, default=0, help="Run only the first N meetings (smoke).")
+    ap.add_argument("--reuse-probs", action="store_true",
+                    help="Use <pred-dir>/<uri>.probs.npy when present (resume, or Modal runs).")
     args = ap.parse_args()
 
     entries = [json.loads(l) for l in open(args.manifest) if l.strip()]
@@ -104,7 +106,11 @@ def main() -> int:
 
     rows = []
     for i, e in enumerate(entries):
-        probs, dt = run_one(e)
+        saved = pred_dir / f"{e['id']}.probs.npy"
+        if args.reuse_probs and saved.exists():
+            probs, dt = np.load(saved), 0.0
+        else:
+            probs, dt = run_one(e)
         rows.append(_emit(args, pred_dir, cfg_vad, i, e, probs, dt))
 
     with open(out_path, "w") as f:

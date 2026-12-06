@@ -1,0 +1,39 @@
+{
+  "schema": "transcribe-catalog-v1",
+  "variant": "Nemotron-3-Diarization",
+  "family": "nemotron3_diar",
+  "role": "diarize",
+  "display_name": "Nemotron 3 Diarization",
+  "params": 99259800,
+  "license": {
+    "spdx": "other",
+    "display": "OpenMDW License 1.1",
+    "name": "openmdw-1.1",
+    "link": "https://openmdw.ai/license/1-1/"
+  },
+  "upstream_repo": "nvidia/Nemotron-3-Diarization",
+  "upstream_commit": "f667ed7",
+  "published_repo": "handy-computer/Nemotron-3-Diarization-gguf",
+  "docs_page": "Nemotron-3-Diarization.md",
+  "languages": ["en"],
+  "language_tag_form": "bare-bcp47",
+  "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
+  "capabilities": {
+    "transcribe": {"supported":false},
+    "translate": {"supported":false},
+    "lang_detect": {"supported":false},
+    "timestamps": {"supported":false},
+    "streaming": {"supported":true,"verified":false},
+    "diarize": {"supported":true,"max_speakers":8,"verified":false},
+    "batching": {"supported":false}
+  },
+  "downloads": [
+    {"quant":"BF16","filename":"Nemotron-3-Diarization-BF16.gguf","size_bytes":198937312},
+    {"quant":"F16","filename":"Nemotron-3-Diarization-F16.gguf","size_bytes":200706784},
+    {"quant":"Q8_0","filename":"Nemotron-3-Diarization-Q8_0.gguf","size_bytes":108664384}
+  ],
+  "accuracy_benchmarks": [],
+  "headline_benchmark": null,
+  "speed_benchmarks": []
+}

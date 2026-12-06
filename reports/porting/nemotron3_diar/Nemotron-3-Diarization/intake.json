@@ -292,7 +292,7 @@
     "OUTPUT IS PROBABILITIES. DER/JER need thresholding plus optional post-processing. Parity gate = raw 10 ms prob-tensor parity vs the NeMo reference (arrival-order columns directly comparable). DER is compared to the reference model on the same audio/RTTMs/post-processing, not to card numbers.",
     "ACCEPTANCE DATA: LibriSpeech is single-speaker and degenerate for diarization. AMI MHM forced-alignment (3-4 spk) reuses the existing pipeline but never exercises speaker channels 5-8, the headline capability. A >4-speaker set (NOTSOFAR1 eval, 3-7 spk, FA RTTMs) and a >4-speaker oracle clip are needed to cover it.",
     "MULTITALKER INTEROP: NVIDIA's ASR integration guide pairs this model with multitalker-parakeet-streaming-0.6b-v1 (max_num_of_spks=8, fifo_len=264, spkcache_update_period=222) and nemotron-3.5-asr-streaming-0.6b (masked_asr). src/arch/parakeet/multitalker.cpp hard-binds sortformer::SortformerEmbedded, 80 ms indexing and hp.max_speakers (4). Feeding it this diarizer needs 10 ms -> 80 ms pooling and an 8-speaker path.",
-    "LICENSE: openmdw-1.1 (differs from v2.1's NVIDIA Open Model License). Needs human interpretation before shipping; not interpreted here.",
+    "LICENSE: openmdw-1.1 (differs from v2.1's NVIDIA Open Model License). RESOLVED 2026-12-06 (owner): permissive, MIT-like incl. patent/database rights, no restrictions on outputs; redistribution keeps a copy of the agreement (scripts/hf_cards/files/openmdw-1.1/LICENSE) and upstream notices; rights terminate for anyone suing over IP in the model. GGUF redistribution OK.",
     "PUSH-AUDIO LIVE DIARIZATION IS IN SCOPE (user decision 2026-09-24), and no diarizer has it today. The transcribe_stream_* API reports progress as text (committed/tentative text, words, tokens), and sortformer registers nullptr stream hooks. It needs: (1) public-API design for exposing speaker segments mid-stream (a committed vs still-open segment boundary, revision semantics while the last segment's end moves, arrival-order ids stable across feeds); (2) a STREAM-slot ext kind carrying the preset; (3) incremental mel frontend state. API/ABI shape is a human decision.",
     "STREAMING FRONTEND CONVENTION (resolved at Stage 2): the push-audio parity reference is NeMo diarize() at the same preset (whole-utterance mel). C++ push-audio output must match the C++ run-level output at that preset. Evidence (92 s 8-speaker oracle): within HF, the per-chunk streaming mel (center only on the first chunk, cut exactly as the processor streams it) is bit-identical to the whole-utterance mel on every shared frame in all three streaming modes (method: concatenate the processor's per-chunk features [:num_mel_frames_per_step], plus the whole last chunk, and compare with proc(audio)), so incremental mel costs no accuracy. HF vs NeMo diar.probs differ by mean|d| ~3e-4 regardless of streaming because of framework differences (NeMo uses the BF16-stored window/fb, HF recomputes them in fp32). FRAME-COUNT EDGE for Stage 4: NeMo emits floor(n_samples/160) frames (9200 for 92 s), HF offline 9201, HF stream 9199. C++ must emit NeMo's count in both paths, i.e. push-audio finalize must flush the tail frames that HF streaming drops."
   ],
@@ -323,7 +323,7 @@
     },
     {
       "field": "license",
-      "reason": "OPEN: openmdw-1.1 needs human interpretation before ship (Stage 8). Does not block Stages 2-4."
+      "reason": "RESOLVED 2026-12-06 (owner): openmdw-1.1 is permissive; ship with scripts/hf_cards/files/openmdw-1.1/LICENSE in the HF repo and upstream notices kept."
     }
   ]
 }
