@@ -132,6 +132,7 @@ public enum AbiStruct: Sendable {
     case turnSessionParams
     case turnParams
     case turnResult
+    case diarizeResult
 
     var cValue: transcribe_abi_struct {
         switch self {
@@ -166,6 +167,7 @@ public enum AbiStruct: Sendable {
         case .turnSessionParams: return TRANSCRIBE_ABI_TURN_SESSION_PARAMS
         case .turnParams: return TRANSCRIBE_ABI_TURN_PARAMS
         case .turnResult: return TRANSCRIBE_ABI_TURN_RESULT
+        case .diarizeResult: return TRANSCRIBE_ABI_DIARIZE_RESULT
         }
     }
 }

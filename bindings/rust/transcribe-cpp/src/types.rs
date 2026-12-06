@@ -205,6 +205,7 @@ pub enum AbiStruct {
     TurnSessionParams,
     TurnParams,
     TurnResult,
+    DiarizeResult,
 }
 
 impl AbiStruct {
@@ -244,6 +245,7 @@ impl AbiStruct {
             AbiStruct::TurnSessionParams => A::TRANSCRIBE_ABI_TURN_SESSION_PARAMS,
             AbiStruct::TurnParams => A::TRANSCRIBE_ABI_TURN_PARAMS,
             AbiStruct::TurnResult => A::TRANSCRIBE_ABI_TURN_RESULT,
+            AbiStruct::DiarizeResult => A::TRANSCRIBE_ABI_DIARIZE_RESULT,
         }
     }
 }

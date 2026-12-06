@@ -31,6 +31,7 @@ reexported!(
     DiarizeInfo,
     DiarizeOptions,
     DiarizeSessionOptions,
+    DiarizeUpdate,
     ErrorKind,
     ErrorReport,
     ExtSlot,

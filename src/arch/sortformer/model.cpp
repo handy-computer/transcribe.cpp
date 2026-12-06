@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -728,72 +729,142 @@ static transcribe_status run_offline_forward(SortformerSession * pc, SortformerM
     return TRANSCRIBE_OK;
 }
 
-// Streaming AOSC/FIFO forward core (the product path). Chunks the mel per
-// NeMo's streaming_feat_loader, runs Graph A (pre_encode) then Graph B
-// (blocks + proj + transformer + head) over the [spkcache|fifo|chunk]
-// concat, and drives the host streaming_update_sync / _compress_spkcache
-// state machine. Accumulates the T x n_spk probs in sc.stream.total_preds.
-// Family-agnostic: also driven by the parakeet multitalker bundle path.
-transcribe_status run_diar_streaming_core(DiarStreamScratch &            sc,
-                                          const SortformerHParams &      hp,
-                                          const pk::ParakeetHParams &    chp,
-                                          const pk::ParakeetWeights &    conformer,
-                                          const SortformerWeights &      w,
-                                          const char *                   backend,
-                                          ggml_backend_sched_t           sched,
-                                          int                            n_threads,
-                                          const SortformerStreamParams & P,
-                                          const float *                  mel_buf,
-                                          int                            mel_n_mels,
-                                          int                            mel_n_frames,
-                                          transcribe::SessionCore *      abort_session) {
-    const int ed       = chp.enc_d_model;
-    const int n_spk    = hp.max_speakers;
-    const int sub      = hp.enc_subsampling_factor;
-    const int feat_len = mel_n_frames;
+// ---- Streaming AOSC/FIFO forward (the product path; also multitalker) ----
+// Per chunk (NeMo streaming_feat_loader): Graph A pre_encode, Graph B over
+// [spkcache|fifo|chunk], then the host streaming_update_sync.
 
-    if (sub <= 0 || P.chunk_len <= 0 || sched == nullptr || mel_buf == nullptr) {
+namespace {
+
+// Mel window [win_lo, win_hi); new frames end at `end`; lc / rc in diar
+// frames; drop = pre-encode outputs to discard (external cadence).
+struct DiarChunkGeom {
+    int win_lo = 0, win_hi = 0, end = 0, lc = 0, rc = 0, drop = 0;
+};
+
+// feat_len < 0 (audio still arriving): only a full window within n_avail.
+bool diar_next_chunk(const DiarStreamScratch &      sc,
+                     const SortformerStreamParams & P,
+                     int                            sub,
+                     int64_t                        feat_len,
+                     int64_t                        n_avail,
+                     DiarChunkGeom &                g) {
+    const int stt = sc.chunk_stt;
+    if (feat_len < 0) {
+        const int left_offset = std::min(P.chunk_left_context * sub, stt);
+        g.end                 = stt + P.chunk_len * sub;
+        g.win_lo              = stt - left_offset;
+        g.win_hi              = g.end + P.chunk_right_context * sub;
+        if (g.win_hi > n_avail) {
+            return false;
+        }
+        g.lc   = (left_offset + sub / 2) / sub;
+        g.rc   = P.chunk_right_context;
+        g.drop = 0;
+        return true;
+    }
+    const int fl = static_cast<int>(feat_len);
+    if (stt >= fl) {
+        return false;
+    }
+    g.lc   = 0;
+    g.rc   = 0;
+    g.drop = 0;
+    if (P.feat_first_chunk > 0) {
+        // NeMo CacheAwareStreamingAudioBuffer windows: first chunk is
+        // feat_first_chunk fresh frames; later chunks prepend feat_cache
+        // frames of real left context to chunk_len*sub new frames and drop
+        // the duplicated pre-encode outputs.
+        if (sc.chunk_idx == 0) {
+            g.end    = std::min(P.feat_first_chunk, fl);
+            g.win_lo = 0;
+        } else {
+            g.end    = std::min(stt + P.chunk_len * sub, fl);
+            g.win_lo = std::max(0, stt - P.feat_cache);
+            g.drop   = P.drop_pre_encode;
+        }
+        g.win_hi = g.end;
+    } else {
+        const int left_offset  = std::min(P.chunk_left_context * sub, stt);
+        g.end                  = std::min(stt + P.chunk_len * sub, fl);
+        const int right_offset = std::min(P.chunk_right_context * sub, fl - g.end);
+        g.win_lo               = stt - left_offset;
+        g.win_hi               = g.end + right_offset;
+        // Diar-frame context: left_offset is a multiple of sub -> round is
+        // exact; right_offset may be short on the final chunk -> ceil.
+        g.lc                   = (left_offset + sub / 2) / sub;
+        g.rc                   = (right_offset + sub - 1) / sub;
+    }
+    return true;
+}
+
+void copy_mel_window(const DiarMelView & mel, int win_lo, int win_hi, std::vector<float> & dst) {
+    const int M = win_hi - win_lo;
+    dst.resize(static_cast<size_t>(mel.n_mels) * M);
+    if (!mel.time_major) {
+        const int64_t stride = mel.n_frames - mel.base;
+        for (int m = 0; m < mel.n_mels; ++m) {
+            const float * src = mel.data + static_cast<size_t>(m) * stride + (win_lo - mel.base);
+            std::copy(src, src + M, dst.data() + static_cast<size_t>(m) * M);
+        }
+        return;
+    }
+    for (int j = 0; j < M; ++j) {
+        const float * src = mel.data + static_cast<size_t>(win_lo - mel.base + j) * mel.n_mels;
+        for (int m = 0; m < mel.n_mels; ++m) {
+            dst[static_cast<size_t>(m) * M + j] = src[m];
+        }
+    }
+}
+
+}  // namespace
+
+void diar_stream_start(DiarStreamScratch & sc, int emb_dim) {
+    sc.stream.reset(emb_dim);
+    sc.chunk_stt = 0;
+    sc.chunk_idx = 0;
+}
+
+int64_t diar_stream_keep_from(const DiarStreamScratch & sc, const SortformerStreamParams & P, int sub) {
+    const int64_t stt = sc.chunk_stt;
+    if (P.feat_first_chunk > 0) {
+        return std::max<int64_t>(0, stt - P.feat_cache);
+    }
+    return stt - std::min<int64_t>(static_cast<int64_t>(P.chunk_left_context) * sub, stt);
+}
+
+transcribe_status diar_stream_advance(DiarStreamScratch &            sc,
+                                      const SortformerHParams &      hp,
+                                      const pk::ParakeetHParams &    chp,
+                                      const pk::ParakeetWeights &    conformer,
+                                      const SortformerWeights &      w,
+                                      const char *                   backend,
+                                      ggml_backend_sched_t           sched,
+                                      int                            n_threads,
+                                      const SortformerStreamParams & P,
+                                      const DiarMelView &            mel,
+                                      int64_t                        feat_len,
+                                      transcribe::SessionCore *      abort_session) {
+    const int ed    = chp.enc_d_model;
+    const int n_spk = hp.max_speakers;
+    const int sub   = hp.enc_subsampling_factor;
+
+    if (sub <= 0 || P.chunk_len <= 0 || sched == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    sc.stream.reset(ed);
-
     const bool external_cadence = P.feat_first_chunk > 0;
-    if (external_cadence && (P.chunk_left_context != 0 || P.chunk_right_context != 0)) {
+    if (external_cadence && (feat_len < 0 || P.chunk_left_context != 0 || P.chunk_right_context != 0)) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
-    int stt = 0, end = 0, chunk_idx = 0;
-    while (end < feat_len) {
+    DiarChunkGeom g;
+    while (diar_next_chunk(sc, P, sub, feat_len, mel.n_frames, g)) {
         if (abort_session != nullptr && abort_session->poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
         }
-        int win_lo = 0, win_hi = 0, lc = 0, rc = 0, drop = 0;
-        if (external_cadence) {
-            // NeMo CacheAwareStreamingAudioBuffer windows: first chunk is
-            // feat_first_chunk fresh frames; later chunks prepend
-            // feat_cache frames of real left context to chunk_len*sub new
-            // frames and drop the duplicated pre-encode outputs below.
-            if (chunk_idx == 0) {
-                end    = std::min(P.feat_first_chunk, feat_len);
-                win_lo = 0;
-            } else {
-                end    = std::min(stt + P.chunk_len * sub, feat_len);
-                win_lo = std::max(0, stt - P.feat_cache);
-                drop   = P.drop_pre_encode;
-            }
-            win_hi = end;
-        } else {
-            const int left_offset  = std::min(P.chunk_left_context * sub, stt);
-            end                    = std::min(stt + P.chunk_len * sub, feat_len);
-            const int right_offset = std::min(P.chunk_right_context * sub, feat_len - end);
-            win_lo                 = stt - left_offset;
-            win_hi                 = end + right_offset;
-            // Diar-frame context: left_offset is a multiple of sub -> round
-            // is exact; right_offset may be short on the final chunk -> ceil.
-            lc                     = (left_offset + sub / 2) / sub;
-            rc                     = (right_offset + sub - 1) / sub;
+        if (g.win_lo < mel.base || g.win_hi > mel.n_frames) {
+            return TRANSCRIBE_ERR_INVALID_ARG;  // internal invariant: window not held
         }
-        const int M = win_hi - win_lo;
+        const int M = g.win_hi - g.win_lo;
 
         if (sc.compute_ctx != nullptr) {
             ggml_free(sc.compute_ctx);
@@ -820,13 +891,7 @@ transcribe_status run_diar_streaming_core(DiarStreamScratch &            sc,
         }
         int T_diar = static_cast<int>(A.out->ne[1]);
 
-        // Mel window [n_mels, M] from full mel [n_mels, feat_len], cols
-        // [win_lo, win_hi). ggml ne=[M, n_mels] -> offset mel*M + col.
-        sc.chunk_mel_buf.resize(static_cast<size_t>(mel_n_mels) * M);
-        for (int mel = 0; mel < mel_n_mels; ++mel) {
-            const float * src = mel_buf + static_cast<size_t>(mel) * feat_len + win_lo;
-            std::copy(src, src + M, sc.chunk_mel_buf.data() + static_cast<size_t>(mel) * M);
-        }
+        copy_mel_window(mel, g.win_lo, g.win_hi, sc.chunk_mel_buf);
 
         ggml_backend_sched_reset(sched);
         if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(sched, A.graph, "sortformer")) {
@@ -846,17 +911,17 @@ transcribe_status run_diar_streaming_core(DiarStreamScratch &            sc,
         // External cadence: discard the duplicated / partially-contexted
         // pre-encode outputs (NeMo drop_extra_pre_encoded, applied right
         // after pre_encode and before the encoder).
-        if (drop > 0) {
-            if (T_diar <= drop) {
+        if (g.drop > 0) {
+            if (T_diar <= g.drop) {
                 // Degenerate tail chunk: nothing valid to append.
                 transcribe::debug::pop_name_prefix();
-                stt = end;
-                ++chunk_idx;
+                sc.chunk_stt = g.end;
+                ++sc.chunk_idx;
                 continue;
             }
             sc.chunk_embs_host.erase(sc.chunk_embs_host.begin(),
-                                     sc.chunk_embs_host.begin() + static_cast<size_t>(drop) * ed);
-            T_diar -= drop;
+                                     sc.chunk_embs_host.begin() + static_cast<size_t>(g.drop) * ed);
+            T_diar -= g.drop;
         }
 
         // ---- host concat [spkcache | fifo | chunk_embs] ----
@@ -898,14 +963,39 @@ transcribe_status run_diar_streaming_core(DiarStreamScratch &            sc,
         transcribe::debug::pop_name_prefix();
 
         // ---- host streaming update (FIFO + AOSC compress) ----
-        streaming_update_sync(sc.stream, P, n_spk, ed, sc.chunk_embs_host, T_diar, sc.stream_preds_host, T_concat, lc,
-                              rc);
+        streaming_update_sync(sc.stream, P, n_spk, ed, sc.chunk_embs_host, T_diar, sc.stream_preds_host, T_concat, g.lc,
+                              g.rc);
 
-        stt = end;
-        ++chunk_idx;
+        sc.chunk_stt = g.end;
+        ++sc.chunk_idx;
     }
-    (void) chunk_idx;
     return TRANSCRIBE_OK;
+}
+
+transcribe_status run_diar_streaming_core(DiarStreamScratch &            sc,
+                                          const SortformerHParams &      hp,
+                                          const pk::ParakeetHParams &    chp,
+                                          const pk::ParakeetWeights &    conformer,
+                                          const SortformerWeights &      w,
+                                          const char *                   backend,
+                                          ggml_backend_sched_t           sched,
+                                          int                            n_threads,
+                                          const SortformerStreamParams & P,
+                                          const float *                  mel_buf,
+                                          int                            mel_n_mels,
+                                          int                            mel_n_frames,
+                                          transcribe::SessionCore *      abort_session) {
+    if (hp.enc_subsampling_factor <= 0 || P.chunk_len <= 0 || sched == nullptr || mel_buf == nullptr) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    diar_stream_start(sc, chp.enc_d_model);
+    DiarMelView mel;
+    mel.data     = mel_buf;
+    mel.n_mels   = mel_n_mels;
+    mel.base     = 0;
+    mel.n_frames = mel_n_frames;
+    return diar_stream_advance(sc, hp, chp, conformer, w, backend, sched, n_threads, P, mel, mel_n_frames,
+                               abort_session);
 }
 
 // Family wrapper: resolve the operating point, run the core, trim, dump,
@@ -1048,11 +1138,219 @@ static transcribe_status diarize_run(transcribe_diarize_session *      session,
     return diarize_pcm(pc, static_cast<SortformerModel *>(session->model), pcm, n_samples, preset, out);
 }
 
+// ---- DIARIZE push-audio stream ----
+
+namespace {
+
+double diar_frame_ms(const SortformerHParams & hp) {
+    return 1000.0 * static_cast<double>(hp.frame_hop) / static_cast<double>(hp.fe_sample_rate);
+}
+
+void append_mel(SortformerPushStream & ps, const std::vector<float> & seg, int n_mels, int stride, int col0, int n) {
+    const size_t old = ps.mel_tm.size();
+    ps.mel_tm.resize(old + static_cast<size_t>(n) * n_mels);
+    float * dst = ps.mel_tm.data() + old;
+    for (int t = 0; t < n; ++t) {
+        for (int m = 0; m < n_mels; ++m) {
+            dst[static_cast<size_t>(t) * n_mels + m] = seg[static_cast<size_t>(m) * stride + col0 + t];
+        }
+    }
+    ps.mel_frames += n;
+}
+
+// Append every mel frame that is final (frame t needs samples up to
+// t*hop + n_fft/2). normalize=none makes frames independent, and a segment
+// starting 2 hops early holds each new frame's window and pre-emphasis input,
+// so this equals the whole-clip mel.
+transcribe_status stream_mel(SortformerSession * pc, SortformerModel * pm, bool final_) {
+    SortformerPushStream &    ps  = pc->push;
+    const SortformerHParams & hp  = pm->hparams;
+    const int64_t             hop = hp.fe_hop_length;
+    const int64_t             n   = ps.pcm_received;
+
+    const int64_t n_valid = n / hop;
+    int64_t       b       = n_valid;
+    if (!final_) {
+        const int64_t half = hp.fe_n_fft / 2;
+        b                  = n < half ? 0 : std::min<int64_t>(n_valid, (n - half) / hop + 1);
+    }
+    const int64_t a = ps.mel_frames;
+    if (b > a) {
+        const int64_t s0 = std::max<int64_t>(0, (a - 2) * hop);
+        if (s0 < ps.pcm_tail_base) {
+            return TRANSCRIBE_ERR_INVALID_ARG;  // internal invariant
+        }
+        const float * seg    = ps.pcm_tail.data() + (s0 - ps.pcm_tail_base);
+        const size_t  nseg   = static_cast<size_t>(n - s0);
+        int           n_mels = 0, n_frames = 0;
+        if (const transcribe_status st = pm->mel->compute(seg, nseg, ps.seg_mel, n_mels, n_frames);
+            st != TRANSCRIBE_OK) {
+            return st;
+        }
+        append_mel(ps, ps.seg_mel, n_mels, n_frames, static_cast<int>(a - s0 / hop), static_cast<int>(b - a));
+    }
+    if (final_ && n % hop != 0) {
+        // The trailing center-pad frame the whole-clip mel zeroes.
+        ps.mel_tm.resize(ps.mel_tm.size() + static_cast<size_t>(hp.fe_num_mels), 0.0f);
+        ps.mel_frames += 1;
+    }
+    const int64_t next_s0 = std::max<int64_t>(0, (ps.mel_frames - 2) * hop);
+    if (!final_ && next_s0 > ps.pcm_tail_base) {
+        ps.pcm_tail.erase(ps.pcm_tail.begin(), ps.pcm_tail.begin() + (next_s0 - ps.pcm_tail_base));
+        ps.pcm_tail_base = next_s0;
+    }
+    return TRANSCRIBE_OK;
+}
+
+// Run the ready chunks, then drop the mel the next window no longer reaches.
+transcribe_status stream_advance(SortformerSession * pc, SortformerModel * pm, int64_t feat_len) {
+    SortformerPushStream & ps = pc->push;
+    if (const transcribe_status st = ensure_sched(pc, pm); st != TRANSCRIBE_OK) {
+        return st;
+    }
+    DiarMelView mel;
+    mel.data       = ps.mel_tm.data();
+    mel.n_mels     = pm->hparams.fe_num_mels;
+    mel.base       = ps.mel_base;
+    mel.n_frames   = ps.mel_frames;
+    mel.time_major = true;
+    if (const transcribe_status st =
+            diar_stream_advance(pc->scratch, pm->hparams, pm->conformer_hp, pm->conformer, pm->weights,
+                                pm->backend.c_str(), pc->sched, pc->n_threads, ps.P, mel, feat_len, pc);
+        st != TRANSCRIBE_OK) {
+        return st;
+    }
+    const int64_t keep =
+        std::min(ps.mel_frames, diar_stream_keep_from(pc->scratch, ps.P, pm->hparams.enc_subsampling_factor));
+    if (keep > ps.mel_base) {
+        const size_t drop = static_cast<size_t>(keep - ps.mel_base) * static_cast<size_t>(mel.n_mels);
+        ps.mel_tm.erase(ps.mel_tm.begin(), ps.mel_tm.begin() + static_cast<std::ptrdiff_t>(drop));
+        ps.mel_base = keep;
+    }
+    return TRANSCRIBE_OK;
+}
+
+// New chunk frames (up to absolute frame `limit`) -> delta; not retained.
+void take_delta(SortformerSession * pc, const SortformerModel * pm, int limit, DiarizeProbs & delta) {
+    SortformerStreamState & st      = pc->scratch.stream;
+    const int               n_spk   = pm->hparams.max_speakers;
+    const int               pending = static_cast<int>(st.total_preds.size() / static_cast<size_t>(n_spk));
+    const int               emitted = st.total_n - pending;
+    const int               n       = std::max(0, std::min(st.total_n, limit) - emitted);
+    delta.probs.assign(st.total_preds.begin(), st.total_preds.begin() + static_cast<size_t>(n) * n_spk);
+    delta.n_frames   = n;
+    delta.n_speakers = n_spk;
+    delta.frame_ms   = diar_frame_ms(pm->hparams);
+    st.total_preds.clear();
+    if (transcribe::debug::enabled()) {
+        pc->push.dump_probs.insert(pc->push.dump_probs.end(), delta.probs.begin(), delta.probs.end());
+    }
+}
+
+}  // namespace
+
+static transcribe_status diarize_stream_begin(transcribe_diarize_session *      session,
+                                              const transcribe_diarize_params * params) {
+    auto * pc = static_cast<SortformerSession *>(session);
+    auto * pm = static_cast<SortformerModel *>(session->model);
+    transcribe::debug::init();
+    if (!pm->mel.has_value()) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    // Range-checked by diarize_run_validate.
+    const transcribe_sortformer_preset preset = params->family != nullptr ?
+                                                    static_cast<transcribe_sortformer_preset>(ext_preset_raw(params)) :
+                                                    TRANSCRIBE_SORTFORMER_PRESET_DEFAULT;
+    pc->push.clear();
+    pc->push.P = resolve_stream_params(pm->hparams, preset);
+    if (pc->push.P.chunk_len <= 0 || pc->push.P.chunk_left_context < 0 || pc->push.P.chunk_right_context < 0) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    diar_stream_start(pc->scratch, pm->conformer_hp.enc_d_model);
+    return TRANSCRIBE_OK;
+}
+
+static transcribe_status diarize_stream_feed(transcribe_diarize_session * session,
+                                             const float *                pcm,
+                                             int                          n_samples,
+                                             DiarizeProbs &               delta) {
+    auto * pc = static_cast<SortformerSession *>(session);
+    auto * pm = static_cast<SortformerModel *>(session->model);
+    if (pc->poll_abort()) {
+        return TRANSCRIBE_ERR_ABORTED;
+    }
+    SortformerPushStream & ps = pc->push;
+    if (n_samples > 0) {
+        ps.pcm_tail.insert(ps.pcm_tail.end(), pcm, pcm + n_samples);
+        ps.pcm_received += n_samples;
+    }
+    const int64_t t0 = ggml_time_us();
+    if (const transcribe_status st = stream_mel(pc, pm, /*final_=*/false); st != TRANSCRIBE_OK) {
+        return st;
+    }
+    const int64_t t1 = ggml_time_us();
+    if (const transcribe_status st = stream_advance(pc, pm, /*feat_len=*/-1); st != TRANSCRIBE_OK) {
+        return st;
+    }
+    pc->t_mel_us    = t1 - t0;
+    pc->t_encode_us = ggml_time_us() - t1;
+    take_delta(pc, pm, pc->scratch.stream.total_n, delta);
+    return TRANSCRIBE_OK;
+}
+
+static transcribe_status diarize_stream_flush(transcribe_diarize_session * session, DiarizeProbs & delta) {
+    auto *                    pc = static_cast<SortformerSession *>(session);
+    auto *                    pm = static_cast<SortformerModel *>(session->model);
+    const SortformerHParams & hp = pm->hparams;
+    if (pc->poll_abort()) {
+        return TRANSCRIBE_ERR_ABORTED;
+    }
+    SortformerPushStream & ps       = pc->push;
+    // Too short for two mel frames (run rejects it): no frames.
+    const int64_t          feat_len = (ps.pcm_received + hp.fe_hop_length - 1) / hp.fe_hop_length;
+    int                    limit    = 0;
+    if (feat_len >= 2) {
+        const int64_t t0 = ggml_time_us();
+        if (const transcribe_status st = stream_mel(pc, pm, /*final_=*/true); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (ps.mel_frames != feat_len) {
+            return TRANSCRIBE_ERR_INVALID_ARG;  // internal invariant
+        }
+        const int64_t t1 = ggml_time_us();
+        if (const transcribe_status st = stream_advance(pc, pm, feat_len); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        pc->t_mel_us    = t1 - t0;
+        pc->t_encode_us = ggml_time_us() - t1;
+        // NeMo total_preds[:, :ceil(feat_len / sub)].
+        const int sub   = hp.enc_subsampling_factor;
+        limit           = static_cast<int>((feat_len + sub - 1) / sub);
+    }
+    take_delta(pc, pm, limit, delta);
+    if (transcribe::debug::enabled()) {
+        const long long n        = static_cast<long long>(ps.dump_probs.size() / static_cast<size_t>(hp.max_speakers));
+        const long long shape[2] = { n, hp.max_speakers };
+        transcribe::debug::dump_host_f32("diar.probs", ps.dump_probs.data(), n * hp.max_speakers, shape, 2, "diarize");
+    }
+    return TRANSCRIBE_OK;
+}
+
+static void diarize_stream_reset(transcribe_diarize_session * session) {
+    auto * pc = static_cast<SortformerSession *>(session);
+    pc->push.clear();
+    diar_stream_start(pc->scratch, 0);
+}
+
 static const DiarizeOps k_diarize_ops = {
     /* .max_speakers = */ diarize_max_speakers,
     /* .new_session  = */ diarize_new_session,
     /* .run_validate = */ diarize_run_validate,
     /* .run          = */ diarize_run,
+    /* .stream_begin = */ diarize_stream_begin,
+    /* .stream_feed  = */ diarize_stream_feed,
+    /* .stream_flush = */ diarize_stream_flush,
+    /* .stream_reset = */ diarize_stream_reset,
 };
 
 extern const Arch arch = {

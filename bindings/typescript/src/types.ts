@@ -313,6 +313,8 @@ export interface DiarizeInfo {
   sampleRate: number;
   /** Speaker ids are in [1, maxSpeakers]. */
   maxSpeakers: number;
+  /** DiarizeSession.stream() is available. */
+  supportsStreaming: boolean;
 }
 
 export interface DiarizeSessionOptions {
@@ -325,6 +327,20 @@ export interface DiarizeOptions {
   signal?: AbortSignal;
   /** A diarize_run-slot family extension (e.g. sortformer_diarize). */
   family?: FamilyExtension;
+}
+
+export interface DiarizeFeedOptions {
+  /** Cancel the call cooperatively. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Every turn since a diarization stream began. A turn with t1Ms === processedMs
+ * is still open; the rest are final. After flush all are closed and equal a run.
+ */
+export interface DiarizeUpdate {
+  segments: SpeakerSegment[];
+  processedMs: number;
 }
 
 export interface LangIdInfo {

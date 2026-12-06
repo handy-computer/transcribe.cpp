@@ -89,14 +89,16 @@ void print_usage(const char * argv0) {
                  "  --allow CODES         (language ID) comma-separated labels to choose from\n"
                  "  --top N               (language ID) print only the best N ranked\n"
                  "                        candidates (0 = all; default)\n"
+                 "  --diar-preset NAME    (sortformer) streaming operating point:\n"
+                 "                        very_high_latency | high_latency | low_latency\n"
                  "  --vad-threshold P     (VAD) speech probability threshold in [0, 1]\n"
                  "                        (default: the library's, 0.5)\n"
                  "  --turn-threshold P    (turn) end-of-turn probability threshold in [0, 1]\n"
                  "                        (default: the model's recommended cut-off)\n"
                  "  --raw-tokens          keep <|...|> control tokens in output text\n"
-                 "  --stream-chunk-ms N   (ASR) single-file: drive the streaming API by\n"
-                 "                        feeding N-ms PCM slices; requires model to\n"
-                 "                        advertise supports_streaming\n"
+                 "  --stream-chunk-ms N   (ASR, diarize) single-file: drive the streaming\n"
+                 "                        API by feeding N-ms PCM slices; requires model\n"
+                 "                        to advertise supports_streaming\n"
                  "  --stream-att-right R  (parakeet streaming) pick the right-context\n"
                  "                        setting from the model's training menu;\n"
                  "                        nemotron-speech-streaming-en-0.6b accepts\n"
@@ -526,6 +528,12 @@ bool parse_args(int argc, char ** argv, cli_args & out) {
                 return false;
             }
             out.stream_buf_right_ms = std::atoi(v);
+        } else if (a == "--diar-preset") {
+            const char * v = take_value(a.c_str());
+            if (!v) {
+                return false;
+            }
+            out.diar_preset = v;
         } else if (a == "--stream-voxtral-delay") {
             const char * v = take_value(a.c_str());
             if (!v) {

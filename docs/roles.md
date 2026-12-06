@@ -8,7 +8,7 @@ A loaded model serves one or more **roles**, the kinds of work it can do.
 | Role | API | Session | Product |
 |---|---|---|---|
 | `TRANSCRIBE_ROLE_ASR` | `include/transcribe.h` | `transcribe_session` | text, timestamps, speaker-attributed segments |
-| `TRANSCRIBE_ROLE_DIARIZE` | `include/transcribe/diarize.h` | `transcribe_diarize_session` | who spoke when |
+| `TRANSCRIBE_ROLE_DIARIZE` | `include/transcribe/diarize.h` | `transcribe_diarize_session` | who spoke when, offline or streaming (`docs/diarize.md`) |
 | `TRANSCRIBE_ROLE_LANGID` | `include/transcribe/langid.h` | `transcribe_langid_session` | which language (`docs/langid.md`) |
 | `TRANSCRIBE_ROLE_VAD` | `include/transcribe/vad.h` | `transcribe_vad_session` | where there is speech (`docs/vad.md`) |
 | `TRANSCRIBE_ROLE_TURN` | `include/transcribe/turn.h` | `transcribe_turn_session` | whether the speaker has finished their turn (`docs/turn.md`) |
@@ -25,6 +25,8 @@ Every role follows the same rules:
 - **Input.** 16 kHz mono float32 PCM; NaN / Inf is `INVALID_ARG`.
 - **Results** are copied out and replaced by the next run; malformed input
   is rejected before the previous result is touched.
+- **Streams** (DIARIZE, VAD, TURN) are session state: no lock is held between
+  calls; each feed or flush is one compute.
 
 ASR models that attribute speakers inside a transcript (granite, moss,
 multitalker parakeet) keep `transcribe_run_params::diarize` and stay ASR.

@@ -136,6 +136,17 @@ model-wide compute lock, waits behind other compute on the model, raises
 keeps its model alive, honours cancellation, and defers native frees that
 race an in-flight call.
 
+When `supports_streaming` / `supportsStreaming`, `DiarizeSession.stream(...)`
+takes the run's family extension and returns a `DiarizeStream`. `feed` and
+`flush` return a copied-out update (every turn so far, `processed_ms`; see
+`docs/diarize.md`). `reset()` ends the stream; Rust also on drop, Swift on
+deinit, Python on leaving `with`, TypeScript on `await using`; a dropped
+Python or TypeScript stream stays live until the next `stream()` / `run()`.
+Like a VAD stream it is session state, not a lease: begin / feed / flush lock
+per call and raise `Busy` under an ASR lease; reset never does. A newer stream
+or a `run` past validation ends an older stream object (feed / flush raise
+`InvalidArgument`; Rust forbids it through the borrow).
+
 ## The LANGID session
 
 A LANGID model gets `LangIdSession` from `model.langid_session()` (Python,

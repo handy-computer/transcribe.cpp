@@ -1,6 +1,7 @@
 # transcribe-cli routes a DIARIZE model to the diarize path and prints speaker
 # segments for the 2-speaker oracle mix, writes them with -o, honours --repeat,
-# and refuses --batch and --stream-chunk-ms. Gated on TRANSCRIBE_SORTFORMER_GGUF (reported as skipped).
+# refuses --batch, and with --stream-chunk-ms writes the run's segments.
+# Gated on TRANSCRIBE_SORTFORMER_GGUF (reported as skipped).
 
 if("$ENV{TRANSCRIBE_SORTFORMER_GGUF}" STREQUAL "")
     message("SKIP: TRANSCRIBE_SORTFORMER_GGUF not set")
@@ -46,11 +47,34 @@ if(NOT rc EQUAL 0 OR NOT out MATCHES "speaker segments: [1-9].*S2")
     message(FATAL_ERROR "--repeat 2 on a diarize model: rc=${rc}\n${out}\n${err}")
 endif()
 
+foreach(_mode run stream)
+    set(_extra "")
+    if(_mode STREQUAL "stream")
+        set(_extra --stream-chunk-ms 173)
+    endif()
+    execute_process(
+        COMMAND "${CLI}" -q --backend cpu -m "$ENV{TRANSCRIBE_SORTFORMER_GGUF}" --diar-preset low_latency ${_extra}
+                -o "${TEST_DIR}/${_mode}.txt" "${WAV}"
+        RESULT_VARIABLE rc
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "--diar-preset low_latency (${_mode}): rc=${rc}\n${out}\n${err}")
+    endif()
+    if(_mode STREQUAL "stream" AND NOT out MATCHES "update: fed [0-9.]+ s, processed [0-9.]+ s\n  \[[ 0-9.]+ -> [ 0-9.]+\] S1 open")
+        message(FATAL_ERROR "--stream-chunk-ms printed no open-turn update:\n${out}")
+    endif()
+    file(READ "${TEST_DIR}/${_mode}.txt" "_${_mode}")
+endforeach()
+if(NOT _run STREQUAL _stream)
+    message(FATAL_ERROR "stream segments differ from run:\nrun:\n${_run}\nstream:\n${_stream}")
+endif()
+
 execute_process(
-    COMMAND "${CLI}" -q --backend cpu -m "$ENV{TRANSCRIBE_SORTFORMER_GGUF}" --stream-chunk-ms 100 "${WAV}"
+    COMMAND "${CLI}" -q --backend cpu -m "$ENV{TRANSCRIBE_SORTFORMER_GGUF}" --diar-preset fastest "${WAV}"
     RESULT_VARIABLE rc
     OUTPUT_VARIABLE out
     ERROR_VARIABLE err)
-if(rc EQUAL 0 OR NOT err MATCHES "no streaming entry point")
-    message(FATAL_ERROR "--stream-chunk-ms on a diarize model: rc=${rc}\n${err}")
+if(rc EQUAL 0 OR NOT err MATCHES "unknown --diar-preset")
+    message(FATAL_ERROR "--diar-preset fastest: rc=${rc}\n${err}")
 endif()

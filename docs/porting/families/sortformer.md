@@ -93,6 +93,11 @@ rejected pre-clear (`DiarizeOps::run_validate`), preserving the previous
 result. Unit test: `tests/sortformer_diarize_unit.cpp`
 (`TRANSCRIBE_SORTFORMER_GGUF`-gated).
 
+Push-audio streaming (`docs/diarize.md`) drives the same chunk loop
+(`diar_stream_advance`) over a mel computed incrementally from the PCM
+(normalize=none makes frames independent); flush applies the end-of-audio
+geometry, so streamed `diar.probs` are byte-identical to a run on CPU and Metal.
+
 ## Quant policy (Stage 7)
 
 Shipped matrix: **F32 (reference) + F16 + Q8_0** only
@@ -155,6 +160,8 @@ Validation:
 # Tensor parity (offline enc.* + diar.preds_offline + streaming diar.probs):
 uv run scripts/validate.py all --family sortformer --backend cpu     # 6/6 green (single-chunk diar.probs)
 VALIDATE_SORTFORMER_PRESET=small uv run scripts/validate.py all --family sortformer  # multi-chunk FIFO+compress diagnostic
+# Stream stage: gate the diar.probs of a stream fed in 173 ms pieces.
+VALIDATE_SORTFORMER_PRESET=low_latency VALIDATE_SORTFORMER_STREAM_CHUNK_MS=173 uv run scripts/validate.py all --family sortformer
 
 # Acceptance (DER + JER, official protocol: forced-alignment RTTMs + dihard3 PP).
 uv run scripts/diar/ingest_ami.py --config ihm --split test               # audio + manual RTTMs

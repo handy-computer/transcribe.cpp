@@ -215,6 +215,20 @@ export function bindLibrary(libraryPath: string): Bound {
       "int",
       iop(T.transcribe_speaker_segment),
     ]),
+    diarizeStreamBegin: lib.func("transcribe_diarize_stream_begin", "int", [
+      "void *",
+      inp(T.transcribe_diarize_params),
+    ]),
+    diarizeStreamFeed: lib.func("transcribe_diarize_stream_feed", "int", ["void *", inp("float"), "int"]),
+    diarizeStreamFlush: lib.func("transcribe_diarize_stream_flush", "int", ["void *"]),
+    diarizeStreamReset: lib.func("transcribe_diarize_stream_reset", "void", ["void *"]),
+    diarizeResultInit: lib.func("transcribe_diarize_result_init", "void", [
+      outp(T.transcribe_diarize_result),
+    ]),
+    diarizeGetResult: lib.func("transcribe_diarize_get_result", "int", [
+      "void *",
+      iop(T.transcribe_diarize_result),
+    ]),
     diarizeGetTimings: lib.func("transcribe_diarize_get_timings", "int", [
       "void *",
       iop(T.transcribe_timings),

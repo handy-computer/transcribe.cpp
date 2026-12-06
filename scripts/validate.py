@@ -457,6 +457,8 @@ def cmd_ref(args: argparse.Namespace) -> int:
         # (--preset) and the C++ side (TRANSCRIBE_SORTFORMER_STREAM_PRESET in
         # cmd_cpp); unset -> the checkpoint-shipped cfg (single chunk on the
         # short oracle, i.e. diar.probs == diar.preds_offline).
+        # VALIDATE_SORTFORMER_STREAM_CHUNK_MS=N: cmd_cpp gates a stream's
+        # diar.probs (N ms pieces) instead of the run's.
         #
         # ecapa_tdnn (language ID) is one forward pass: the `encoder`
         # subcommand dumps the front end, encoder, classifier and
@@ -605,6 +607,27 @@ def cmd_cpp(args: argparse.Namespace) -> int:
                 f"error: cpp dump [{args.family}/{case_name}] failed "
                 f"with exit code {result.returncode}"
             )
+        stream_ms = os.environ.get("VALIDATE_SORTFORMER_STREAM_CHUNK_MS")
+        if args.family == "sortformer" and stream_ms:
+            # Stream stage: the streamed diar.probs replace the run's dump.
+            stream_dir = out_dir.parent / "cpp-stream"
+            if stream_dir.exists():
+                shutil.rmtree(stream_dir)
+            stream_dir.mkdir(parents=True)
+            stream_env = dict(env)
+            stream_env["TRANSCRIBE_DUMP_DIR"] = str(stream_dir)
+            stream_env.pop("TRANSCRIBE_SORTFORMER_OFFLINE_DUMP", None)
+            stream_cmd = cmd[:-1] + ["--stream-chunk-ms", stream_ms, cmd[-1]]
+            print(f"  stream [{args.family}/{case_name}]: {' '.join(stream_cmd)}", file=sys.stderr)
+            sres = subprocess.run(stream_cmd, cwd=repo, env=stream_env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            if sres.returncode != 0:
+                print(sres.stdout or "", end="")
+                raise SystemExit(f"error: cpp stream dump [{args.family}/{case_name}] failed "
+                                 f"with exit code {sres.returncode}")
+            for suffix in (".f32", ".json"):
+                shutil.copyfile(stream_dir / f"diar.probs{suffix}", out_dir / f"diar.probs{suffix}")
+            print(f"  diar.probs <- streamed ({stream_ms} ms pieces)", file=sys.stderr)
         if manifest.get("role") == "vad":
             # A VAD model: its behavioural artifact is the speech segments,
             # compared against the reference's segments.json.

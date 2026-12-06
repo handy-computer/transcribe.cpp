@@ -40,9 +40,11 @@ import type {
   CommitPolicy,
   DeviceType,
   Diarize,
+  DiarizeFeedOptions,
   DiarizeInfo,
   DiarizeOptions,
   DiarizeSessionOptions,
+  DiarizeUpdate,
   ExtSlot,
   FamilyExtension,
   Feature,
@@ -1436,12 +1438,33 @@ export class Stream {
 
 // ---- DiarizeSession --------------------------------------------------------
 
+// Call inside exclusive(): the next compute replaces the session's result.
+function readDiarizeUpdate(n: Native, h: any): DiarizeUpdate {
+  const F = n.F;
+  const res: any = {};
+  F.diarizeResultInit(res);
+  check(n, F.diarizeGetResult(h, res), "transcribe_diarize_get_result");
+  return {
+    segments: readSpeakerSegments(n, F.diarizeNSegments(h), (i, o) => F.diarizeGetSegment(h, i, o)),
+    processedMs: num(res.processed_ms),
+  };
+}
+
+// transcribe_diarize_run statuses that leave a live stream untouched.
+const DIARIZE_PRE_CLEAR_REJECTIONS = new Set<number>([
+  g.TRANSCRIBE_ERR_INVALID_ARG,
+  g.TRANSCRIBE_ERR_BAD_STRUCT_SIZE,
+  g.TRANSCRIBE_ERR_UNSUPPORTED_ROLE,
+]);
+
 /** A DIARIZE-role session: who spoke when. Same compute rules as Session. */
 export class DiarizeSession {
   #n: Native;
   #core: SessionCore;
   #model: TranscribeModel; // keep the model alive while this session lives
   #untrack: (self: DiarizeSession) => void;
+  // Bumped by stream() and a run() past validation; older streams have ended.
+  #streamGen = 0;
 
   /** @internal */
   constructor(
@@ -1474,6 +1497,7 @@ export class DiarizeSession {
 
     return this.#core.exclusive("diarize", async (call) => {
       const status = await call("run()", opts.signal, F.diarizeRun, h, samples, samples.length, p);
+      if (!DIARIZE_PRE_CLEAR_REJECTIONS.has(status)) this.#streamGen++; // the run ended a live stream
       check(n, status, "transcribe_diarize_run");
       return readSpeakerSegments(n, F.diarizeNSegments(h), (i, o) =>
         F.diarizeGetSegment(h, i, o),
@@ -1481,7 +1505,58 @@ export class DiarizeSession {
     }).finally(() => freeRunParams(n, p));
   }
 
-  /** load_ms plus the last run's mel / encode time. */
+  /**
+   * Start a stream (ending any live one); opts as for run(). The default preset
+   * is the offline one: pass preset "low_latency" for live use. Rejects with
+   * Busy under an ASR stream lease, NotImplementedByModel unless
+   * diarizeInfo.supportsStreaming.
+   */
+  async stream(opts: DiarizeOptions = {}): Promise<DiarizeStream> {
+    const n = this.#n;
+    const F = n.F;
+    const h = this.#core.handle;
+    const p: any = {};
+    F.diarizeParamsInit(p);
+    if (opts.family)
+      p.family = buildFamily(n, this.#model.handle, opts.family, "diarize_run");
+
+    return this.#core.exclusive("begin a diarize stream", async (call) => {
+      const status = await call("stream()", opts.signal, F.diarizeStreamBegin, h, p);
+      check(n, status, "transcribe_diarize_stream_begin");
+      const gen = ++this.#streamGen;
+      const live = () => {
+        if (this.#streamGen !== gen)
+          throw new InvalidArgument("this diarize stream has ended (a newer stream or run replaced it)");
+      };
+      return new DiarizeStream({
+        feed: async (pcm, o) => {
+          const samples = asFloat32(pcm); // async: a bad chunk rejects, never throws
+          return this.#core.exclusive("feed the diarize stream", async (c) => {
+            live();
+            const st = await c(
+              "feed()", o.signal, F.diarizeStreamFeed, h,
+              samples.length > 0 ? samples : null, samples.length,
+            );
+            check(n, st, "transcribe_diarize_stream_feed");
+            return readDiarizeUpdate(n, h);
+          });
+        },
+        flush: (o) =>
+          this.#core.exclusive("flush the diarize stream", async (c) => {
+            live();
+            const st = await c("flush()", o.signal, F.diarizeStreamFlush, h);
+            check(n, st, "transcribe_diarize_stream_flush");
+            return readDiarizeUpdate(n, h);
+          }),
+        reset: () =>
+          this.#core.exclusive(null, async () => {
+            if (this.#streamGen === gen && !this.#core.disposed) F.diarizeStreamReset(h);
+          }),
+      });
+    }).finally(() => freeRunParams(n, p));
+  }
+
+  /** load_ms plus the last run, stream begin, feed or flush. */
   get timings(): Timings {
     this.#core.assertNotComputing("session timings");
     const h = this.#core.handle;
@@ -1496,6 +1571,50 @@ export class DiarizeSession {
 
   [Symbol.dispose](): void {
     this.dispose();
+  }
+}
+
+/** @internal */
+interface DiarizeStreamOps {
+  feed(pcm: PcmLike, opts: DiarizeFeedOptions): Promise<DiarizeUpdate>;
+  flush(opts: DiarizeFeedOptions): Promise<DiarizeUpdate>;
+  reset(): Promise<void>;
+}
+
+/**
+ * A live diarization stream: feed pieces of any size; each call resolves to the
+ * whole {@link DiarizeUpdate}. flush() equals run() on all fed audio. reset()
+ * or `await using` ends it (dropping it does not); after any end feed / flush
+ * reject with InvalidArgument.
+ */
+export class DiarizeStream {
+  #ops: DiarizeStreamOps;
+
+  /** @internal */
+  constructor(ops: DiarizeStreamOps) {
+    this.#ops = ops;
+  }
+
+  /**
+   * Append audio (may be empty; borrowed, not copied). Invalid input leaves the
+   * stream intact; an abort or processing error ends it.
+   */
+  feed(pcm: PcmLike, opts: DiarizeFeedOptions = {}): Promise<DiarizeUpdate> {
+    return this.#ops.feed(pcm, opts);
+  }
+
+  /** Process the rest, close open turns and end the stream. */
+  flush(opts: DiarizeFeedOptions = {}): Promise<DiarizeUpdate> {
+    return this.#ops.flush(opts);
+  }
+
+  /** End the stream and drop its pending audio. Idempotent. */
+  reset(): Promise<void> {
+    return this.#ops.reset();
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.reset();
   }
 }
 
@@ -2038,7 +2157,11 @@ export class TranscribeModel {
     const info: any = {};
     n.F.diarizeInfoInit(info);
     check(n, n.F.diarizeGetInfo(this.handle, info), "reading diarize info");
-    return { sampleRate: info.sample_rate, maxSpeakers: info.max_speakers };
+    return {
+      sampleRate: info.sample_rate,
+      maxSpeakers: info.max_speakers,
+      supportsStreaming: !!info.supports_streaming,
+    };
   }
 
   /** Open a DIARIZE-role session; UnsupportedRole on a model without "diarize". */

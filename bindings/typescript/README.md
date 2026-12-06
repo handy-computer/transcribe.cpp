@@ -131,8 +131,17 @@ const turns = await diarizer.run(pcm, {
 for (const t of turns) console.log(t.speakerId, t.t0Ms, t.t1Ms);
 ```
 
+When `diarizeInfo.supportsStreaming`, `await diarizer.stream({ family })`
+returns a `DiarizeStream`: each `feed(pcm)` resolves to every turn so far and
+`processedMs` (a turn ending there is still in progress), and `flush()` closes
+the open turns with the same result as `run` (`docs/diarize.md`). Use the
+`low_latency` preset for live use; the default is the model's offline
+operating point.
+
 `run` accepts a `signal`; cancelling throws `Aborted` (with no partial result).
-`diarizer.timings` reports the last run. Diarize runs wait on the same
+Stream `feed` / `flush` take a `signal` too (an abort ends the stream);
+`await using` resets it on scope exit. `diarizer.timings` reports the last run,
+stream begin, feed or flush. Diarize runs wait on the same
 model-wide lock as other compute calls (see below).
 
 ### Language ID (LANGID role)

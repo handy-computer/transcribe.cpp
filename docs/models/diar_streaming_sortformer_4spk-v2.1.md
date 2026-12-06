@@ -95,6 +95,11 @@ point used for the DER numbers above; `LOW_LATENCY` (~1 s lookahead) is
 the real-time point and costs substantially more compute per audio
 second (many small windows).
 
+Live audio streams through `transcribe_diarize_stream_*`
+([docs/diarize.md](../diarize.md); CLI `--stream-chunk-ms 100`), at most
+1.06 s behind at `LOW_LATENCY`. On an Apple M1 a 480 ms chunk takes ~185 ms
+on Metal and ~490 ms on the 8-core CPU (just short of real time).
+
 ## Performance
 
 ### Apple M4

@@ -5,8 +5,8 @@ mod common;
 
 use transcribe_cpp::sys::TRANSCRIBE_EXT_KIND_SORTFORMER_DIARIZE as SFDR;
 use transcribe_cpp::{
-    Backend, CancelToken, DiarizeExtension, DiarizeOptions, Error, ExtSlot, Model, ModelOptions,
-    Role, SortformerDiarizeOptions, SortformerPreset,
+    Backend, CancelToken, DiarizeExtension, DiarizeOptions, DiarizeUpdate, Error, ExtSlot, Model,
+    ModelOptions, Role, SortformerDiarizeOptions, SortformerPreset,
 };
 
 #[test]
@@ -20,6 +20,7 @@ fn sortformer_is_diarize_only() {
     assert!(!roles.contains(Role::Asr) && roles.contains(Role::Diarize));
     let info = model.diarize_info().unwrap();
     assert_eq!((info.sample_rate, info.max_speakers), (16000, 4));
+    assert!(info.supports_streaming);
     assert!(model.accepts_ext(ExtSlot::DiarizeRun, SFDR));
     assert!(!model.accepts_ext(ExtSlot::Run, SFDR));
     assert!(matches!(
@@ -109,4 +110,124 @@ fn asr_only_model_refuses_diarize() {
         Err(Error::UnsupportedRole(_))
     ));
     assert!(!model.accepts_ext(ExtSlot::DiarizeRun, SFDR));
+}
+
+// Exact flush == run per preset is in tests/sortformer_diarize_unit.cpp; here
+// the binding round trip on the cheap high_latency preset.
+fn preset(p: SortformerPreset) -> DiarizeOptions {
+    DiarizeOptions {
+        family: Some(DiarizeExtension::Sortformer(SortformerDiarizeOptions {
+            preset: Some(p),
+        })),
+    }
+}
+
+fn turns(segments: &[transcribe_cpp::SpeakerSegment]) -> Vec<(i64, i64, i32)> {
+    segments
+        .iter()
+        .map(|s| (s.t0_ms, s.t1_ms, s.speaker_id))
+        .collect()
+}
+
+fn cpu_model(path: &std::path::Path) -> Model {
+    let cpu = ModelOptions {
+        backend: Backend::Cpu,
+        ..Default::default()
+    };
+    Model::load_with(path, &cpu).unwrap()
+}
+
+fn assert_invalid<T: std::fmt::Debug>(r: transcribe_cpp::Result<T>) {
+    assert!(matches!(r, Err(Error::InvalidArgument(_))), "{r:?}");
+}
+
+#[test]
+fn diarize_stream_equals_run() {
+    let Some((model_path, pcm)) = common::smoke_sortformer_fixtures("diarize_stream_equals_run")
+    else {
+        return;
+    };
+    let model = cpu_model(&model_path);
+    let high = preset(SortformerPreset::HighLatency);
+    let mut diarize = model.diarize_session().unwrap();
+    let reference = turns(&diarize.run(&pcm, &high).unwrap());
+
+    let mut stream = diarize.stream(&high).unwrap();
+    let mut prev = DiarizeUpdate::default();
+    // Empty, 1-sample, odd and regular pieces.
+    let sizes = [0usize, 1, 2768, 4097, 0, 1, 16000];
+    let (mut pos, mut i) = (0, 0);
+    while pos < pcm.len() {
+        let end = (pos + sizes[i % sizes.len()]).min(pcm.len());
+        let update = stream.feed(&pcm[pos..end]).unwrap();
+        (pos, i) = (end, i + 1);
+        assert!(update.processed_ms >= prev.processed_ms);
+        let now = turns(&update.segments);
+        for (t0, t1, spk) in turns(&prev.segments) {
+            if t1 == prev.processed_ms {
+                assert!(now.iter().any(|&(a, b, s)| s == spk && a == t0 && b >= t1));
+            } else {
+                assert!(now.contains(&(t0, t1, spk)));
+            }
+        }
+        prev = update;
+    }
+    assert!(prev.processed_ms > 0);
+    let last = stream.flush().unwrap();
+    assert_eq!(turns(&last.segments), reference);
+    assert_eq!(last.processed_ms, pcm.len() as i64 * 1000 / 16000);
+    assert_invalid(stream.feed(&pcm[..160]));
+    assert_invalid(stream.flush());
+}
+
+#[test]
+fn diarize_stream_survives_rejected_input() {
+    let Some((model_path, pcm)) =
+        common::smoke_sortformer_fixtures("diarize_stream_survives_rejected_input")
+    else {
+        return;
+    };
+    let model = cpu_model(&model_path);
+    let high = preset(SortformerPreset::HighLatency);
+    let mut diarize = model.diarize_session().unwrap();
+    let reference = turns(&diarize.run(&pcm, &high).unwrap());
+    let mut stream = diarize.stream(&high).unwrap();
+    let half = pcm.len() / 2;
+    let update = stream.feed(&pcm[..half]).unwrap();
+    assert_invalid(stream.feed(&[f32::NAN; 16]));
+    assert_invalid(stream.feed(&[f32::INFINITY; 16]));
+    assert_eq!(stream.feed(&[]).unwrap().processed_ms, update.processed_ms);
+    stream.feed(&pcm[half..]).unwrap();
+    assert_eq!(turns(&stream.flush().unwrap().segments), reference);
+}
+
+#[test]
+fn diarize_stream_abort_and_drop_end_it() {
+    let Some((model_path, pcm)) =
+        common::smoke_sortformer_fixtures("diarize_stream_abort_and_drop_end_it")
+    else {
+        return;
+    };
+    let model = cpu_model(&model_path);
+    let high = preset(SortformerPreset::HighLatency);
+    let mut diarize = model.diarize_session().unwrap();
+    let token = CancelToken::new();
+    diarize.set_cancel_token(&token);
+    {
+        let mut stream = diarize.stream(&high).unwrap();
+        stream.feed(&pcm[..16000]).unwrap();
+        token.cancel();
+        let err = stream.feed(&pcm[16000..32000]).unwrap_err();
+        assert!(matches!(err, Error::Aborted { .. }), "{err:?}");
+        assert_invalid(stream.feed(&pcm[..160]));
+        assert_invalid(stream.flush());
+    }
+    diarize.clear_cancel_token();
+
+    // Drop ends the stream; a new one starts from zero.
+    let mut stream = diarize.stream(&high).unwrap();
+    assert!(stream.feed(&pcm).unwrap().processed_ms > 0);
+    drop(stream);
+    let mut again = diarize.stream(&high).unwrap();
+    assert_eq!(again.feed(&[]).unwrap().processed_ms, 0);
 }

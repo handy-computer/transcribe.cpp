@@ -48,6 +48,16 @@ pub fn streaming_model_path(arg: Option<&str>) -> Option<PathBuf> {
     )
 }
 
+/// The Sortformer diarizer: `arg` | `$TRANSCRIBE_SMOKE_SORTFORMER_MODEL` | in-repo default.
+pub fn sortformer_model_path(arg: Option<&str>) -> Option<PathBuf> {
+    ensure_backends();
+    resolve(
+        arg,
+        "TRANSCRIBE_SMOKE_SORTFORMER_MODEL",
+        "models/diar_streaming_sortformer_4spk-v2.1/diar_streaming_sortformer_4spk-v2.1-F32.gguf",
+    )
+}
+
 /// The audio: `arg` | `$TRANSCRIBE_SMOKE_AUDIO` | the in-repo `samples/jfk.wav`.
 pub fn audio_path(arg: Option<&str>) -> Option<PathBuf> {
     resolve(arg, "TRANSCRIBE_SMOKE_AUDIO", "samples/jfk.wav")
