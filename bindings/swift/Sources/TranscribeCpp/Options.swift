@@ -120,11 +120,8 @@ public struct ModelOptions: Sendable {
     /// model file in place; write a new file and rename it over the old one.
     /// The `TRANSCRIBE_NO_MMAP=1` environment variable forces `true`.
     public var noMmap: Bool
-    /// Read only the GGUF header: no weights are read and no backend is opened,
-    /// and a file truncated right after its header loads too. Default `false`.
-    /// The model answers every introspection call (capabilities including
-    /// `maxAudioMs`, roles, role info) as a full load would; opening any session
-    /// on it throws an invalid-argument error.
+    /// Read only the GGUF header: info calls answer as after a full load;
+    /// opening a session throws `.invalidArgument`. Default `false`.
     public var metadataOnly: Bool
     public init(backend: Backend = .auto, device: Device? = nil, noMmap: Bool = false, metadataOnly: Bool = false) {
         self.backend = backend

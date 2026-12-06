@@ -40,13 +40,6 @@ if (caps.max_audio_ms == 0) {
 }
 ```
 
-The model does not need its weights for this: load it with
-`transcribe_model_load_params::metadata_only` and only the GGUF header is
-read, so a catalog can range-fetch the header of a published file (its bytes
-up to the start of the tensor data) and learn the limit before downloading
-the model. `scripts/catalog/sync_limits.py` does exactly that to fill the
-catalog's `max_audio_s`.
-
 `max_audio_ms` is a single honest number derived from the model's real
 metadata, not a hardcoded guess. For hard-cap families it is computed from the
 decoder context window minus a **representative** prompt and a generation
@@ -64,7 +57,7 @@ value at the default context; for the effective limit under a lowered
 
 | Families | Limit | Behavior |
 | --- | --- | --- |
-| whisper, parakeet (all variants), voxtral_realtime, gigaam, sortformer (diarize role) | none (`max_audio_ms = 0`) | Long audio is windowed internally and stitched (whisper, gigaam), processed by an unbounded/streaming encoder (parakeet, voxtral_realtime), or padded if short. No practical limit; all four **ignore `n_ctx`** (it cannot lower a limit they don't have). whisper, parakeet and gigaam never error on length. voxtral_realtime has one exception — its absolute `dec_max_position` cap (~2.9 h, see below): a clip past it returns `INPUT_TOO_LONG` (one-shot/batch), and a stream that reaches it flags `was_truncated`. |
+| whisper, parakeet (all variants), voxtral_realtime, gigaam, sortformer (diarize) | none (`max_audio_ms = 0`) | Long audio is windowed internally and stitched (whisper, gigaam), processed by an unbounded/streaming encoder (parakeet, voxtral_realtime), or padded if short. No practical limit; all of them **ignore `n_ctx`** (it cannot lower a limit they don't have). whisper, parakeet and gigaam never error on length. voxtral_realtime has one exception — its absolute `dec_max_position` cap (~2.9 h, see below): a clip past it returns `INPUT_TOO_LONG` (one-shot/batch), and a stream that reaches it flags `was_truncated`. |
 
 Whisper slices audio into 30 s windows with prev-context stitching; gigaam
 encodes audio past its 25 s training window in overlapping windows of at most
@@ -74,20 +67,15 @@ per run, not a fixed wall). This holds for every parakeet variant, including the
 cache-aware streaming RNN-T member (`nemotron-3.5-asr-streaming-0.6b`): the
 RNN-T transducer has no decoder context window, and the cache-aware path carries
 constant-memory caches (`cache_last_channel` / `cache_last_time` + the decoder
-LSTM state) rather than a growing KV, so it is unbounded. Sortformer, the
-diarizer, is unbounded the same way: `transcribe_diarize_run` and the diarize
-stream both process audio chunk by chunk with a streaming Arrival-Order
-Speaker Cache (AOSC) and FIFO of fixed size, so the model's state stays
-constant-size (only the mel input and the per-frame output grow), and the
-encoder positional table only ever sees one chunk window (cache + FIFO +
-chunk + right context), never the whole recording. These families do not need
-and do not have a length gate.
+LSTM state) rather than a growing KV, so it is unbounded. Sortformer streams
+fixed-size chunks through a constant-size speaker cache and FIFO. These
+families do not need and do not have a length gate.
 
 ### 2. Hard context cap — reject up front
 
 | Families | Limit source | Behavior |
 | --- | --- | --- |
-| qwen3_asr, canary_qwen, funasr_nano, granite, granite_nar, voxtral, moss, cohere, canary, moonshine_streaming | decoder context window (`dec_max_position_embeddings` / `dec_max_seq`; for moss the prompt also carries a time marker every 5 s of audio, which `max_audio_ms` counts), or an encoder-side positional table (`enc_pos_emb_max_len` for cohere/canary; the adapter `pos_emb` table, 4096 frames = 81.9 s, for moonshine_streaming) — all from GGUF | KV cache grows to fit, clamped to the model's true max. Over-length input is **rejected before the decode** (or before the encoder, where the encoder table is the binding limit) with `TRANSCRIBE_ERR_INPUT_TOO_LONG`. A moonshine_streaming *stream* that reaches its cap is truncated instead (see "Streaming is the exception"). |
+| qwen3_asr, canary_qwen, funasr_nano, granite, granite_nar, voxtral, moss, cohere, canary, moonshine_streaming | decoder context window (`dec_max_position_embeddings` / `dec_max_seq`), or an encoder-side positional table (`enc_pos_emb_max_len` for cohere/canary; the adapter `pos_emb` table, 4096 frames = 81.9 s, for moonshine_streaming) — all from GGUF | KV cache grows to fit, clamped to the model's true max. Over-length input is **rejected before the decode** (or before the encoder, where the encoder table is the binding limit) with `TRANSCRIBE_ERR_INPUT_TOO_LONG`. A moonshine_streaming *stream* that reaches its cap is truncated instead (see "Streaming is the exception"). |
 
 A clip's sample count deterministically fixes its decoder prefill size or
 encoder frame count, so the library checks the relevant bound before running

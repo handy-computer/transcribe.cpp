@@ -1,6 +1,5 @@
-// { metadataOnly: true } on the toy fixtures: the same introspection as a full
-// load, from the whole file and from its GGUF header alone, no backend, and no
-// sessions.
+// { metadataOnly: true }: info as after a full load, also from a header-only
+// GGUF, and no sessions.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -11,8 +10,7 @@ import { TranscribeModel, InvalidArgument } from "../dist/index.js";
 
 const QWEN3_TOY_MODEL = path.resolve(VAD_TOY_MODEL, "../arch_qwen3_asr_minimal.gguf");
 
-// Where a GGUF's tensor data starts: the header (KVs + tensor infos) plus its
-// alignment padding. Walks the structure only.
+// Offset of a GGUF's tensor data (header plus alignment padding).
 function ggufDataOffset(buf) {
   const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let pos = 0;
@@ -80,7 +78,6 @@ modelTest("metadataOnly: ASR capabilities match a full load", QWEN3_TOY_MODEL, a
         m.dispose();
       }
     }
-    // A full load needs the tensor data the header-only file lacks.
     await assert.rejects(TranscribeModel.load(header, { backend: "cpu" }));
   } finally {
     fs.rmSync(header, { force: true });
@@ -118,8 +115,7 @@ modelTest("metadataOnly: LANGID info and labels match a full load", LANGID_TOY_M
   }
 });
 
-// Skips without TRANSCRIBE_SMOKE_SORTFORMER_MODEL. No diarize session, so no
-// diarize stream either.
+// Skips without TRANSCRIBE_SMOKE_SORTFORMER_MODEL.
 modelTest("metadataOnly: DIARIZE info matches a full load", SORTFORMER_MODEL, async () => {
   const full = await TranscribeModel.load(SORTFORMER_MODEL, { backend: "cpu" });
   const want = { roles: full.roles, info: full.diarizeInfo };

@@ -1017,9 +1017,7 @@ if(TRANSCRIBE_UV)
 endif()
 
 # -----------------------------------------------------------------------------
-# Metadata-only loads (transcribe_model_load_params::metadata_only) across the
-# fixture families: same introspection as a full load, header-only files,
-# sessions refused, old struct_size.
+# metadata_only loads across the fixture families.
 # -----------------------------------------------------------------------------
 
 if(TRANSCRIBE_UV)
@@ -1622,9 +1620,7 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
         set_tests_properties(${_target} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
 
-    # MOSS input-length contract: max_audio_ms, metadata-only parity and
-    # the session limits at default and lowered n_ctx. Gated by
-    # TRANSCRIBE_MOSS_GGUF (RC 77 skip).
+    # MOSS max_audio_ms vs session limits. Gated by TRANSCRIBE_MOSS_GGUF (RC 77).
     add_executable(transcribe_moss_real_smoke moss_real_smoke.cpp)
     target_link_libraries(transcribe_moss_real_smoke PRIVATE transcribe)
     transcribe_apply_warnings(transcribe_moss_real_smoke)

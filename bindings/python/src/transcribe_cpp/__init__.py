@@ -1121,11 +1121,8 @@ class Model:
     rename it over the old one). ``no_mmap=True``, or the
     ``TRANSCRIBE_NO_MMAP=1`` environment variable, copies them instead.
 
-    ``metadata_only=True`` reads only the GGUF header: no weights are read and
-    no backend is opened, and a file truncated after its header loads too.
-    Every introspection property answers as for a full load (``capabilities``,
-    ``roles``, ``supports()``, the ``*_info`` properties, ...); ``backend`` is
-    ``""`` and opening any session raises :class:`InvalidArgument`.
+    ``metadata_only=True`` reads only the GGUF header: info properties answer
+    as after a full load, and opening a session raises :class:`InvalidArgument`.
     """
 
     def __init__(self, path: str | os.PathLike, *,

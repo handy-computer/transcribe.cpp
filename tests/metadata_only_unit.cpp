@@ -1,24 +1,5 @@
-// metadata_only_unit.cpp - header-only model loads
-// (transcribe_model_load_params::metadata_only).
-//
-// Fixture-driven, runs in CI. For every fixture family that loads on the CPU:
-//   - a metadata-only load answers every introspection call (arch, variant,
-//     roles, features, capabilities, role info, langid labels, tokenize)
-//     exactly as a full load does, and reports no backend or device;
-//   - the same holds for a file cut right after its header (at the data
-//     offset), which a full load rejects cleanly;
-//   - every session init on a metadata-only model, and transcribe_open with
-//     metadata_only, returns INVALID_ARG with a NULL out-pointer;
-//   - a caller built before metadata_only existed (shorter struct_size) gets
-//     a full load, whatever byte sits where the field would be.
-//
-// The same checks run on a real Sortformer GGUF (DIARIZE role, including
-// transcribe_diarize_info::supports_streaming) when TRANSCRIBE_SORTFORMER_GGUF
-// points at one; no fixture serves that role. The whisper.cpp / Silero .bin
-// loaders, which have no fixtures either, are checked when the env vars of
-// whisper_bin_parser_unit point at real files: a .bin answers the same either
-// way, and a truncated one (for-tests-*.bin, or a real one cut inside its
-// tensor data) is rejected under metadata_only too.
+// metadata_only_unit.cpp - metadata_only loads report what full loads do, refuse
+// sessions, and load header-only GGUFs. Real Sortformer / .bin files via env vars.
 
 #include "gguf.h"
 #include "transcribe.h"
@@ -79,7 +60,7 @@ std::string join(const char * const * items, int n) {
     return out;
 }
 
-// Everything a model reports without running, as one comparable string.
+// Everything a model reports without running.
 std::string introspect(const transcribe_model * m) {
     char           buf[512];
     std::string    out   = std::string("arch=") + transcribe_model_arch_string(m) +
@@ -148,7 +129,6 @@ std::string introspect(const transcribe_model * m) {
     return out;
 }
 
-// Every session init refuses a metadata-only model and leaves *out NULL.
 void check_sessions_refused(transcribe_model * m) {
     const uint32_t roles = transcribe_model_roles(m);
     if ((roles & TRANSCRIBE_ROLE_ASR) != 0) {
@@ -175,8 +155,7 @@ void check_sessions_refused(transcribe_model * m) {
         auto * s = reinterpret_cast<transcribe_diarize_session *>(&g_failures);
         CHECK(transcribe_diarize_session_init(m, nullptr, &s) == TRANSCRIBE_ERR_INVALID_ARG);
         CHECK(s == nullptr);
-        // Every diarize stream entry point takes a session, so none is
-        // reachable; with the NULL the refusal leaves, each still says so.
+        // The stream calls take a session, so none is reachable.
         const float pcm[160] = {};
         CHECK(transcribe_diarize_stream_begin(s, nullptr) == TRANSCRIBE_ERR_INVALID_ARG);
         CHECK(transcribe_diarize_stream_feed(s, pcm, 160) == TRANSCRIBE_ERR_INVALID_ARG);
@@ -188,8 +167,7 @@ void check_sessions_refused(transcribe_model * m) {
     }
 }
 
-// The file's bytes up to the start of its tensor data: what a catalog
-// range-fetches from a published repo.
+// The file cut at the start of its tensor data.
 std::string write_header_only(const std::string & src, const char * stem) {
     gguf_init_params ip{};
     ip.no_alloc         = true;
@@ -238,8 +216,7 @@ void check_model(const std::string & path, const char * file) {
         transcribe_model_free(meta);
     }
 
-    // A header-only file: metadata-only loads it identically; a full load
-    // fails cleanly.
+    // Header-only: metadata_only loads it identically, a full load fails.
     const std::string  header = write_header_only(path, file);
     transcribe_model * cut    = load(header, true, &st);
     CHECK(cut != nullptr);
@@ -253,7 +230,6 @@ void check_model(const std::string & path, const char * file) {
     std::error_code ec;
     std::filesystem::remove(header, ec);
 
-    // transcribe_open cannot open a session on a metadata-only load.
     transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
     mp.backend                      = TRANSCRIBE_BACKEND_CPU;
@@ -270,11 +246,9 @@ void check_model(const std::string & path, const char * file) {
     transcribe_model_free(full);
 }
 
-// A caller built before metadata_only existed passes a struct_size that ends
-// before it; whatever byte sits there, the load is a full one.
-// A legacy .bin: metadata-only reports what a full load does; a copy cut
-// inside its tensor data is rejected either way (the tensor table is checked
-// even when no weights are read).
+// A struct_size ending before metadata_only gets a full load.
+// A .bin answers the same either way; a copy cut inside its tensor data is
+// rejected either way.
 void check_bin(const std::string & path, const char * name) {
     transcribe_status  st   = TRANSCRIBE_OK;
     transcribe_model * full = load(path, false, &st);

@@ -3,12 +3,10 @@ import XCTest
 
 @testable import TranscribeCpp
 
-/// `ModelOptions(metadataOnly: true)` on the toy fixtures: the same
-/// introspection as a full load, from the whole file and from its GGUF header
-/// alone, no backend, and no sessions.
+/// `ModelOptions(metadataOnly: true)`: info as after a full load, also from a
+/// header-only GGUF, and no sessions.
 final class MetadataOnlyTests: XCTestCase {
-    /// Where a GGUF's tensor data starts: the header (KVs + tensor infos) plus
-    /// its alignment padding. Walks the structure only.
+    /// Offset of a GGUF's tensor data (header plus alignment padding).
     private static func dataOffset(_ b: [UInt8]) -> Int {
         var pos = 0
         func u32() -> UInt32 {
@@ -82,7 +80,6 @@ final class MetadataOnlyTests: XCTestCase {
             XCTAssertEqual(meta.backend, "")
             Self.assertInvalidArgument(try meta.session())
         }
-        // A full load needs the tensor data the header-only file lacks.
         XCTAssertThrowsError(try Model(path: header, options: ModelOptions(backend: .cpu)))
     }
 
@@ -104,9 +101,7 @@ final class MetadataOnlyTests: XCTestCase {
         Self.assertInvalidArgument(try metaLid.langIdSession())
     }
 
-    /// Sortformer (skips without TRANSCRIBE_SMOKE_SORTFORMER_MODEL): the
-    /// diarize info, streaming support included, matches a full load; no
-    /// diarize session, so no diarize stream either.
+    /// Sortformer; skips without TRANSCRIBE_SMOKE_SORTFORMER_MODEL.
     func testDiarizeInfoMatchesFullLoad() throws {
         let path = try Fixtures.sortformerModelAndAudio().model
         let full = try Model(path: path, options: ModelOptions(backend: .cpu))

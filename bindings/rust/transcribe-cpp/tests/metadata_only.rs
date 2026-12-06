@@ -1,7 +1,5 @@
-//! `ModelOptions::metadata_only` on the toy fixtures the C++ build generates
-//! under tests/fixtures/: the same introspection as a full load, from the
-//! whole file and from its GGUF header alone, no backend, and no sessions.
-//! The Sortformer check (DIARIZE role) needs TRANSCRIBE_SMOKE_SORTFORMER_MODEL.
+//! `ModelOptions::metadata_only`: info as after a full load, also from a
+//! header-only GGUF, and no sessions. Sortformer needs its smoke env var.
 
 mod common;
 
@@ -18,8 +16,7 @@ fn load(path: &Path, metadata_only: bool) -> transcribe_cpp::Result<Model> {
     Model::load_with(path, &opts)
 }
 
-/// Where a GGUF's tensor data starts: the header (KVs + tensor infos) plus
-/// its alignment padding. Walks the structure only.
+/// Offset of a GGUF's tensor data (header plus alignment padding).
 fn gguf_data_offset(b: &[u8]) -> usize {
     let mut pos = 0usize;
     let mut take = |n: usize| {
@@ -33,7 +30,7 @@ fn gguf_data_offset(b: &[u8]) -> usize {
     fn u64_(s: &[u8]) -> u64 {
         u64::from_le_bytes(s.try_into().unwrap())
     }
-    // Fixed sizes of the scalar gguf_type values; 8 = string, 9 = array.
+    // Scalar gguf_type sizes; 8 = string, 9 = array.
     fn size_of(kind: u32) -> usize {
         match kind {
             0 | 1 | 7 => 1,
@@ -128,7 +125,6 @@ fn asr_caps_match_full_load() {
         let e = meta.session().unwrap_err();
         assert!(matches!(e, Error::InvalidArgument(_)), "{e:?}");
     }
-    // A full load needs the tensor data the header-only file lacks.
     assert!(load(&header, false).is_err());
     let _ = std::fs::remove_file(header);
 }
@@ -172,7 +168,6 @@ fn diarize_info_matches_full_load() {
     let info = meta.diarize_info().unwrap();
     assert_eq!(info, full.diarize_info().unwrap());
     assert!(info.supports_streaming);
-    // No diarize session, so no diarize stream either.
     let e = meta.diarize_session().unwrap_err();
     assert!(matches!(e, Error::InvalidArgument(_)), "{e:?}");
 }

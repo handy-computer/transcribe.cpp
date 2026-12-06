@@ -1,14 +1,5 @@
-// moss_real_smoke.cpp - input-length contract on a real MOSS-Transcribe-Diarize
-// GGUF (docs/input-limits.md: moss is a hard-context-cap family).
-//
-//   - transcribe_capabilities::max_audio_ms is finite (> 0), and a
-//     metadata-only load reports the same value;
-//   - transcribe_session_get_limits at the default n_ctx reports exactly
-//     max_audio_ms, and at a lowered n_ctx (4096, or the model's context if
-//     smaller) a bound that is > 0 and no larger.
-//
-// Gated: TRANSCRIBE_MOSS_GGUF points at the GGUF; unset exits 77 (CTest
-// "skipped"). Built only when TRANSCRIBE_BUILD_REAL_MODEL_TESTS=ON.
+// moss_real_smoke.cpp - moss max_audio_ms > 0 and agrees with the session limits.
+// Gated on TRANSCRIBE_MOSS_GGUF (exit 77 when unset).
 
 #include "transcribe.h"
 
@@ -87,8 +78,7 @@ int main() {
     CHECK(def.effective_n_ctx > 0);
     CHECK(def.effective_max_audio_ms == cap);
 
-    // A lowered n_ctx: 4096, or the model's own context if that is smaller
-    // (the knob only narrows).
+    // n_ctx only narrows, so stay at or below the model's context.
     const int32_t                   n_low = std::min<int32_t>(4096, def.effective_n_ctx);
     const transcribe_session_limits low   = limits(model, n_low);
     CHECK(low.effective_n_ctx == n_low);

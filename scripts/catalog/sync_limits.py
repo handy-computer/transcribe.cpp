@@ -3,52 +3,14 @@
 # requires-python = ">=3.11"
 # dependencies = ["huggingface-hub", "requests"]
 # ///
-"""Fill each record's `max_audio_s` from the library's own answer.
-
-`max_audio_s` mirrors transcribe_capabilities::max_audio_ms. That number is
-not a GGUF KV: each family computes it in its load() from hparams
-(`m->caps.max_audio_ms = <family>_max_audio_ms(m->hparams)`), so the only
-source that cannot drift from the C++ is the C++ itself. This loads each
-record's GGUF with the built library and reads the value back, the way
-sync_capabilities.py reads the capability block back out of the file. Never
-re-derive it in Python and never hand-write it.
-
-The weights are not needed. The load is metadata_only
-(transcribe_model_load_params::metadata_only: header only, no backend), and a
-published file is read as its range-fetched GGUF header, the bytes before its
-tensor data (a few MB at most).
-
-The value per role:
-
-  asr      transcribe_capabilities::max_audio_ms
-  langid   transcribe_langid_info::max_audio_ms (input past it is cropped)
-  turn     transcribe_turn_info::max_audio_ms (scores the last window)
-  vad, diarize
-           no limit field; reported as 0
-
-0 is "no practical limit" and is written as null, but only on a record whose
-long_form_strategy is chunked-unbounded. A family that reports 0 while its
-record says hard-cap or soft-window has not set max_audio_ms; that is a
-library gap, listed here and left out of the record rather than recorded as
-unbounded.
-
-Every Hub request is anonymous. Records whose published repo is not
-visible to an anonymous caller (private, or not there yet) are counted, not
-named, and left untouched, even when a maintainer's token could read them or
-a local copy exists.
-
-Needs the shared library: build it with -DTRANSCRIBE_BUILD_SHARED=ON (the
-bindings find build-shared/ or build/), or point TRANSCRIBE_LIBRARY at one.
-The value is the library's, so build the commit whose numbers you publish.
+"""Fill each record's `max_audio_s` from the library: a metadata_only load of
+the published GGUF header reports transcribe_capabilities::max_audio_ms.
 
     uv run scripts/catalog/sync_limits.py --dry-run
     uv run scripts/catalog/sync_limits.py
     uv run scripts/catalog/sync_limits.py --check   # exit 1 on any disagreement
-    uv run scripts/catalog/sync_limits.py --check --models <variant>
-                                # ship gate: every quant loads and agrees
+    uv run scripts/catalog/sync_limits.py --check --models <variant>   # ship gate
     uv run scripts/catalog/sync_limits.py --check --models <variant> --verify-full
-                                # also download each file and compare a full
-                                # load's report with the metadata-only one
 """
 from __future__ import annotations
 
@@ -76,29 +38,22 @@ class Unavailable(Exception):
 
 
 class FetchError(RuntimeError):
-    """A public repo could not be read (transport, rate limit, missing file):
-    a failure, so --check exits non-zero."""
+    """A public repo could not be read: a failure, so --check exits 1."""
 
 
 class VisibilityError(FetchError):
-    """The repo's visibility could not be read. Cached per repo, and reported
-    once for the record rather than once per file."""
+    """Visibility unknown (transport, rate limit); cached, reported per record."""
 
 
-# Published means public. huggingface_hub sends a maintainer's cached token
-# by default, which would let this read, and then commit values from, a repo
-# that is not public. Every Hub request here is anonymous (token=False) so a
-# token on the machine cannot change what counts as published.
+# Published means public: every Hub request is anonymous, so a maintainer's
+# cached token cannot pull in a repo that is not public.
 ANONYMOUS = False
 
 _public: dict[str, bool | VisibilityError] = {}
 
 
 def is_public(repo: str | None) -> bool:
-    """Whether anonymous callers can see `repo`. Only an answer that says so
-    (not found, gated, 401/403/404, or private) means not public; a
-    transport error or rate limit raises FetchError instead of hiding a
-    public repo as a skip. The verdict, error included, is cached per repo."""
+    """Whether anonymous callers can see `repo`; transport errors raise."""
     if not repo:
         return False
     if repo not in _public:
@@ -121,19 +76,12 @@ def is_public(repo: str | None) -> bool:
     return verdict
 
 
-# ---------------------------------------------------------------------------
-# File access
-# ---------------------------------------------------------------------------
-
-# GGUF value types (gguf.h enum gguf_type) -> fixed byte size; 8 = string,
-# 9 = array.
+# Scalar gguf_type sizes; 8 = string, 9 = array.
 _GGUF_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
 
 def gguf_data_offset(buf: bytes) -> int | None:
-    """Where a GGUF's tensor data starts (header plus alignment padding), or
-    None when `buf` ends before the header does. Walks only the structure,
-    so a 150k-token vocab costs nothing."""
+    """Offset of a GGUF's tensor data, or None if `buf` ends inside the header."""
     import struct
 
     pos = 0
@@ -187,8 +135,7 @@ def gguf_data_offset(buf: bytes) -> int | None:
 
 
 def _header_bytes(url: str, total: int) -> bytes:
-    """The file's GGUF header: its bytes up to the start of the tensor data.
-    Grows the fetched range until the header ends inside it."""
+    """The file's bytes before its tensor data, fetching more until complete."""
     import requests
     from huggingface_hub.utils import build_hf_headers
 
@@ -209,10 +156,8 @@ def _header_bytes(url: str, total: int) -> bytes:
 
 @contextlib.contextmanager
 def materialize(record: dict, filename: str, local_only: bool):
-    """A path the library can load metadata-only: the local file, or the
-    published file's header alone in a temp file."""
-    # Checked first, even for a local copy: nothing read from a model whose
-    # repo is not public may land in a record.
+    """The local file, or the published file's header in a temp file. The
+    public check comes first, even for a local copy."""
     if not is_public(record.get("published_repo")):
         raise Unavailable("published repo not public")
     path = sync_capabilities.local_path(filename)
@@ -245,14 +190,10 @@ def full_file(record: dict, filename: str) -> pathlib.Path:
     return pathlib.Path(hf_hub_download(record["published_repo"], filename, token=ANONYMOUS))
 
 
-# ---------------------------------------------------------------------------
-# Probe: one load per child process, so a crash in one family cannot take
-# the sweep down.
-# ---------------------------------------------------------------------------
+# One load per child process, so a crash cannot take the sweep down.
 
 def probe(path: pathlib.Path, full: bool = False) -> dict:
-    """Everything the loaded model reports without running. Runs in a child
-    process. `full` loads the weights too (the --verify-full reference)."""
+    """What the model reports without running; `full` loads the weights too."""
     sys.path.insert(0, str(BINDINGS))
     import transcribe_cpp as t
 
@@ -306,8 +247,7 @@ def max_audio_ms(report: dict) -> int:
 
 
 def target(record: dict, ms: int) -> tuple[bool, float | None]:
-    """(writable, max_audio_s). 0 only becomes null on a chunked-unbounded
-    record: anywhere else it is a family that never set the field."""
+    """(writable, max_audio_s): 0 becomes null only on chunked-unbounded records."""
     if ms > 0:
         return True, ms / 1000
     return record.get("long_form_strategy") == "chunked-unbounded", None
@@ -337,11 +277,8 @@ def main() -> int:
     parser.add_argument("--full", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--local-only", action="store_true",
-                        help="read only files on disk, skipping the header "
-                             "fetch. The anonymous public-repo check still "
-                             "needs the Hub, so offline every record fails "
-                             "(exit 1): nothing may be written for a model "
-                             "whose repo is not known to be public")
+                        help="read only files on disk; the anonymous public "
+                             "check still needs the Hub (offline: exit 1)")
     parser.add_argument("--models", default="",
                         help="comma-separated variants; every published quant "
                              "of each is loaded (default: all variants, one "

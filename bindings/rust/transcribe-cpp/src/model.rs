@@ -40,9 +40,7 @@ use crate::version;
 
 /// Options for loading a model.
 ///
-/// Fields are added over time (0.6 added `metadata_only`); build it with
-/// `ModelOptions { backend: Backend::Cpu, ..Default::default() }` so a new
-/// field does not break your code.
+/// Build it with `..Default::default()` so new fields do not break your code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelOptions {
     /// Which backend to request. Default [`Backend::Auto`]. An explicit device
@@ -58,13 +56,8 @@ pub struct ModelOptions {
     /// place; write a new file and rename it over the old one. The
     /// `TRANSCRIBE_NO_MMAP=1` environment variable forces `true`.
     pub no_mmap: bool,
-    /// Read only the GGUF header: no weights are read and no backend is
-    /// opened, and a file truncated right after its header loads too.
-    /// Default `false`. The model answers every introspection call
-    /// (capabilities including `max_audio_ms`, roles, features, role info)
-    /// as a full load would; opening any session on it fails with an invalid
-    /// argument error. For catalogs and model pickers that need a model's
-    /// limits before downloading its weights.
+    /// Read only the GGUF header: info calls answer as after a full load;
+    /// opening a session fails with `Error::InvalidArgument`. Default `false`.
     pub metadata_only: bool,
 }
 
