@@ -91,12 +91,12 @@ Compute latency (mel + encode + decode), speedup over realtime in parentheses; p
 
 | Backend | Sample       |             Q8_0 |
 | ------- | ------------ | ---------------: |
-| Metal   | jfk (11.0s)  | 10 ms (1069.03×) |
-| Metal   | dots (35.3s) | 35 ms (1019.51×) |
-| CPU     | jfk (11.0s)  |  35 ms (316.33×) |
-| CPU     | dots (35.3s) | 229 ms (154.55×) |
+| Metal   | jfk (11.0s)  | 10 ms (1094.35×) |
+| Metal   | dots (35.3s) | 33 ms (1062.62×) |
+| CPU     | jfk (11.0s)  |  36 ms (308.64×) |
+| CPU     | dots (35.3s) | 201 ms (176.15×) |
 
-Apple M4 Max: transcribe.cpp `9f3cad94` on 2026-12-06.
+Apple M4 Max: transcribe.cpp `3972de43` on 2026-12-06.
 <!-- /catalog -->
 
 <!-- catalog:perf machine=ryzen-4750u -->
@@ -115,20 +115,18 @@ AMD Ryzen 7 PRO 4750U (Radeon RADV RENOIR): transcribe.cpp `9f3cad94` on 2026-12
 Latency presets, 92 s 8-speaker clip (`samples/nemotron3-diar-8spk-mix.wav`),
 compute time / audio time (lower is faster). Stream: 100 ms feeds, slowest
 feed in brackets. Peak memory: process RSS on the same clip. CPU and Metal use flash
-attention; the 4750U CPU row is measured with it (1 iteration), the M4 Max rows before it
-(flash cuts CPU and Metal time by ~10-30%).
+attention (4750U CPU row: 1 iteration, no feed maxima).
 
 | Q8_0 | very_high_latency run | low_latency stream | very_low_latency stream | ultra_low_latency stream | Peak RSS (offline / low) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| M4 Max CPU | 0.0080 | 0.22 [271 ms] | 0.34 [342 ms] | 0.65 [269 ms] | 270 / 266 MB |
-| M4 Max Metal | 0.0010 | 0.034 [39 ms] | 0.047 [43 ms] | 0.093 [39 ms] | 256 / 249 MB |
+| M4 Max CPU | 0.0062 | 0.15 [184 ms] | 0.22 [180 ms] | 0.49 [219 ms] | 270 / 266 MB |
+| M4 Max Metal | 0.0009 | 0.021 [20 ms] | 0.031 [21 ms] | 0.064 [23 ms] | 256 / 249 MB |
 | Ryzen 7 4750U CPU | 0.023 | 0.48 | 0.71 | 1.44 | 216 / 215 MB |
 | Ryzen 7 4750U Vulkan | 0.012 | 0.35 [548 ms] | 0.51 [537 ms] | 0.89 [657 ms] | 93 / 90 MB* |
 | L40S CUDA | 0.0009 | 0.012 [9 ms] | 0.016 [9 ms] | 0.028 [9 ms] | not measured |
 
 Above 1.0 the stream falls behind live audio (Ryzen CPU at ultra_low_latency).
-Metal small-chunk cells vary ~+-30% between runs; BF16 is steadier and faster
-there (0.023 / 0.033 / 0.067). On the 4750U's GPU (no bf16) BF16 runs at half
+On the 4750U's GPU (no bf16) BF16 runs at half
 the F16 / Q8_0 speed. *Vulkan RSS excludes driver allocations.
 
 On CPU, BF16 / F16 weights are widened to F32 at load (exact, but ~730 MB

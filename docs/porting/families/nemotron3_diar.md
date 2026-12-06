@@ -42,15 +42,15 @@ lower is faster; stream = 100 ms feeds, max feed in brackets). Q8_0:
 
 | Preset | M4 Max CPU | M4 Max Metal | 4750U CPU | 4750U Vulkan | L40S CUDA |
 | --- | --- | --- | --- | --- | --- |
-| very_high_latency (30.4 s), run | 0.0080 | 0.0010 | 0.023 | 0.012 | 0.0009 |
-| low_latency (1.04 s), stream | 0.22 [271 ms] | 0.034 [39 ms] | 0.48 | 0.35 [548 ms] | 0.012 [9 ms] |
-| very_low_latency (0.64 s), stream | 0.34 [342 ms] | 0.047 [43 ms] | 0.71 | 0.51 [537 ms] | 0.016 [9 ms] |
-| ultra_low_latency (0.32 s), stream | 0.65 [269 ms] | 0.093 [39 ms] | 1.44 | 0.89 [657 ms] | 0.028 [9 ms] |
+| very_high_latency (30.4 s), run | 0.0062 | 0.0009 | 0.023 | 0.012 | 0.0009 |
+| low_latency (1.04 s), stream | 0.15 [184 ms] | 0.021 [20 ms] | 0.48 | 0.35 [548 ms] | 0.012 [9 ms] |
+| very_low_latency (0.64 s), stream | 0.22 [180 ms] | 0.031 [21 ms] | 0.71 | 0.51 [537 ms] | 0.016 [9 ms] |
+| ultra_low_latency (0.32 s), stream | 0.49 [219 ms] | 0.064 [23 ms] | 1.44 | 0.89 [657 ms] | 0.028 [9 ms] |
 
 Every chunk re-encodes the whole cache + FIFO (~540 frames), so cost per audio
 second grows as the chunk shrinks. All keep up live except ultra_low_latency on
-the 4750U CPU (1.44x); Metal small-chunk cells vary ~+-30% between runs. 4750U CPU:
-flash attention on (1 iteration); M4 Max columns predate it.
+the 4750U CPU (1.44x). CPU and Metal columns use flash attention (4750U CPU: 1 iteration);
+Vulkan and CUDA do not.
 
 Flash attention (`ggml_flash_attn_ext`, no mask) is on for CPU and Metal, off
 elsewhere (Vulkan on RADV is 3-7% slower with it); `TRANSCRIBE_NO_FLASH` /
