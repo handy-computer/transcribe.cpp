@@ -44,7 +44,8 @@ The model does not need its weights for this: load it with
 `transcribe_model_load_params::metadata_only` and only the GGUF header is
 read, so a catalog can range-fetch the header of a published file (its bytes
 up to the start of the tensor data) and learn the limit before downloading
-the model.
+the model. `scripts/catalog/sync_limits.py` does exactly that to fill the
+catalog's `max_audio_s`.
 
 `max_audio_ms` is a single honest number derived from the model's real
 metadata, not a hardcoded guess. For hard-cap families it is computed from the

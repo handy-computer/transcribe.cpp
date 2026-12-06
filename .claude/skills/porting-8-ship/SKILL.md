@@ -82,6 +82,7 @@ Then audit the files that will be uploaded:
 ```bash
 uv run --project scripts/envs/moonshine scripts/audit_gguf_metadata.py models/<variant>
 uv run scripts/catalog/sync_capabilities.py --check --models <variant>
+uv run scripts/catalog/sync_limits.py --check --models <variant>
 ```
 
 `audit_gguf_metadata.py` exits non-zero on any metadata issue.
@@ -89,6 +90,12 @@ uv run scripts/catalog/sync_capabilities.py --check --models <variant>
 and exits non-zero if any file is unreadable, lacks a capability KV, disagrees
 with another quant, or disagrees with the record. A file and its own model
 card must not contradict each other on the Hub.
+`sync_limits.py --check --models <variant>` does the same for `max_audio_s`:
+it loads every quant metadata-only with the built shared library
+(`-DTRANSCRIBE_BUILD_SHARED=ON`) and compares
+`transcribe_capabilities::max_audio_ms` with the record. Without `--check` it
+writes the value. A family that reports 0 against a hard-cap or soft-window
+`long_form_strategy` is listed as a gap: set `max_audio_ms` in its `load()`.
 
 **Never hand-write the `capabilities` block.** Hand-writing it is how
 moss-transcribe-diarize shipped as `diarize:false`, how the granite GGUFs came
