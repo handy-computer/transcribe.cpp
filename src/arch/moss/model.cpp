@@ -377,15 +377,21 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     // makes the query's (model_max_ctx - prompt_overhead - gen_reserve) *
     // ms_per_audio_token exactly caps.max_audio_ms at n_ctx == 0 (the +0.5
     // keeps the double product from truncating 1 ms low), and a slight
-    // underestimate at a lower n_ctx, where markers have fewer digits.
-    if (m->caps.max_audio_ms > 0) {
+    // underestimate at a lower n_ctx, where markers have fewer digits. The
+    // guard is the context and rate constants, not caps.max_audio_ms: a header
+    // whose prompt leaves no room (max_audio_ms 0) keeps the cap, so the query
+    // reports no audio rather than "unbounded" for a family whose run() then
+    // rejects every clip; the rate falls back to the raw audio-token rate.
+    if (m->hparams.dec_max_position_embeddings > 0 && m->hparams.fe_hop_length > 0 && m->hparams.fe_sample_rate > 0) {
         m->limits.has_context_cap = true;
         m->limits.model_max_ctx   = m->hparams.dec_max_position_embeddings;
         m->limits.prompt_overhead =
             static_cast<int>(m->hparams.prompt_prefix_tokens.size() + m->hparams.prompt_suffix_tokens.size());
         m->limits.gen_reserve        = k_max_new;
         const int budget             = m->limits.model_max_ctx - m->limits.prompt_overhead - k_max_new;
-        m->limits.ms_per_audio_token = (static_cast<double>(m->caps.max_audio_ms) + 0.5) / budget;
+        m->limits.ms_per_audio_token = (m->caps.max_audio_ms > 0 && budget > 0) ?
+                                           (static_cast<double>(m->caps.max_audio_ms) + 0.5) / budget :
+                                           moss_ms_per_audio_token(m->hparams);
         m->limits.kv_elems_per_ctx_token =
             static_cast<int64_t>(m->hparams.dec_n_kv_heads) * m->hparams.dec_head_dim * m->hparams.dec_n_layers * 2;
     }

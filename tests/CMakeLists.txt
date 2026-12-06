@@ -1622,6 +1622,15 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
         set_tests_properties(${_target} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
 
+    # MOSS input-length contract: max_audio_ms, metadata-only parity and
+    # the session limits at default and lowered n_ctx. Gated by
+    # TRANSCRIBE_MOSS_GGUF (RC 77 skip).
+    add_executable(transcribe_moss_real_smoke moss_real_smoke.cpp)
+    target_link_libraries(transcribe_moss_real_smoke PRIVATE transcribe)
+    transcribe_apply_warnings(transcribe_moss_real_smoke)
+    add_test(NAME transcribe_moss_real_smoke COMMAND transcribe_moss_real_smoke)
+    set_tests_properties(transcribe_moss_real_smoke PROPERTIES SKIP_RETURN_CODE 77)
+
     # BPE encoder parity test (TRANSCRIBE_QWEN3_ASR_0_6B_GGUF gated).
     # Loads the real 0.6B tokenizer and compares Tokenizer::encode and
     # encode_language_prefix output against HF-generated expected ids
