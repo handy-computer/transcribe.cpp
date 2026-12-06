@@ -20,6 +20,7 @@
 //      "publication" for the Whole Earth track).
 //   4. Same invariants in the default kernel mode.
 
+#include "test-env.h"
 #include "transcribe.h"
 #include "wav.h"
 
@@ -153,11 +154,11 @@ int main() {
 
     // diarize=ON in both supervision modes. Select each mode explicitly so
     // a change to the runtime default cannot silently reduce test coverage.
-    setenv("TRANSCRIBE_MULTITALKER_MODE", "masked", /*overwrite=*/1);
+    transcribe::test::set_env("TRANSCRIBE_MULTITALKER_MODE", "masked");
     run_multitalker_checks(ctx, pcm, "masked");
-    setenv("TRANSCRIBE_MULTITALKER_MODE", "kernel", /*overwrite=*/1);
+    transcribe::test::set_env("TRANSCRIBE_MULTITALKER_MODE", "kernel");
     run_multitalker_checks(ctx, pcm, "kernel");
-    unsetenv("TRANSCRIBE_MULTITALKER_MODE");
+    transcribe::test::set_env("TRANSCRIBE_MULTITALKER_MODE", nullptr);
 
     transcribe_session_free(ctx);
     transcribe_model_free(model);
