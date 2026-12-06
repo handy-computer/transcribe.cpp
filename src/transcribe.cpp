@@ -1035,6 +1035,9 @@ static transcribe_status load_phases(const struct transcribe_model_load_params *
     if (st != TRANSCRIBE_OK) {
         return st;
     }
+    if (model == nullptr) {
+        return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
+    }
     if (params->metadata_only) {
         model->metadata_only = true;
     } else if (st = weights(model.get()); st != TRANSCRIBE_OK) {

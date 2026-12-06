@@ -423,6 +423,9 @@ transcribe_status load_from_bin_weights(const transcribe_model_load_params * par
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: invalid or unsupported Silero .bin", kTag);
         return TRANSCRIBE_ERR_GGUF;
     };
+    if (m->bin_records.size() != k_bin_count) {
+        return bad();
+    }
     ggml_init_params ip{};
     ip.no_alloc = true;
     ip.mem_size = k_bin_count * ggml_tensor_overhead();

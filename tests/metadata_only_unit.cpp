@@ -8,6 +8,14 @@
 #include "transcribe/turn.h"
 #include "transcribe/vad.h"
 
+#ifdef _WIN32
+#    include <process.h>
+#    define TEST_GETPID ::_getpid
+#else
+#    include <unistd.h>
+#    define TEST_GETPID ::getpid
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -184,7 +192,7 @@ std::string write_header_only(const std::string & src, const char * stem) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path  dst = fs::temp_directory_path(ec) / (std::string("transcribe_metadata_only_") + stem + "_" +
-                                                         std::to_string(std::rand()) + ".gguf");
+                                                         std::to_string(TEST_GETPID()) + ".gguf");
     std::ofstream   out(dst, std::ios::binary);
     out.write(bytes.data(), static_cast<std::streamsize>(std::min(size, bytes.size())));
     return dst.string();
@@ -270,8 +278,8 @@ void check_bin(const std::string & path, const char * name) {
     std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path cut = fs::temp_directory_path(ec) /
-                         (std::string("transcribe_metadata_only_") + name + "_" + std::to_string(std::rand()) + ".bin");
+    const fs::path  cut = fs::temp_directory_path(ec) / (std::string("transcribe_metadata_only_") + name + "_" +
+                                                         std::to_string(TEST_GETPID()) + ".bin");
     {
         std::ofstream out(cut, std::ios::binary);
         out.write(bytes.data(), static_cast<std::streamsize>(bytes.size() / 2));
@@ -305,7 +313,6 @@ void check_old_struct_size() {
 }  // namespace
 
 int main() {
-    std::srand(4242);
     if (const char * sortformer = std::getenv("TRANSCRIBE_SORTFORMER_GGUF"); sortformer != nullptr && *sortformer) {
         check_model(sortformer, "sortformer");
     }
