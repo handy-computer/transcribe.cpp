@@ -4,10 +4,13 @@
 Upstream: [`nvidia/Nemotron-3-Diarization`](https://huggingface.co/nvidia/Nemotron-3-Diarization) at [`f667ed7`](https://huggingface.co/nvidia/Nemotron-3-Diarization/commit/f667ed7).
 
 Streaming speaker diarization: who spoke when, for up to 8 speakers.
-A 31-layer Transformer encoder emitting speaker-activity probabilities
-every 10 ms, running online with an Arrival-Order Speaker Cache + FIFO.
-NOT a transcription model: a run produces speaker segments (start, end,
-speaker id in arrival order), no text. Takes 16 kHz mono WAV.
+A 31-layer Transformer encoder emits speaker-activity probabilities every
+10 ms and runs online with an Arrival-Order Speaker Cache + FIFO, so
+speaker ids stay stable across an entire meeting. Works on whole files
+and on live audio, at latencies from 30.4 s down to 0.32 s. NOT a
+transcription model: a run produces speaker segments (start, end,
+speaker id in order of first appearance), no text. Takes 16 kHz mono
+audio.
 <!-- /catalog -->
 
 ## What it's for
@@ -41,8 +44,9 @@ DER on the full AMI IHM test split (16 meetings), batch size 1, decoded on cpu. 
 <!-- catalog:prose field=wer.notes -->
 AMI test MHM (16 meetings), forced-alignment RTTMs, collar 0, overlap scored,
 onset/offset 0.5 without filtering, very_high_latency preset, CPU. Measured NeMo
-reference under the same protocol: 9.21% DER / 12.89% JER. K-quant tiers are not
-shipped (see the transcribe.cpp family doc, "Quant policy").
+reference under the same protocol: 9.21% DER / 12.89% JER. Only near-reference
+tiers ship: K-quants were withdrawn because they move more meetings than Q8_0 and
+run slower on CPU (see the transcribe.cpp family doc, "Quant policy").
 <!-- /catalog -->
 
 <!-- catalog:accuracy -->
