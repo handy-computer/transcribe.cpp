@@ -44,6 +44,9 @@ struct Nemotron3DiarModel final : public transcribe_model {
     // Host copy of the learned AOSC silence embedding (compress runs on host).
     std::vector<float> sil_emb_host;
 
+    // Encoder self-attention via ggml_flash_attn_ext (no mask); see load_weights().
+    bool use_flash = false;
+
     std::optional<transcribe::MelFrontend> mel;
 
     Nemotron3DiarModel() = default;

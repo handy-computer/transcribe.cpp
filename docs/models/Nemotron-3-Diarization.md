@@ -110,13 +110,15 @@ AMD Ryzen 7 PRO 4750U (Radeon RADV RENOIR): transcribe.cpp `9f3cad94` on 2026-12
 
 Latency presets, 92 s 8-speaker clip (`samples/nemotron3-diar-8spk-mix.wav`),
 compute time / audio time (lower is faster). Stream: 100 ms feeds, slowest
-feed in brackets. Peak memory: process RSS on the same clip.
+feed in brackets. Peak memory: process RSS on the same clip. CPU and Metal use flash
+attention; the 4750U CPU row is measured with it (1 iteration), the M4 Max rows before it
+(flash cuts CPU and Metal time by ~10-30%).
 
 | Q8_0 | very_high_latency run | low_latency stream | very_low_latency stream | ultra_low_latency stream | Peak RSS (offline / low) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | M4 Max CPU | 0.0080 | 0.22 [271 ms] | 0.34 [342 ms] | 0.65 [269 ms] | 270 / 266 MB |
 | M4 Max Metal | 0.0010 | 0.034 [39 ms] | 0.047 [43 ms] | 0.093 [39 ms] | 256 / 249 MB |
-| Ryzen 7 4750U CPU | 0.032 | 0.61 [723 ms] | 0.90 [718 ms] | 1.79 [731 ms] | 216 / 215 MB |
+| Ryzen 7 4750U CPU | 0.023 | 0.48 | 0.71 | 1.44 | 216 / 215 MB |
 | Ryzen 7 4750U Vulkan | 0.012 | 0.35 [548 ms] | 0.51 [537 ms] | 0.89 [657 ms] | 93 / 90 MB* |
 | L40S CUDA | 0.0009 | 0.012 [9 ms] | 0.016 [9 ms] | 0.028 [9 ms] | not measured |
 
@@ -127,7 +129,7 @@ the F16 / Q8_0 speed. *Vulkan RSS excludes driver allocations.
 
 On CPU, BF16 / F16 weights are widened to F32 at load (exact, but ~730 MB
 RSS); Q8_0 runs natively in a third of that at the same DER, faster on Apple
-CPUs and ~15% slower on the 4750U.
+CPUs and ~10% slower on the 4750U.
 
 Reproduce:
 

@@ -21,6 +21,7 @@
 #include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
 #include "transcribe-debug.h"
+#include "transcribe-flash-policy.h"
 #include "transcribe-load-common.h"
 #include "transcribe-loader.h"
 #include "transcribe-log.h"
@@ -138,7 +139,8 @@ ggml_tensor * build_block(ggml_context *               ctx,
                           const Nemotron3DiarHParams & hp,
                           const Nemotron3DiarBlock &   b,
                           ggml_tensor *                x,
-                          ggml_tensor *                positions) {
+                          ggml_tensor *                positions,
+                          bool                         use_flash) {
     const int64_t d  = hp.enc_d_model;
     const int64_t H  = hp.enc_n_heads;
     const int64_t D  = hp.head_dim();
@@ -164,17 +166,27 @@ ggml_tensor * build_block(ggml_context *               ctx,
     ggml_tensor * k = ggml_view_4d(ctx, qk, D, T, H, Bn, qk->nb[2], qk->nb[1], qk->nb[3], H * qk->nb[1]);
 
     // Full attention (sync batch 1: no padding mask), scale 1/sqrt(D).
-    ggml_tensor * kq = ggml_mul_mat(ctx, k, q);  // [T_k, T_q, H, B]
-    kq               = ggml_soft_max_ext(ctx, kq, nullptr, 1.0f / std::sqrt(static_cast<float>(D)), 0.0f);
-    // v^T [T, D, H, B] straight from the qkv view in one copy.
-    ggml_tensor * v =
-        ggml_view_4d(ctx, qkv, D, H, T, Bn, D * es, qkv->nb[1], qkv->nb[2], static_cast<size_t>(2) * d * es);
-    ggml_tensor * v_t = ggml_cont(ctx, ggml_permute(ctx, v, 1, 2, 0, 3));  // [T, D, H, B]
-    ggml_tensor * o   = ggml_mul_mat(ctx, v_t, kq);                        // [D, T_q, H, B]
-    o                 = ggml_cont(ctx, ggml_permute(ctx, o, 0, 2, 1, 3));  // [D, H, T, B]
-    o                 = ggml_reshape_3d(ctx, o, d, T, Bn);
-    o                 = linear(ctx, b.attn_out_w, o, b.attn_out_b);
-    x                 = ggml_add(ctx, x, o);
+    const float   scale = 1.0f / std::sqrt(static_cast<float>(D));
+    ggml_tensor * o     = nullptr;
+    if (use_flash) {
+        // Flash path: F32 K/V, no mask; V [D, T, H, B] as a strided view.
+        ggml_tensor * v =
+            ggml_view_4d(ctx, qkv, D, T, H, Bn, qkv->nb[1], D * es, qkv->nb[2], static_cast<size_t>(2) * d * es);
+        o = ggml_flash_attn_ext(ctx, q, k, v, nullptr, scale, 0.0f, 0.0f);  // [D, H, T, B]
+        o = ggml_reshape_3d(ctx, o, d, T, Bn);
+    } else {
+        ggml_tensor * kq = ggml_mul_mat(ctx, k, q);  // [T_k, T_q, H, B]
+        kq               = ggml_soft_max_ext(ctx, kq, nullptr, scale, 0.0f);
+        // v^T [T, D, H, B] straight from the qkv view in one copy.
+        ggml_tensor * v =
+            ggml_view_4d(ctx, qkv, D, H, T, Bn, D * es, qkv->nb[1], qkv->nb[2], static_cast<size_t>(2) * d * es);
+        ggml_tensor * v_t = ggml_cont(ctx, ggml_permute(ctx, v, 1, 2, 0, 3));  // [T, D, H, B]
+        o                 = ggml_mul_mat(ctx, v_t, kq);                        // [D, T_q, H, B]
+        o                 = ggml_cont(ctx, ggml_permute(ctx, o, 0, 2, 1, 3));  // [D, H, T, B]
+        o                 = ggml_reshape_3d(ctx, o, d, T, Bn);
+    }
+    o = linear(ctx, b.attn_out_w, o, b.attn_out_b);
+    x = ggml_add(ctx, x, o);
 
     // ---- FFN: Linear -> GELU (exact erf) -> Linear ----
     ggml_tensor * f = layer_norm(ctx, x, b.norm2_w, b.norm2_b, hp.enc_ln_eps);
@@ -209,7 +221,8 @@ StepBuild build_step_graph(ggml_context *               ctx,
                            int                          n_prev,
                            int                          T_diar,
                            int                          Bn,
-                           bool                         want_layers) {
+                           bool                         want_layers,
+                           bool                         use_flash) {
     StepBuild     sb;
     const int64_t d     = hp.enc_d_model;
     const int64_t fin   = static_cast<int64_t>(hp.enc_feat_in) * hp.enc_subsampling_factor;
@@ -241,7 +254,7 @@ StepBuild build_step_graph(ggml_context *               ctx,
     x             = layer_norm(ctx, x, w.embed_norm_w, w.embed_norm_b, hp.enc_ln_eps);
     sb.embed_norm = x;
     for (int i = 0; i < hp.enc_n_layers; ++i) {
-        x = build_block(ctx, hp, w.blocks[static_cast<size_t>(i)], x, sb.positions);
+        x = build_block(ctx, hp, w.blocks[static_cast<size_t>(i)], x, sb.positions, use_flash);
         if (want_layers) {
             sb.layer_out.emplace_back(i, x);
         }
@@ -358,7 +371,7 @@ transcribe_status run_step(Nemotron3DiarSession *           pc,
     if (pc->compute_ctx == nullptr) {
         return TRANSCRIBE_ERR_BACKEND;
     }
-    StepBuild sb = build_step_graph(pc->compute_ctx, hp, w, S + F, Td, Bn, dump_encoder);
+    StepBuild sb = build_step_graph(pc->compute_ctx, hp, w, S + F, Td, Bn, dump_encoder, pm->use_flash);
     if (dump_encoder) {
         for (auto & lo : sb.layer_out) {
             ggml_build_forward_expand(sb.graph, lo.second);
@@ -625,6 +638,14 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
     }
     m->backend         = ggml_backend_name(m->plan.primary);
     m->primary_backend = m->plan.primary;
+
+    // Flash attention on CPU and Metal (measured faster); off on Vulkan (slower on
+    // RADV) and untested backends. TRANSCRIBE_NO_FLASH / TRANSCRIBE_FORCE_FLASH override.
+    const auto kind      = m->plan.primary_kind;
+    bool       enc_flash = kind == transcribe::BackendKind::Cpu || kind == transcribe::BackendKind::Metal;
+    bool       dec_flash = false;
+    transcribe::flash::apply_env_overrides(enc_flash, dec_flash);
+    m->use_flash = enc_flash;
 
     m->backend_buffer = ggml_backend_alloc_ctx_tensors(m->ctx_meta, m->plan.primary);
     if (m->backend_buffer == nullptr) {

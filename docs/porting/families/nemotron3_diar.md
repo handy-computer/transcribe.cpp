@@ -42,14 +42,26 @@ lower is faster; stream = 100 ms feeds, max feed in brackets). Q8_0:
 
 | Preset | M4 Max CPU | M4 Max Metal | 4750U CPU | 4750U Vulkan | L40S CUDA |
 | --- | --- | --- | --- | --- | --- |
-| very_high_latency (30.4 s), run | 0.0080 | 0.0010 | 0.032 | 0.012 | 0.0009 |
-| low_latency (1.04 s), stream | 0.22 [271 ms] | 0.034 [39 ms] | 0.61 [723 ms] | 0.35 [548 ms] | 0.012 [9 ms] |
-| very_low_latency (0.64 s), stream | 0.34 [342 ms] | 0.047 [43 ms] | 0.90 [718 ms] | 0.51 [537 ms] | 0.016 [9 ms] |
-| ultra_low_latency (0.32 s), stream | 0.65 [269 ms] | 0.093 [39 ms] | 1.79 [731 ms] | 0.89 [657 ms] | 0.028 [9 ms] |
+| very_high_latency (30.4 s), run | 0.0080 | 0.0010 | 0.023 | 0.012 | 0.0009 |
+| low_latency (1.04 s), stream | 0.22 [271 ms] | 0.034 [39 ms] | 0.48 | 0.35 [548 ms] | 0.012 [9 ms] |
+| very_low_latency (0.64 s), stream | 0.34 [342 ms] | 0.047 [43 ms] | 0.71 | 0.51 [537 ms] | 0.016 [9 ms] |
+| ultra_low_latency (0.32 s), stream | 0.65 [269 ms] | 0.093 [39 ms] | 1.44 | 0.89 [657 ms] | 0.028 [9 ms] |
 
 Every chunk re-encodes the whole cache + FIFO (~540 frames), so cost per audio
 second grows as the chunk shrinks. All keep up live except ultra_low_latency on
-the 4750U CPU (1.79x); Metal small-chunk cells vary ~+-30% between runs.
+the 4750U CPU (1.44x); Metal small-chunk cells vary ~+-30% between runs. 4750U CPU:
+flash attention on (1 iteration); M4 Max columns predate it.
+
+Flash attention (`ggml_flash_attn_ext`, no mask) is on for CPU and Metal, off
+elsewhere (Vulkan on RADV is 3-7% slower with it); `TRANSCRIBE_NO_FLASH` /
+`TRANSCRIBE_FORCE_FLASH` override. Apple M1, 92 s clip, RTF off -> on:
+
+| | Offline | low_latency stream | very_low_latency stream | ultra_low_latency stream |
+| --- | --- | --- | --- | --- |
+| CPU Q8_0 (8 threads) | 0.029 -> 0.027 (-7%) | 0.65 -> 0.59 (-10%) | 0.82 -> 0.74 (-9%) | 1.65 -> 1.47 (-11%) |
+| CPU F16 (8 threads) | 0.027 -> 0.022 (-19%) | 0.51 -> 0.48 (-6%) | 0.73 -> 0.65 (-12%) | 1.58 -> 1.40 (-11%) |
+| Metal Q8_0 | 0.0070 -> 0.0053 (-24%) | 0.134 -> 0.106 (-21%) | 0.196 -> 0.157 (-20%) | 0.384 -> 0.306 (-20%) |
+| Metal F16 | 0.0068 -> 0.0050 (-25%) | 0.129 -> 0.103 (-20%) | 0.188 -> 0.150 (-20%) | 0.370 -> 0.293 (-21%) |
 Per-rig detail and memory: `docs/models/Nemotron-3-Diarization.md`.
 
 ## Model
