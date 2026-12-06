@@ -580,12 +580,6 @@ transcribe_status load_from_bin(const char *                                path
     // ---- Capabilities + language list ----
     apply_caps_and_languages(*m, bm);
 
-    // Metadata-only load: everything above came from the .bin header (hparams,
-    // filters, vocab); stop before the tensor catalog, backend and weights.
-    if (transcribe::load_common::metadata_only(params)) {
-        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
-    }
-
     // ---- ctx_meta + tensor catalog ----
     // Sized like the GGUF path: roughly n_tensors * tensor_overhead,
     // with slack. Whisper-tiny has ~167 tensors, large-v3 ~1200.
@@ -612,6 +606,13 @@ transcribe_status load_from_bin(const char *                                path
     // identically to the GGUF path.
     if (auto st = build_whisper_weights(m->ctx_meta, m->hparams, m->weights); st != TRANSCRIBE_OK) {
         return st;
+    }
+
+    // Metadata-only load: the .bin header and its tensor table are parsed and
+    // checked against the catalog (no tensor bytes read); stop before the
+    // backend and the weights.
+    if (transcribe::load_common::metadata_only(params)) {
+        return transcribe::load_common::finish_metadata_only(m.release(), t_load_start, out_model);
     }
 
     // ---- Backend plan ----

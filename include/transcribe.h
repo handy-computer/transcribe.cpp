@@ -1107,8 +1107,15 @@ TRANSCRIBE_API transcribe_device_t transcribe_model_device(const struct transcri
  *          TRANSCRIBE_ERR_INVALID_ARG. backend, device and no_mmap are
  *          ignored. Meant for catalogs and model pickers that need a model's
  *          limits before downloading its weights. A whisper.cpp or Silero
- *          .bin file has no separate header: it must be complete, its tensor
- *          table is still checked, and its weights are not loaded.
+ *          .bin file has no separate header: it must be complete; its tensor
+ *          table is parsed and checked (shapes, and payloads within the
+ *          file) without reading tensor bytes, and its weights are not
+ *          loaded.
+ *
+ *          Added in 0.6. The field occupies a byte that was padding before
+ *          0.6, so sizeof and struct_size did not change: a params struct
+ *          filled by hand rather than by transcribe_model_load_params_init
+ *          must be zeroed first, or stray padding may read as true.
  */
 struct transcribe_model_load_params {
     uint64_t                   struct_size;

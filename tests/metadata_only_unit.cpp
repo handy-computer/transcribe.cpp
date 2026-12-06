@@ -14,7 +14,11 @@
 //
 // The same checks run on a real Sortformer GGUF (DIARIZE role, including
 // transcribe_diarize_info::supports_streaming) when TRANSCRIBE_SORTFORMER_GGUF
-// points at one; no fixture serves that role.
+// points at one; no fixture serves that role. The whisper.cpp / Silero .bin
+// loaders, which have no fixtures either, are checked when the env vars of
+// whisper_bin_parser_unit point at real files: a .bin answers the same either
+// way, and a truncated one (for-tests-*.bin, or a real one cut inside its
+// tensor data) is rejected under metadata_only too.
 
 #include "gguf.h"
 #include "transcribe.h"
@@ -268,6 +272,43 @@ void check_model(const std::string & path, const char * file) {
 
 // A caller built before metadata_only existed passes a struct_size that ends
 // before it; whatever byte sits there, the load is a full one.
+// A legacy .bin: metadata-only reports what a full load does; a copy cut
+// inside its tensor data is rejected either way (the tensor table is checked
+// even when no weights are read).
+void check_bin(const std::string & path, const char * name) {
+    transcribe_status  st   = TRANSCRIBE_OK;
+    transcribe_model * full = load(path, false, &st);
+    if (full == nullptr) {
+        std::fprintf(stderr, "FAIL %s: full load returned %d\n", name, static_cast<int>(st));
+        ++g_failures;
+        return;
+    }
+    transcribe_model * meta = load(path, true, &st);
+    CHECK(meta != nullptr);
+    if (meta != nullptr) {
+        CHECK(introspect(meta) == introspect(full));
+        check_sessions_refused(meta);
+        transcribe_model_free(meta);
+    }
+    transcribe_model_free(full);
+
+    std::ifstream     in(path, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path cut = fs::temp_directory_path(ec) /
+                         (std::string("transcribe_metadata_only_") + name + "_" + std::to_string(std::rand()) + ".bin");
+    {
+        std::ofstream out(cut, std::ios::binary);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size() / 2));
+    }
+    for (const bool metadata_only : { true, false }) {
+        CHECK(load(cut.string(), metadata_only, &st) == nullptr);
+        CHECK(st == TRANSCRIBE_ERR_GGUF);
+    }
+    fs::remove(cut, ec);
+}
+
 void check_old_struct_size() {
     transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
@@ -294,8 +335,23 @@ int main() {
     if (const char * sortformer = std::getenv("TRANSCRIBE_SORTFORMER_GGUF"); sortformer != nullptr && *sortformer) {
         check_model(sortformer, "sortformer");
     }
+    if (const char * bin = std::getenv("TRANSCRIBE_WHISPER_BIN_TINY_Q8_0"); bin != nullptr && *bin) {
+        check_bin(bin, "whisper_bin");
+    }
+    if (const char * bin = std::getenv("TRANSCRIBE_WHISPER_BIN_SILERO"); bin != nullptr && *bin) {
+        check_bin(bin, "silero_bin");
+    }
+    if (const char * bin = std::getenv("TRANSCRIBE_WHISPER_BIN_TRUNCATED"); bin != nullptr && *bin) {
+        transcribe_status st = TRANSCRIBE_OK;
+        CHECK(load(bin, true, &st) == nullptr);
+        CHECK(st == TRANSCRIBE_ERR_GGUF);
+    }
     for (const char * file : {
              "arch_cohere_minimal.gguf",
+             "tokenizer_minimal.gguf",
+             "tokenizer_minimal_v3.gguf",
+             "tokenizer_minimal_streaming_cache_aware.gguf",
+             "tokenizer_minimal_prompt_buffered.gguf",
              "arch_qwen3_asr_minimal.gguf",
              "arch_granite5_ctc_minimal.gguf",
              "arch_gigaam_v4_minimal.gguf",
