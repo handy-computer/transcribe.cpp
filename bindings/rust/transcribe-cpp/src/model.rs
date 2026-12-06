@@ -39,6 +39,10 @@ use crate::vad::VadSession;
 use crate::version;
 
 /// Options for loading a model.
+///
+/// Fields are added over time (0.6 added `metadata_only`); build it with
+/// `ModelOptions { backend: Backend::Cpu, ..Default::default() }` so a new
+/// field does not break your code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelOptions {
     /// Which backend to request. Default [`Backend::Auto`]. An explicit device
