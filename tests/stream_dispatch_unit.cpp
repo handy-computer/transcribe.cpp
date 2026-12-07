@@ -834,6 +834,166 @@ void test_stream_family_token_prefix_maps_trimmed_leading_space() {
     CHECK(std::strcmp(text.tentative_text, "") == 0);
 }
 
+void test_stream_family_token_prefix_collapses_double_space() {
+    // #215: a lone-space token followed by a space-prefixed token puts a
+    // double space in the token concatenation that normalized full_text
+    // never contains. The boundary must still reach the end of the
+    // normalized prefix instead of freezing at the last shared byte.
+    transcribe_model model;
+    init_streaming_model(model);
+    model.arch = &sequence_arch_named_parakeet();
+    transcribe_session session;
+    session.model = &model;
+
+    g_feed_texts[0]             = "Yes and";
+    g_n_feed_texts              = 1;
+    g_n_token_rows              = 3;
+    g_token_texts[0]            = "Yes";
+    g_token_texts[1]            = " ";
+    g_token_texts[2]            = " and";
+    g_forced_n_committed_tokens = 3;
+
+    CHECK(transcribe_stream_begin(&session, nullptr, nullptr) == TRANSCRIBE_OK);
+
+    float                    pcm = 0.0f;
+    transcribe_stream_update upd;
+    transcribe_stream_update_init(&upd);
+    CHECK(transcribe_stream_feed(&session, &pcm, 1, &upd) == TRANSCRIBE_OK);
+    CHECK(upd.committed_changed);
+
+    transcribe_stream_text text;
+    transcribe_stream_text_init(&text);
+    CHECK(transcribe_stream_get_text(&session, &text) == TRANSCRIBE_OK);
+    CHECK(std::strcmp(text.full_text, "Yes and") == 0);
+    CHECK(std::strcmp(text.committed_text, "Yes and") == 0);
+    CHECK(std::strcmp(text.tentative_text, "") == 0);
+}
+
+void test_stream_family_token_prefix_double_space_does_not_overcommit() {
+    // The collapsed match is a position in normalized full_text, not a
+    // byte count into the raw token prefix: with several double spaces the
+    // raw length is longer and must not commit text the tokens do not cover.
+    transcribe_model model;
+    init_streaming_model(model);
+    model.arch = &sequence_arch_named_parakeet();
+    transcribe_session session;
+    session.model = &model;
+
+    g_feed_texts[0]             = "a b c d";
+    g_n_feed_texts              = 1;
+    g_n_token_rows              = 5;
+    g_token_texts[0]            = "a";
+    g_token_texts[1]            = " ";
+    g_token_texts[2]            = " b";
+    g_token_texts[3]            = " ";
+    g_token_texts[4]            = " c";
+    g_forced_n_committed_tokens = 5;
+
+    CHECK(transcribe_stream_begin(&session, nullptr, nullptr) == TRANSCRIBE_OK);
+
+    float                    pcm = 0.0f;
+    transcribe_stream_update upd;
+    transcribe_stream_update_init(&upd);
+    CHECK(transcribe_stream_feed(&session, &pcm, 1, &upd) == TRANSCRIBE_OK);
+    CHECK(upd.committed_changed);
+
+    transcribe_stream_text text;
+    transcribe_stream_text_init(&text);
+    CHECK(transcribe_stream_get_text(&session, &text) == TRANSCRIBE_OK);
+    CHECK(std::strcmp(text.committed_text, "a b c") == 0);
+    CHECK(std::strcmp(text.tentative_text, " d") == 0);
+}
+
+void test_stream_family_token_prefix_leading_space_with_trailing_text() {
+    // A trimmed leading-space token must commit only the matched full_text
+    // bytes, not one extra byte for the skipped space (#215 audit).
+    transcribe_model model;
+    init_streaming_model(model);
+    model.arch = &sequence_arch_named_parakeet();
+    transcribe_session session;
+    session.model = &model;
+
+    g_feed_texts[0]             = "And now";
+    g_n_feed_texts              = 1;
+    g_n_token_rows              = 1;
+    g_token_texts[0]            = " And";
+    g_forced_n_committed_tokens = 1;
+
+    CHECK(transcribe_stream_begin(&session, nullptr, nullptr) == TRANSCRIBE_OK);
+
+    float                    pcm = 0.0f;
+    transcribe_stream_update upd;
+    transcribe_stream_update_init(&upd);
+    CHECK(transcribe_stream_feed(&session, &pcm, 1, &upd) == TRANSCRIBE_OK);
+    CHECK(upd.committed_changed);
+
+    transcribe_stream_text text;
+    transcribe_stream_text_init(&text);
+    CHECK(transcribe_stream_get_text(&session, &text) == TRANSCRIBE_OK);
+    CHECK(std::strcmp(text.committed_text, "And") == 0);
+    CHECK(std::strcmp(text.tentative_text, " now") == 0);
+}
+
+void test_stream_family_token_prefix_leading_space_mismatch_commits_nothing() {
+    // A leading space that does not match full_text must not commit the
+    // first byte of unrelated text.
+    transcribe_model model;
+    init_streaming_model(model);
+    model.arch = &sequence_arch_named_parakeet();
+    transcribe_session session;
+    session.model = &model;
+
+    g_feed_texts[0]             = "goodbye";
+    g_n_feed_texts              = 1;
+    g_n_token_rows              = 1;
+    g_token_texts[0]            = " hello";
+    g_forced_n_committed_tokens = 1;
+
+    CHECK(transcribe_stream_begin(&session, nullptr, nullptr) == TRANSCRIBE_OK);
+
+    float                    pcm = 0.0f;
+    transcribe_stream_update upd;
+    transcribe_stream_update_init(&upd);
+    CHECK(transcribe_stream_feed(&session, &pcm, 1, &upd) == TRANSCRIBE_OK);
+    CHECK(!upd.committed_changed);
+
+    transcribe_stream_text text;
+    transcribe_stream_text_init(&text);
+    CHECK(transcribe_stream_get_text(&session, &text) == TRANSCRIBE_OK);
+    CHECK(std::strcmp(text.committed_text, "") == 0);
+    CHECK(std::strcmp(text.tentative_text, "goodbye") == 0);
+}
+
+void test_stream_family_token_prefix_utf8_with_trailing_text() {
+    // UTF-8 inside the collapsed region stays byte-exact and does not
+    // commit past the matched prefix.
+    transcribe_model model;
+    init_streaming_model(model);
+    model.arch = &sequence_arch_named_parakeet();
+    transcribe_session session;
+    session.model = &model;
+
+    g_feed_texts[0]             = "caf\xC3\xA9 ok";
+    g_n_feed_texts              = 1;
+    g_n_token_rows              = 1;
+    g_token_texts[0]            = " caf\xC3\xA9";
+    g_forced_n_committed_tokens = 1;
+
+    CHECK(transcribe_stream_begin(&session, nullptr, nullptr) == TRANSCRIBE_OK);
+
+    float                    pcm = 0.0f;
+    transcribe_stream_update upd;
+    transcribe_stream_update_init(&upd);
+    CHECK(transcribe_stream_feed(&session, &pcm, 1, &upd) == TRANSCRIBE_OK);
+    CHECK(upd.committed_changed);
+
+    transcribe_stream_text text;
+    transcribe_stream_text_init(&text);
+    CHECK(transcribe_stream_get_text(&session, &text) == TRANSCRIBE_OK);
+    CHECK(std::strcmp(text.committed_text, "caf\xC3\xA9") == 0);
+    CHECK(std::strcmp(text.tentative_text, " ok") == 0);
+}
+
 void test_stream_text_stable_prefix_does_not_rewrite_committed() {
     transcribe_model model;
     init_streaming_model(model);
@@ -1722,6 +1882,11 @@ int main() {
     test_stream_auto_unknown_family_falls_back_to_generic_stable_prefix();
     test_stream_stable_prefix_known_family_uses_family_boundary();
     test_stream_family_token_prefix_maps_trimmed_leading_space();
+    test_stream_family_token_prefix_collapses_double_space();
+    test_stream_family_token_prefix_double_space_does_not_overcommit();
+    test_stream_family_token_prefix_leading_space_with_trailing_text();
+    test_stream_family_token_prefix_leading_space_mismatch_commits_nothing();
+    test_stream_family_token_prefix_utf8_with_trailing_text();
     test_stream_text_stable_prefix_does_not_rewrite_committed();
     test_stream_text_clamps_raw_tentative_offset_after_shrink();
     test_stream_committed_row_hints_can_exceed_current_rows();
