@@ -45,6 +45,15 @@ int main(int argc, char ** argv) {
         }
     }
 
+    // Register backend modules before resolving --backend / loading the
+    // model. In a dynamic-backend build nothing is registered until a host
+    // asks, so the load fails with TRANSCRIBE_ERR_BACKEND; no-op when
+    // backends are compiled in (#167).
+    if (const transcribe_status init_st = transcribe_init_backends_default(); init_st != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "init: %s\n", transcribe_status_string(init_st));
+        return 1;
+    }
+
     transcribe_model_load_params lp;
     transcribe_model_load_params_init(&lp);
     lp.backend               = backend;

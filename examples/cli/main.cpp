@@ -714,6 +714,16 @@ int main(int argc, char ** argv) {
         transcribe_log_set(log_cb, nullptr);
     }
 
+    // Register backend modules before the first model load. In a
+    // dynamic-backend build (TRANSCRIBE_GGML_BACKEND_DL=ON) nothing is
+    // registered until a host asks for it, and the loader then finds no
+    // CPU device and fails with TRANSCRIBE_ERR_BACKEND; in a compiled-in
+    // build this is a no-op. Fixes #167.
+    if (const transcribe_status st = transcribe_init_backends_default(); st != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "error: transcribe_init_backends_default: %s\n", transcribe_status_string(st));
+        return EXIT_FAILURE;
+    }
+
     std::ofstream   output_file;
     std::ofstream * output = nullptr;
     if (!args.output_path.empty()) {
