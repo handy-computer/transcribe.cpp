@@ -1,7 +1,6 @@
 #include "alignment.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -192,27 +191,43 @@ constexpr alignment_preset k_presets[] = {
     { "whisper-large-v3-turbo", 4,  20, k_large_v3_turbo, std::size(k_large_v3_turbo) },
 };
 
-// Whisper smooths each normalized token row along the encoder frame axis.
+// Whisper smooths each normalized token row along the encoder frame axis with
+// a width-7 median filter that reflects at both ends.
 constexpr int k_median_radius = 3;
+constexpr int k_median_width  = 2 * k_median_radius + 1;
 
-float median_at(const std::vector<float> & row, int frame) {
-    const int64_t last_frame = static_cast<int64_t>(row.size()) - 1;
-    if (last_frame < k_median_radius) {
-        return row[frame];
-    }
+void sort2(float & a, float & b) {
+    const float lo = std::min(a, b);
+    b              = std::max(a, b);
+    a              = lo;
+}
 
-    std::array<float, 2 * k_median_radius + 1> window;
-    for (int offset = -k_median_radius; offset <= k_median_radius; ++offset) {
-        int64_t index = static_cast<int64_t>(frame) + offset;
-        if (index < 0) {
-            index = -index;
-        } else if (index > last_frame) {
-            index = 2 * last_frame - index;
-        }
-        window[offset + k_median_radius] = row[static_cast<size_t>(index)];
-    }
-    std::nth_element(window.begin(), window.begin() + k_median_radius, window.end());
-    return window[k_median_radius];
+// Median of the 7 values at `window` by a fixed compare-exchange network. It
+// runs once per head, row and frame; locals let the compiler keep the network
+// in registers.
+float median7(const float * window) {
+    static_assert(k_median_width == 7, "the network below selects the median of 7");
+    float v0 = window[0];
+    float v1 = window[1];
+    float v2 = window[2];
+    float v3 = window[3];
+    float v4 = window[4];
+    float v5 = window[5];
+    float v6 = window[6];
+    sort2(v0, v5);
+    sort2(v0, v3);
+    sort2(v1, v6);
+    sort2(v2, v4);
+    sort2(v0, v1);
+    sort2(v3, v5);
+    sort2(v2, v6);
+    sort2(v2, v3);
+    sort2(v3, v6);
+    sort2(v4, v5);
+    sort2(v1, v4);
+    sort2(v1, v3);
+    sort2(v3, v4);
+    return v3;
 }
 
 enum class step : uint8_t { FRAME, TOKEN, BOTH };
@@ -312,7 +327,10 @@ bool align_attention(const std::vector<float> & attention,
     std::vector<float>  scores(static_cast<size_t>(n_alignment_rows) * n_frames, 0.0f);
     std::vector<double> mean(n_frames);
     std::vector<double> inv_std(n_frames);
-    std::vector<float>  normalized(n_frames);
+    // One normalized row plus k_median_radius reflected frames on each side,
+    // so every frame's filter window is contiguous.
+    std::vector<float>  padded(static_cast<size_t>(n_frames) + 2 * k_median_radius);
+    float *             normalized = padded.data() + k_median_radius;
 
     for (int head = 0; head < n_heads; ++head) {
         const float * values = attention.data() + head_size * head;
@@ -350,8 +368,19 @@ bool align_attention(const std::vector<float> & attention,
             for (int frame = 0; frame < n_frames; ++frame) {
                 normalized[frame] = static_cast<float>((row[frame] - mean[frame]) * inv_std[frame]);
             }
+            if (n_frames <= k_median_radius) {
+                // Too short to reflect: the row is used unfiltered.
+                for (int frame = 0; frame < n_frames; ++frame) {
+                    score[frame] += normalized[frame];
+                }
+                continue;
+            }
+            for (int offset = 1; offset <= k_median_radius; ++offset) {
+                normalized[-offset]               = normalized[offset];
+                normalized[n_frames - 1 + offset] = normalized[n_frames - 1 - offset];
+            }
             for (int frame = 0; frame < n_frames; ++frame) {
-                score[frame] += median_at(normalized, frame);
+                score[frame] += median7(normalized + frame - k_median_radius);
             }
         }
     }
