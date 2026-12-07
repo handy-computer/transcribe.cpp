@@ -839,6 +839,12 @@ GIGAAM_V4_HP = {
     "fe_n_fft":          64,
     "fe_win_length":     64,
     "fe_hop_length":     32,
+    # Streaming config the converter writes from cfg.streaming.contexts.
+    # The toy frontend is hop 32 at 16 kHz with subsampling 4, so its encoder
+    # frame is 8 ms; the loader rejects a frame_ms that disagrees.
+    "stream_frame_ms":            8,
+    "stream_future_context_ms":   [160, 320, 640],
+    "stream_left_context":        [32, 32, 32],
 }
 
 
@@ -857,7 +863,7 @@ def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[byte
         _pack_kv_uint32("stt.gigaam.encoder.n_layers", sum(hp["stage_layers"])),
         _pack_kv_uint32("stt.gigaam.encoder.d_model", hp["d_model"]),
         _pack_kv_uint32("stt.gigaam.encoder.feat_in", hp["feat_in"]),
-        _pack_kv_uint32("stt.gigaam.encoder.subsampling_factor", 4),
+        _pack_kv_uint32("stt.gigaam.encoder.subsampling_factor", hp.get("enc_subsampling_factor", 4)),
         _pack_kv_bool("stt.gigaam.encoder.causal_frontend", hp["causal_frontend"]),
         _pack_kv_array_int32("stt.gigaam.encoder.frontend_channels", hp["frontend_channels"]),
     ]
@@ -873,6 +879,9 @@ def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[byte
         _pack_kv_float32("stt.gigaam.encoder.out_norm.scale", 0.2),
         _pack_kv_float32("stt.gigaam.encoder.out_norm.eps", 0.1),
         _pack_kv_float32("stt.gigaam.encoder.rope_base", 10000.0),
+        _pack_kv_uint32("stt.gigaam.streaming.frame_ms", hp["stream_frame_ms"]),
+        _pack_kv_array_int32("stt.gigaam.streaming.future_context_ms", hp["stream_future_context_ms"]),
+        _pack_kv_array_int32("stt.gigaam.streaming.left_context", hp["stream_left_context"]),
         _pack_kv_uint32("stt.gigaam.predictor.hidden", hp["pred_hidden"]),
         _pack_kv_uint32("stt.gigaam.predictor.n_layers", hp["pred_n_layers"]),
         _pack_kv_uint32("stt.gigaam.predictor.vocab", hp["vocab"]),
@@ -1020,10 +1029,11 @@ def _with_stage(hp: dict, key: str, stage: int, value: int) -> dict:
     return out
 
 
-# One mutant per stage-geometry rejection in read_gigaam_hparams. Each entry
-# is (file suffix, hparams, stage array emitted one entry short). The KV check
-# fails before tensors are bound; tensors follow the mutated hparams where
-# that gives a well-formed table, else the valid ones.
+# One mutant per rejection in read_gigaam_hparams, stage geometry and
+# streaming hparams alike. Each entry is (file suffix, hparams, stage array
+# emitted one entry short). The KV check fails before tensors are bound;
+# tensors follow the mutated hparams where that gives a well-formed table,
+# else the valid ones.
 GIGAAM_V4_MUTANTS: list[tuple[str, dict, str | None]] = [
     ("odd_qdim", _with_stage(GIGAAM_V4_HP, "stage_qdim", 1, 3), None),
     ("even_conv_kernel", _with_stage(GIGAAM_V4_HP, "stage_conv_kernel", 2, 4), None),
@@ -1034,6 +1044,25 @@ GIGAAM_V4_MUTANTS: list[tuple[str, dict, str | None]] = [
     ("symmetric_frontend", {**GIGAAM_V4_HP, "causal_frontend": False}, None),
     ("short_stage_array", GIGAAM_V4_HP, "stage_dims"),
     ("squeezeformer", {**GIGAAM_V4_HP, "encoder_type": "squeezeformer"}, None),
+    # Streaming hparams. All leave the stage geometry valid, so they reach the
+    # streaming block.
+    ("stream_frame_mismatch", {**GIGAAM_V4_HP, "stream_frame_ms": 16}, None),
+    ("stream_frame_zero", {**GIGAAM_V4_HP, "stream_frame_ms": 0}, None),
+    ("stream_future_not_multiple", {**GIGAAM_V4_HP, "stream_future_context_ms": [160, 324, 640]}, None),
+    ("stream_future_out_of_bounds", {**GIGAAM_V4_HP, "stream_future_context_ms": [160, 320, 40960]}, None),
+    ("stream_left_out_of_bounds", {**GIGAAM_V4_HP, "stream_left_context": [32, 32, 257]}, None),
+    ("stream_too_many_contexts",
+     {**GIGAAM_V4_HP, "stream_future_context_ms": [160, 320, 640, 1280],
+      "stream_left_context": [32, 32, 32, 32]}, None),
+    # Frontend geometry, checked for offline models too, and the frame
+    # computation overflow. hop 10e6 with subsampling 2e9 passes the positive
+    # checks but overflows hop * sub * 1000 before the divide.
+    ("frontend_hop_zero", {**GIGAAM_V4_HP, "fe_hop_length": 0}, None),
+    ("frontend_win_gt_fft", {**GIGAAM_V4_HP, "fe_win_length": 128}, None),
+    # The decoder drives one predictor LSTM layer; zero would index empty
+    # weight arrays, more than one would be silently ignored.
+    ("pred_zero_layers", {**GIGAAM_V4_HP, "pred_n_layers": 0}, None),
+    ("pred_two_layers", {**GIGAAM_V4_HP, "pred_n_layers": 2}, None),
 ]
 
 
@@ -1046,7 +1075,7 @@ def _gigaam_v4_gguf(hp: dict, tokenizer_kv: list[bytes], short_array: str | None
             _pack_kv_string("stt.variant", "gigaam-v4-toy-rnnt"),
             _pack_kv_bool("stt.capability.translate", False),
             _pack_kv_bool("stt.capability.lang_detect", False),
-            _pack_kv_bool("stt.capability.streaming", False),
+            _pack_kv_bool("stt.capability.streaming", True),
             _pack_kv_array_string("general.languages", hp.get("language_codes", ["ru", "en"])),
             *tokenizer_kv,
             *_gigaam_v4_hparams_kv(hp, short_array),
