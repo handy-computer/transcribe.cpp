@@ -1,0 +1,1605 @@
+{
+  "_comment": [
+    "cohere_v2 per-tensor tolerances for compare_tensors.py - FINALIZED at Stage 4 (nano).",
+    "Correctness regime: reference-dtype GGUF (BF16; every BF16 weight promoted to F32 at load, exact), f32 activations, manual f32 attention, f32 convs, F32 KV cache, the production C++ mel frontend (no injection), --backend cpu --threads 1 (threads 8 bit-identical). Reference: the fp32 Transformers reference (BF16 weights upcast, dither 0) oracle packet (build/validate/cohere_v2/cohere-transcribe-2.0-nano/<case>/ref).",
+    "BUILD REGIME (added at the 2B Stage 4): finalized on build/ (GGML_NATIVE=ON: i8mm compiles tinyBLAS out, F32 matmuls on ggml_vec_dot_f32) and verified unchanged on the shipped project default build (build-default/, GGML_NATIVE=OFF, no OpenMP: F32 matmuls on tinyBLAS / llamafile_sgemm): validate.py all exit 0 on both (CPU, threads 1), batch-parity golden identical on both. Against a float64 'exact' evaluation (float64 model on a float64 frontend's mel) both builds are no further than the fp32 reference in mean and p99 on every tensor; the default build exceeds it only at single extreme elements/frames of the amplified clip fleurs-cmn_hans_cn-1972 (max 1.57x). Re-measure for x86 / GPU.",
+    "Recipe: max_abs = max(provisional, 1.5 x observed max); mean_abs = max(provisional, 1.5 x observed mean); p99_abs = max(provisional max_abs, 1.5 x observed p99); row_median_abs / col_median_abs = max(provisional mean_abs, 1.5 x observed worst-row / worst-column median). Provisional = the Stage 2 formula (max_abs = 1e-4 x p99|ref|, mean_abs = 1e-5 x rms). Observed = max over every non-diagnostic case.",
+    "Scale-aware treatment: p99_abs holds 99% of the elements to (mostly) the magnitude formula, and row_median_abs bounds the worst frame/token's median over channels and col_median_abs the worst channel's median over frames, so the wider max_abs (outlier channels, ill-conditioned frames) cannot hide a corrupted frame, a corrupted channel or a broad regression.",
+    "Dominant drift source (root cause, measured): fp32 rounding in the REFERENCE. A float64 evaluation of the same model on the same inputs (scripts/run_cohere_v2_f64_oracle.py) shows |ref32 - ref64| is about the size of |cpp - ref32| for every tensor, while |cpp - ref64| is 0.11-0.44x of it (on the C++ mel) - the C++ is closer to float64 than the reference. It concentrates in the outlier residual channels (|x| ~880 encoder, ~560 decoder vs p99 ~1.3, which the p99-based formula ignores) and in a few ill-conditioned frames (FFN gating in blocks 12-23 amplifies last-bit differences; the reference's own error peaks at the same frames). Second source: the C++ mel (fp64 STFT) vs torch's f32 frontend, <= 3.2e-4 on enc.mel.in, closer to a float64 frontend on all 31 clips.",
+    "Widened vs provisional (each entry carries _mechanism and _evidence): chunk.0.ctc.logits, chunk.0.dec.logits_raw, chunk.0.enc.final, ctc.logits, dec.block.0.mlp.swiglu, dec.block.0.out, dec.block.1.mlp.swiglu, dec.block.1.out, dec.block.2.mlp.swiglu, dec.block.2.out, dec.block.3.mlp.swiglu, dec.block.3.out, enc.block.0.ff1.out, enc.block.0.ff1.swiglu, enc.block.0.ff2.swiglu, enc.block.10.out, enc.block.11.out, enc.block.12.out, enc.block.13.out, enc.block.14.out, enc.block.15.out, enc.block.16.out, enc.block.17.out, enc.block.18.attn.out, enc.block.18.conv.out, enc.block.18.ff1.out, enc.block.18.ff1.swiglu, enc.block.18.ff2.norm, enc.block.18.ff2.out, enc.block.18.ff2.swiglu, enc.block.18.out, enc.block.19.out, enc.block.20.out, enc.block.21.out, enc.block.22.out, enc.block.23.attn.norm, enc.block.23.attn.out, enc.block.23.conv.norm, enc.block.23.conv.out, enc.block.23.ff1.norm, enc.block.23.ff1.out, enc.block.23.ff1.swiglu, enc.block.23.ff2.norm, enc.block.23.ff2.out, enc.block.23.ff2.swiglu, enc.block.23.out, enc.block.8.ff1.swiglu, enc.block.8.ff2.swiglu, enc.block.8.out, enc.final, enc.mel.in, enc_dec_proj.out, wbh.logits.",
+    "Exact: dec.token_emb (GGUF read), ctc.align.labels (class ids). Entries where 1.5 x observed stays below the provisional budget keep the provisional budget.",
+    "GPU backends are NOT this regime (Stage 6/7): ggml Metal's mul_mm computes F32 x F32 with half threadgroup tiles (activations and weights rounded to f16 inside the matmul); Metal tensor drift is ~10^3 x CPU in late encoder blocks while transcripts stay identical (LibriSpeech 2620/2620 equal to the fp32 reference).",
+    "Bound check: every widened max_abs <= max(provisional, 3.0 x (the reference's own error + the exact model's response to the frontend difference))."
+  ],
+  "chunk.0.ctc.logits": {
+    "max_abs": 0.138,
+    "mean_abs": 0.00154,
+    "p99_abs": 0.0651,
+    "row_median_abs": 0.0141,
+    "col_median_abs": 0.00154,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0923,
+        "mean_abs": 0.000282,
+        "p99": 0.00494,
+        "row_median_max": 0.00943,
+        "col_median_max": 0.000305
+      },
+      "observed_at": "zh-long@[43, 8834]",
+      "ref_err_max": 0.105,
+      "ref_noise_M1_vs_M4_max": 0.0761
+    }
+  },
+  "chunk.0.dec.logits_raw": {
+    "max_abs": 0.0107,
+    "mean_abs": 0.000455,
+    "p99_abs": 0.00458,
+    "row_median_abs": 0.00207,
+    "col_median_abs": 5.38e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00715,
+        "mean_abs": 0.000304,
+        "p99": 0.00306,
+        "row_median_max": 0.00138,
+        "col_median_max": 3.59e-05
+      },
+      "observed_at": "zh-long@[4, 50]",
+      "ref_err_max": 0.00679,
+      "ref_noise_M1_vs_M4_max": 0.000332
+    }
+  },
+  "chunk.0.enc.final": {
+    "max_abs": 0.0696,
+    "mean_abs": 7.13e-05,
+    "p99_abs": 0.000925,
+    "row_median_abs": 0.0135,
+    "col_median_abs": 1.78e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0464,
+        "mean_abs": 4.75e-05,
+        "p99": 0.000617,
+        "row_median_max": 0.00903,
+        "col_median_max": 1.19e-05
+      },
+      "observed_at": "zh-long@[72, 463]",
+      "ref_err_max": 0.0436,
+      "ref_noise_M1_vs_M4_max": 0.00203
+    }
+  },
+  "chunk.0.enc.mel.in": {
+    "max_abs": 0.000291,
+    "mean_abs": 1e-05,
+    "p99_abs": 0.000291,
+    "row_median_abs": 1.04e-05,
+    "col_median_abs": 1e-05
+  },
+  "chunk.0.wbh.logits": {
+    "max_abs": 0.00274,
+    "mean_abs": 0.000111,
+    "p99_abs": 0.00274,
+    "row_median_abs": 0.00109,
+    "col_median_abs": 0.000111
+  },
+  "chunk.1.ctc.logits": {
+    "max_abs": 0.027,
+    "mean_abs": 0.00121,
+    "p99_abs": 0.027,
+    "row_median_abs": 0.00121,
+    "col_median_abs": 0.00121
+  },
+  "chunk.1.dec.logits_raw": {
+    "max_abs": 0.00104,
+    "mean_abs": 4.23e-05,
+    "p99_abs": 0.00104,
+    "row_median_abs": 4.23e-05,
+    "col_median_abs": 4.23e-05
+  },
+  "chunk.1.enc.final": {
+    "max_abs": 2.86e-05,
+    "mean_abs": 1.01e-06,
+    "p99_abs": 2.86e-05,
+    "row_median_abs": 2.08e-06,
+    "col_median_abs": 1.01e-06
+  },
+  "chunk.1.enc.mel.in": {
+    "max_abs": 0.000285,
+    "mean_abs": 1e-05,
+    "p99_abs": 0.000285,
+    "row_median_abs": 1e-05,
+    "col_median_abs": 1e-05
+  },
+  "chunk.1.wbh.logits": {
+    "max_abs": 0.00178,
+    "mean_abs": 0.000111,
+    "p99_abs": 0.00178,
+    "row_median_abs": 0.000111,
+    "col_median_abs": 0.000111
+  },
+  "chunk.2.ctc.logits": {
+    "max_abs": 0.0204,
+    "mean_abs": 0.00099,
+    "p99_abs": 0.0204,
+    "row_median_abs": 0.00099,
+    "col_median_abs": 0.00099
+  },
+  "chunk.2.dec.logits_raw": {
+    "max_abs": 0.00114,
+    "mean_abs": 4.44e-05,
+    "p99_abs": 0.00114,
+    "row_median_abs": 4.44e-05,
+    "col_median_abs": 4.44e-05
+  },
+  "chunk.2.enc.final": {
+    "max_abs": 3.15e-05,
+    "mean_abs": 1.06e-06,
+    "p99_abs": 3.15e-05,
+    "row_median_abs": 1.22e-06,
+    "col_median_abs": 1.06e-06
+  },
+  "chunk.2.enc.mel.in": {
+    "max_abs": 0.00026,
+    "mean_abs": 1e-05,
+    "p99_abs": 0.00026,
+    "row_median_abs": 1e-05,
+    "col_median_abs": 1e-05
+  },
+  "chunk.2.wbh.logits": {
+    "max_abs": 0.00172,
+    "mean_abs": 0.000112,
+    "p99_abs": 0.00172,
+    "row_median_abs": 0.000112,
+    "col_median_abs": 0.000112
+  },
+  "ctc.align.labels": {
+    "max_abs": 0.0,
+    "mean_abs": 0.0,
+    "_note": "CTC class ids per frame (forced alignment): exact match, not magnitude-derived. Exact by construction (pure GGUF read / class ids); observed exactly 0 on every case."
+  },
+  "ctc.align.scores": {
+    "max_abs": 0.205,
+    "mean_abs": 0.00812,
+    "p99_abs": 0.205,
+    "row_median_abs": 0.00812,
+    "col_median_abs": 0.00812
+  },
+  "ctc.logits": {
+    "max_abs": 0.424,
+    "mean_abs": 0.00209,
+    "p99_abs": 0.0771,
+    "row_median_abs": 0.0327,
+    "col_median_abs": 0.00209,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.282,
+        "mean_abs": 0.00105,
+        "p99": 0.0174,
+        "row_median_max": 0.0218,
+        "col_median_max": 0.000549
+      },
+      "observed_at": "fleurs-de_de-1919@[27, 8834]",
+      "ref_err_max": 0.142,
+      "frontend_effect_f64_max": 0.327,
+      "cpp_err_on_cpp_mel_max": 0.0255,
+      "ref_err_on_cpp_mel_max": 0.142,
+      "ref_noise_M1_vs_M4_max": 0.0736
+    }
+  },
+  "dec.block.0.mlp.swiglu": {
+    "max_abs": 0.00714,
+    "mean_abs": 0.000242,
+    "p99_abs": 9.84e-05,
+    "row_median_abs": 0.000242,
+    "col_median_abs": 0.00311,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00476,
+        "mean_abs": 3.92e-06,
+        "p99": 2.1e-05,
+        "row_median_max": 2.16e-06,
+        "col_median_max": 0.00208
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[0, 496]",
+      "ref_err_max": 0.00537,
+      "frontend_effect_f64_max": 0.00134,
+      "cpp_err_on_cpp_mel_max": 0.000732,
+      "ref_err_on_cpp_mel_max": 0.00403,
+      "ref_noise_M1_vs_M4_max": 0.0011
+    }
+  },
+  "dec.block.0.out": {
+    "max_abs": 0.00421,
+    "mean_abs": 0.000301,
+    "p99_abs": 9.06e-05,
+    "row_median_abs": 0.000301,
+    "col_median_abs": 0.00179,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00281,
+        "mean_abs": 4.25e-06,
+        "p99": 9.64e-06,
+        "row_median_max": 2.32e-06,
+        "col_median_max": 0.00119
+      },
+      "observed_at": "fleurs-pl_pl-1769@[3, 868]",
+      "ref_err_max": 0.00287,
+      "frontend_effect_f64_max": 0.000671,
+      "cpp_err_on_cpp_mel_max": 0.000671,
+      "ref_err_on_cpp_mel_max": 0.0025,
+      "ref_noise_M1_vs_M4_max": 0.000671
+    }
+  },
+  "dec.block.1.mlp.swiglu": {
+    "max_abs": 0.00121,
+    "mean_abs": 3.89e-05,
+    "p99_abs": 0.000159,
+    "row_median_abs": 3.89e-05,
+    "col_median_abs": 0.000378,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000809,
+        "mean_abs": 1.77e-06,
+        "p99": 2.1e-05,
+        "row_median_max": 2.95e-06,
+        "col_median_max": 0.000252
+      },
+      "observed_at": "jfk@[1, 1550]",
+      "ref_err_max": 0.000931,
+      "frontend_effect_f64_max": 8.89e-05,
+      "cpp_err_on_cpp_mel_max": 0.000275,
+      "ref_err_on_cpp_mel_max": 0.000931,
+      "ref_noise_M1_vs_M4_max": 0.000122
+    }
+  },
+  "dec.block.1.out": {
+    "max_abs": 0.00449,
+    "mean_abs": 0.000331,
+    "p99_abs": 0.000116,
+    "row_median_abs": 0.000331,
+    "col_median_abs": 0.00188,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00299,
+        "mean_abs": 4.51e-06,
+        "p99": 1.04e-05,
+        "row_median_max": 2.95e-06,
+        "col_median_max": 0.00125
+      },
+      "observed_at": "fleurs-pl_pl-1769@[3, 868]",
+      "ref_err_max": 0.00305,
+      "frontend_effect_f64_max": 0.000671,
+      "cpp_err_on_cpp_mel_max": 0.000671,
+      "ref_err_on_cpp_mel_max": 0.00275,
+      "ref_noise_M1_vs_M4_max": 0.000671
+    }
+  },
+  "dec.block.2.mlp.swiglu": {
+    "max_abs": 0.000378,
+    "mean_abs": 6.12e-06,
+    "p99_abs": 0.000173,
+    "row_median_abs": 6.12e-06,
+    "col_median_abs": 6.12e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000252,
+        "mean_abs": 2.01e-06,
+        "p99": 2.48e-05,
+        "row_median_max": 3.09e-06,
+        "col_median_max": 3.68e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 587]",
+      "ref_err_max": 0.000284,
+      "frontend_effect_f64_max": 7.18e-05,
+      "cpp_err_on_cpp_mel_max": 3.98e-05,
+      "ref_err_on_cpp_mel_max": 0.000252,
+      "ref_noise_M1_vs_M4_max": 4.84e-05
+    }
+  },
+  "dec.block.2.out": {
+    "max_abs": 0.00449,
+    "mean_abs": 0.000331,
+    "p99_abs": 0.000162,
+    "row_median_abs": 0.000331,
+    "col_median_abs": 0.00188,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00299,
+        "mean_abs": 5.15e-06,
+        "p99": 1.6e-05,
+        "row_median_max": 5.42e-06,
+        "col_median_max": 0.00125
+      },
+      "observed_at": "fleurs-pl_pl-1769@[3, 868]",
+      "ref_err_max": 0.00305,
+      "frontend_effect_f64_max": 0.000671,
+      "cpp_err_on_cpp_mel_max": 0.000671,
+      "ref_err_on_cpp_mel_max": 0.00275,
+      "ref_noise_M1_vs_M4_max": 0.000671
+    }
+  },
+  "dec.block.3.mlp.swiglu": {
+    "max_abs": 0.000855,
+    "mean_abs": 1.63e-05,
+    "p99_abs": 0.000707,
+    "row_median_abs": 1.63e-05,
+    "col_median_abs": 2.22e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00057,
+        "mean_abs": 4.4e-06,
+        "p99": 5.99e-05,
+        "row_median_max": 7.23e-06,
+        "col_median_max": 1.48e-05
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 322]",
+      "ref_err_max": 0.000643,
+      "frontend_effect_f64_max": 0.000161,
+      "cpp_err_on_cpp_mel_max": 8.87e-05,
+      "ref_err_on_cpp_mel_max": 0.000585,
+      "ref_noise_M1_vs_M4_max": 8.01e-05
+    }
+  },
+  "dec.block.3.out": {
+    "max_abs": 0.00449,
+    "mean_abs": 0.000331,
+    "p99_abs": 0.000283,
+    "row_median_abs": 0.000331,
+    "col_median_abs": 0.00188,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00299,
+        "mean_abs": 7.24e-06,
+        "p99": 3.43e-05,
+        "row_median_max": 1.06e-05,
+        "col_median_max": 0.00125
+      },
+      "observed_at": "fleurs-pl_pl-1769@[3, 868]",
+      "ref_err_max": 0.00311,
+      "frontend_effect_f64_max": 0.000671,
+      "cpp_err_on_cpp_mel_max": 0.000671,
+      "ref_err_on_cpp_mel_max": 0.00281,
+      "ref_noise_M1_vs_M4_max": 0.000671
+    }
+  },
+  "dec.forced.logits_raw": {
+    "max_abs": 0.00175,
+    "mean_abs": 8.57e-05,
+    "p99_abs": 0.00175,
+    "row_median_abs": 8.57e-05,
+    "col_median_abs": 8.57e-05
+  },
+  "dec.logits_raw": {
+    "max_abs": 0.00119,
+    "mean_abs": 4.67e-05,
+    "p99_abs": 0.00119,
+    "row_median_abs": 4.85e-05,
+    "col_median_abs": 4.67e-05
+  },
+  "dec.logits_raw.gen8": {
+    "max_abs": 0.00171,
+    "mean_abs": 9.57e-05,
+    "p99_abs": 0.00171,
+    "row_median_abs": 9.57e-05,
+    "col_median_abs": 9.57e-05
+  },
+  "dec.out_before_head": {
+    "max_abs": 0.00871,
+    "mean_abs": 0.000386,
+    "p99_abs": 0.00871,
+    "row_median_abs": 0.000593,
+    "col_median_abs": 0.00137
+  },
+  "dec.token_emb": {
+    "max_abs": 0.0,
+    "mean_abs": 0.0,
+    "_note": "Exact by construction (pure GGUF read / class ids); observed exactly 0 on every case."
+  },
+  "enc.block.0.attn.norm": {
+    "max_abs": 1.56e-05,
+    "mean_abs": 1e-06,
+    "p99_abs": 1.56e-05,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 1e-06
+  },
+  "enc.block.0.attn.out": {
+    "max_abs": 4.9e-06,
+    "mean_abs": 1e-06,
+    "p99_abs": 4.9e-06,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 1e-06
+  },
+  "enc.block.0.conv.norm": {
+    "max_abs": 7.72e-05,
+    "mean_abs": 2.57e-06,
+    "p99_abs": 7.72e-05,
+    "row_median_abs": 2.57e-06,
+    "col_median_abs": 2.57e-06
+  },
+  "enc.block.0.conv.out": {
+    "max_abs": 6.69e-06,
+    "mean_abs": 1e-06,
+    "p99_abs": 6.69e-06,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 1.3e-06
+  },
+  "enc.block.0.ff1.norm": {
+    "max_abs": 2.2e-05,
+    "mean_abs": 1e-06,
+    "p99_abs": 2.2e-05,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 1e-06
+  },
+  "enc.block.0.ff1.out": {
+    "max_abs": 1.25e-05,
+    "mean_abs": 1.13e-06,
+    "p99_abs": 5.73e-06,
+    "row_median_abs": 1.13e-06,
+    "col_median_abs": 1.88e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 8.34e-06,
+        "mean_abs": 6.65e-08,
+        "p99": 4.21e-07,
+        "row_median_max": 1.7e-07,
+        "col_median_max": 1.25e-06
+      },
+      "observed_at": "jfk@[18, 409]",
+      "ref_err_max": 6.91e-06,
+      "frontend_effect_f64_max": 4.29e-06,
+      "cpp_err_on_cpp_mel_max": 9.54e-07,
+      "ref_err_on_cpp_mel_max": 6.91e-06,
+      "ref_noise_M1_vs_M4_max": 1.79e-06
+    }
+  },
+  "enc.block.0.ff1.swiglu": {
+    "max_abs": 5.41e-05,
+    "mean_abs": 1.28e-06,
+    "p99_abs": 4.79e-05,
+    "row_median_abs": 1.28e-06,
+    "col_median_abs": 2.19e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 3.61e-05,
+        "mean_abs": 2.57e-07,
+        "p99": 2.22e-06,
+        "row_median_max": 6.44e-07,
+        "col_median_max": 1.46e-06
+      },
+      "observed_at": "jfk@[23, 1750]",
+      "ref_err_max": 3.11e-05,
+      "frontend_effect_f64_max": 3.69e-05,
+      "cpp_err_on_cpp_mel_max": 6.08e-06,
+      "ref_err_on_cpp_mel_max": 2.77e-05,
+      "ref_noise_M1_vs_M4_max": 4.17e-06
+    }
+  },
+  "enc.block.0.ff2.norm": {
+    "max_abs": 2.46e-05,
+    "mean_abs": 1e-06,
+    "p99_abs": 2.46e-05,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 1e-06
+  },
+  "enc.block.0.ff2.out": {
+    "max_abs": 1.46e-05,
+    "mean_abs": 1e-06,
+    "p99_abs": 1.46e-05,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 1e-06
+  },
+  "enc.block.0.ff2.swiglu": {
+    "max_abs": 0.000109,
+    "mean_abs": 2.66e-06,
+    "p99_abs": 8.05e-05,
+    "row_median_abs": 2.66e-06,
+    "col_median_abs": 4.25e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 7.25e-05,
+        "mean_abs": 3.53e-07,
+        "p99": 2.86e-06,
+        "row_median_max": 6.76e-07,
+        "col_median_max": 2.83e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[85, 2242]",
+      "ref_err_max": 7.25e-05,
+      "frontend_effect_f64_max": 6.25e-05,
+      "cpp_err_on_cpp_mel_max": 2.19e-05,
+      "ref_err_on_cpp_mel_max": 7.25e-05,
+      "ref_noise_M1_vs_M4_max": 3.62e-05
+    }
+  },
+  "enc.block.0.out": {
+    "max_abs": 4.36e-05,
+    "mean_abs": 2.31e-06,
+    "p99_abs": 4.36e-05,
+    "row_median_abs": 2.31e-06,
+    "col_median_abs": 3.53e-06
+  },
+  "enc.block.1.out": {
+    "max_abs": 0.000124,
+    "mean_abs": 4.67e-06,
+    "p99_abs": 0.000124,
+    "row_median_abs": 4.67e-06,
+    "col_median_abs": 4.67e-06
+  },
+  "enc.block.10.out": {
+    "max_abs": 0.000509,
+    "mean_abs": 1.15e-05,
+    "p99_abs": 0.000489,
+    "row_median_abs": 3.43e-05,
+    "col_median_abs": 1.15e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000339,
+        "mean_abs": 1.88e-06,
+        "p99": 2.5e-05,
+        "row_median_max": 2.29e-05,
+        "col_median_max": 2.86e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[110, 409]",
+      "ref_err_max": 0.00055,
+      "frontend_effect_f64_max": 4.39e-05,
+      "cpp_err_on_cpp_mel_max": 0.000204,
+      "ref_err_on_cpp_mel_max": 0.00055,
+      "ref_noise_M1_vs_M4_max": 0.000224
+    }
+  },
+  "enc.block.11.out": {
+    "max_abs": 0.000797,
+    "mean_abs": 1.19e-05,
+    "p99_abs": 0.000494,
+    "row_median_abs": 4.16e-05,
+    "col_median_abs": 1.19e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000531,
+        "mean_abs": 2.09e-06,
+        "p99": 2.96e-05,
+        "row_median_max": 2.77e-05,
+        "col_median_max": 2.86e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[110, 409]",
+      "ref_err_max": 0.000761,
+      "frontend_effect_f64_max": 4.67e-05,
+      "cpp_err_on_cpp_mel_max": 0.000266,
+      "ref_err_on_cpp_mel_max": 0.00069,
+      "ref_noise_M1_vs_M4_max": 0.000359
+    }
+  },
+  "enc.block.12.out": {
+    "max_abs": 0.000856,
+    "mean_abs": 1.3e-05,
+    "p99_abs": 0.000519,
+    "row_median_abs": 5.62e-05,
+    "col_median_abs": 1.3e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000571,
+        "mean_abs": 2.5e-06,
+        "p99": 3.59e-05,
+        "row_median_max": 3.75e-05,
+        "col_median_max": 3.81e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[110, 409]",
+      "ref_err_max": 0.00082,
+      "frontend_effect_f64_max": 7.25e-05,
+      "cpp_err_on_cpp_mel_max": 0.000289,
+      "ref_err_on_cpp_mel_max": 0.000739,
+      "ref_noise_M1_vs_M4_max": 0.000603
+    }
+  },
+  "enc.block.13.out": {
+    "max_abs": 0.00169,
+    "mean_abs": 1.36e-05,
+    "p99_abs": 0.000538,
+    "row_median_abs": 7.4e-05,
+    "col_median_abs": 1.36e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00112,
+        "mean_abs": 3.23e-06,
+        "p99": 4.84e-05,
+        "row_median_max": 4.94e-05,
+        "col_median_max": 3.81e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[109, 409]",
+      "ref_err_max": 0.00158,
+      "frontend_effect_f64_max": 9.16e-05,
+      "cpp_err_on_cpp_mel_max": 0.000538,
+      "ref_err_on_cpp_mel_max": 0.00129,
+      "ref_noise_M1_vs_M4_max": 0.000774
+    }
+  },
+  "enc.block.14.out": {
+    "max_abs": 0.00272,
+    "mean_abs": 1.45e-05,
+    "p99_abs": 0.000585,
+    "row_median_abs": 9.71e-05,
+    "col_median_abs": 1.45e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00181,
+        "mean_abs": 4.21e-06,
+        "p99": 6.48e-05,
+        "row_median_max": 6.47e-05,
+        "col_median_max": 4.29e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[109, 409]",
+      "ref_err_max": 0.00258,
+      "frontend_effect_f64_max": 0.000134,
+      "cpp_err_on_cpp_mel_max": 0.000893,
+      "ref_err_on_cpp_mel_max": 0.00213,
+      "ref_noise_M1_vs_M4_max": 0.00132
+    }
+  },
+  "enc.block.15.out": {
+    "max_abs": 0.00329,
+    "mean_abs": 1.53e-05,
+    "p99_abs": 0.000619,
+    "row_median_abs": 0.00011,
+    "col_median_abs": 1.53e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00219,
+        "mean_abs": 4.96e-06,
+        "p99": 7.5e-05,
+        "row_median_max": 7.34e-05,
+        "col_median_max": 3.81e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[109, 409]",
+      "ref_err_max": 0.00315,
+      "frontend_effect_f64_max": 0.000164,
+      "cpp_err_on_cpp_mel_max": 0.00113,
+      "ref_err_on_cpp_mel_max": 0.00266,
+      "ref_noise_M1_vs_M4_max": 0.00147
+    }
+  },
+  "enc.block.16.out": {
+    "max_abs": 0.00364,
+    "mean_abs": 1.56e-05,
+    "p99_abs": 0.000629,
+    "row_median_abs": 0.000119,
+    "col_median_abs": 1.56e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00243,
+        "mean_abs": 5.33e-06,
+        "p99": 8.23e-05,
+        "row_median_max": 7.96e-05,
+        "col_median_max": 2.86e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[109, 409]",
+      "ref_err_max": 0.0035,
+      "frontend_effect_f64_max": 0.000191,
+      "cpp_err_on_cpp_mel_max": 0.00127,
+      "ref_err_on_cpp_mel_max": 0.00301,
+      "ref_noise_M1_vs_M4_max": 0.00163
+    }
+  },
+  "enc.block.17.out": {
+    "max_abs": 0.00366,
+    "mean_abs": 1.58e-05,
+    "p99_abs": 0.000639,
+    "row_median_abs": 0.000123,
+    "col_median_abs": 1.58e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00244,
+        "mean_abs": 5.65e-06,
+        "p99": 8.61e-05,
+        "row_median_max": 8.2e-05,
+        "col_median_max": 2.86e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[109, 409]",
+      "ref_err_max": 0.00355,
+      "frontend_effect_f64_max": 0.000198,
+      "cpp_err_on_cpp_mel_max": 0.0013,
+      "ref_err_on_cpp_mel_max": 0.00311,
+      "ref_noise_M1_vs_M4_max": 0.00166
+    }
+  },
+  "enc.block.18.attn.norm": {
+    "max_abs": 0.000123,
+    "mean_abs": 3.54e-06,
+    "p99_abs": 0.000123,
+    "row_median_abs": 1.48e-05,
+    "col_median_abs": 3.54e-06
+  },
+  "enc.block.18.attn.out": {
+    "max_abs": 4.54e-05,
+    "mean_abs": 1e-06,
+    "p99_abs": 1.67e-05,
+    "row_median_abs": 2.79e-06,
+    "col_median_abs": 1e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 3.03e-05,
+        "mean_abs": 3.06e-07,
+        "p99": 2.98e-06,
+        "row_median_max": 1.86e-06,
+        "col_median_max": 2.87e-07
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 409]",
+      "ref_err_max": 5.36e-05,
+      "frontend_effect_f64_max": 9.12e-06,
+      "cpp_err_on_cpp_mel_max": 1.39e-05,
+      "ref_err_on_cpp_mel_max": 5.36e-05,
+      "ref_noise_M1_vs_M4_max": 7.86e-05
+    }
+  },
+  "enc.block.18.conv.norm": {
+    "max_abs": 0.000168,
+    "mean_abs": 5.26e-06,
+    "p99_abs": 0.000168,
+    "row_median_abs": 1.97e-05,
+    "col_median_abs": 5.26e-06
+  },
+  "enc.block.18.conv.out": {
+    "max_abs": 0.000137,
+    "mean_abs": 1.36e-06,
+    "p99_abs": 5.4e-05,
+    "row_median_abs": 8.25e-06,
+    "col_median_abs": 2.32e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 9.16e-05,
+        "mean_abs": 8.81e-07,
+        "p99": 9.89e-06,
+        "row_median_max": 5.5e-06,
+        "col_median_max": 1.55e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[98, 409]",
+      "ref_err_max": 0.000138,
+      "frontend_effect_f64_max": 1.04e-05,
+      "cpp_err_on_cpp_mel_max": 4.48e-05,
+      "ref_err_on_cpp_mel_max": 0.000138,
+      "ref_noise_M1_vs_M4_max": 9.66e-05
+    }
+  },
+  "enc.block.18.ff1.norm": {
+    "max_abs": 0.000149,
+    "mean_abs": 4.29e-06,
+    "p99_abs": 0.000149,
+    "row_median_abs": 1.9e-05,
+    "col_median_abs": 4.29e-06
+  },
+  "enc.block.18.ff1.out": {
+    "max_abs": 0.000393,
+    "mean_abs": 3.18e-06,
+    "p99_abs": 0.000136,
+    "row_median_abs": 4.74e-05,
+    "col_median_abs": 3.18e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000262,
+        "mean_abs": 2.06e-06,
+        "p99": 2.62e-05,
+        "row_median_max": 3.16e-05,
+        "col_median_max": 9.54e-07
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[110, 409]",
+      "ref_err_max": 0.000464,
+      "frontend_effect_f64_max": 7.46e-05,
+      "cpp_err_on_cpp_mel_max": 0.000189,
+      "ref_err_on_cpp_mel_max": 0.000464,
+      "ref_noise_M1_vs_M4_max": 0.000279
+    }
+  },
+  "enc.block.18.ff1.swiglu": {
+    "max_abs": 0.018,
+    "mean_abs": 2.99e-05,
+    "p99_abs": 0.00119,
+    "row_median_abs": 5.36e-05,
+    "col_median_abs": 2.99e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.012,
+        "mean_abs": 1.11e-05,
+        "p99": 0.000213,
+        "row_median_max": 3.57e-05,
+        "col_median_max": 4.32e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[110, 459]",
+      "ref_err_max": 0.0163,
+      "frontend_effect_f64_max": 0.000801,
+      "cpp_err_on_cpp_mel_max": 0.0051,
+      "ref_err_on_cpp_mel_max": 0.0141,
+      "ref_noise_M1_vs_M4_max": 0.00666
+    }
+  },
+  "enc.block.18.ff2.norm": {
+    "max_abs": 0.00017,
+    "mean_abs": 4.27e-06,
+    "p99_abs": 0.000144,
+    "row_median_abs": 1.73e-05,
+    "col_median_abs": 4.27e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000113,
+        "mean_abs": 2.1e-06,
+        "p99": 2.11e-05,
+        "row_median_max": 1.15e-05,
+        "col_median_max": 7.19e-07
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[21, 602]",
+      "ref_err_max": 0.000128,
+      "frontend_effect_f64_max": 3.22e-05,
+      "cpp_err_on_cpp_mel_max": 4.32e-05,
+      "ref_err_on_cpp_mel_max": 0.000117,
+      "ref_noise_M1_vs_M4_max": 8.68e-05
+    }
+  },
+  "enc.block.18.ff2.out": {
+    "max_abs": 0.000152,
+    "mean_abs": 2.71e-06,
+    "p99_abs": 0.000123,
+    "row_median_abs": 2.44e-05,
+    "col_median_abs": 2.71e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000101,
+        "mean_abs": 1.66e-06,
+        "p99": 2.2e-05,
+        "row_median_max": 1.63e-05,
+        "col_median_max": 9.2e-07
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[21, 409]",
+      "ref_err_max": 0.000159,
+      "frontend_effect_f64_max": 2.75e-05,
+      "cpp_err_on_cpp_mel_max": 6.77e-05,
+      "ref_err_on_cpp_mel_max": 0.000159,
+      "ref_noise_M1_vs_M4_max": 0.000141
+    }
+  },
+  "enc.block.18.ff2.swiglu": {
+    "max_abs": 0.0105,
+    "mean_abs": 2.56e-05,
+    "p99_abs": 0.000869,
+    "row_median_abs": 3.6e-05,
+    "col_median_abs": 2.56e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00702,
+        "mean_abs": 8.79e-06,
+        "p99": 0.000157,
+        "row_median_max": 2.4e-05,
+        "col_median_max": 4.71e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[110, 1485]",
+      "ref_err_max": 0.0139,
+      "frontend_effect_f64_max": 0.00061,
+      "cpp_err_on_cpp_mel_max": 0.00604,
+      "ref_err_on_cpp_mel_max": 0.0139,
+      "ref_noise_M1_vs_M4_max": 0.0128
+    }
+  },
+  "enc.block.18.out": {
+    "max_abs": 0.00722,
+    "mean_abs": 3.24e-05,
+    "p99_abs": 0.00103,
+    "row_median_abs": 0.000565,
+    "col_median_abs": 2.39e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00481,
+        "mean_abs": 2.16e-05,
+        "p99": 0.000436,
+        "row_median_max": 0.000377,
+        "col_median_max": 4.77e-06
+      },
+      "observed_at": "fleurs-de_de-1919@[10, 409]",
+      "ref_err_max": 0.00552,
+      "frontend_effect_f64_max": 0.0041,
+      "cpp_err_on_cpp_mel_max": 0.00133,
+      "ref_err_on_cpp_mel_max": 0.00552,
+      "ref_noise_M1_vs_M4_max": 0.00189
+    }
+  },
+  "enc.block.19.out": {
+    "max_abs": 0.0216,
+    "mean_abs": 2.71e-05,
+    "p99_abs": 0.000697,
+    "row_median_abs": 0.000269,
+    "col_median_abs": 2.71e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0144,
+        "mean_abs": 8.92e-06,
+        "p99": 0.000126,
+        "row_median_max": 0.000179,
+        "col_median_max": 4.05e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[21, 602]",
+      "ref_err_max": 0.0163,
+      "frontend_effect_f64_max": 0.00394,
+      "cpp_err_on_cpp_mel_max": 0.00203,
+      "ref_err_on_cpp_mel_max": 0.0145,
+      "ref_noise_M1_vs_M4_max": 0.00191
+    }
+  },
+  "enc.block.2.out": {
+    "max_abs": 0.000154,
+    "mean_abs": 5.7e-06,
+    "p99_abs": 0.000154,
+    "row_median_abs": 5.7e-06,
+    "col_median_abs": 5.7e-06
+  },
+  "enc.block.20.out": {
+    "max_abs": 0.0252,
+    "mean_abs": 7.25e-05,
+    "p99_abs": 0.000742,
+    "row_median_abs": 0.000254,
+    "col_median_abs": 7.25e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0168,
+        "mean_abs": 1.02e-05,
+        "p99": 0.000128,
+        "row_median_max": 0.00017,
+        "col_median_max": 4.77e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[21, 602]",
+      "ref_err_max": 0.0189,
+      "frontend_effect_f64_max": 0.00464,
+      "cpp_err_on_cpp_mel_max": 0.0025,
+      "ref_err_on_cpp_mel_max": 0.0167,
+      "ref_noise_M1_vs_M4_max": 0.002
+    }
+  },
+  "enc.block.21.out": {
+    "max_abs": 0.0252,
+    "mean_abs": 7.29e-05,
+    "p99_abs": 0.000766,
+    "row_median_abs": 0.000269,
+    "col_median_abs": 7.29e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0168,
+        "mean_abs": 1.14e-05,
+        "p99": 0.000135,
+        "row_median_max": 0.000179,
+        "col_median_max": 5.72e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[21, 602]",
+      "ref_err_max": 0.0189,
+      "frontend_effect_f64_max": 0.00464,
+      "cpp_err_on_cpp_mel_max": 0.0025,
+      "ref_err_on_cpp_mel_max": 0.0167,
+      "ref_noise_M1_vs_M4_max": 0.00208
+    }
+  },
+  "enc.block.22.out": {
+    "max_abs": 0.0252,
+    "mean_abs": 7.34e-05,
+    "p99_abs": 0.00078,
+    "row_median_abs": 0.000327,
+    "col_median_abs": 7.34e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0168,
+        "mean_abs": 1.31e-05,
+        "p99": 0.000151,
+        "row_median_max": 0.000218,
+        "col_median_max": 6.68e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[21, 602]",
+      "ref_err_max": 0.019,
+      "frontend_effect_f64_max": 0.00464,
+      "cpp_err_on_cpp_mel_max": 0.00244,
+      "ref_err_on_cpp_mel_max": 0.0168,
+      "ref_noise_M1_vs_M4_max": 0.0021
+    }
+  },
+  "enc.block.23.attn.norm": {
+    "max_abs": 0.00394,
+    "mean_abs": 1.84e-05,
+    "p99_abs": 0.000243,
+    "row_median_abs": 0.000806,
+    "col_median_abs": 7.04e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00262,
+        "mean_abs": 1.23e-05,
+        "p99": 0.000162,
+        "row_median_max": 0.000537,
+        "col_median_max": 3.02e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 552]",
+      "ref_err_max": 0.00296,
+      "frontend_effect_f64_max": 0.00073,
+      "cpp_err_on_cpp_mel_max": 0.000399,
+      "ref_err_on_cpp_mel_max": 0.00267,
+      "ref_noise_M1_vs_M4_max": 0.000198
+    }
+  },
+  "enc.block.23.attn.out": {
+    "max_abs": 0.00179,
+    "mean_abs": 2.08e-06,
+    "p99_abs": 4.2e-05,
+    "row_median_abs": 6.3e-05,
+    "col_median_abs": 6.08e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00119,
+        "mean_abs": 1.39e-06,
+        "p99": 9.94e-06,
+        "row_median_max": 4.2e-05,
+        "col_median_max": 4.05e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 170]",
+      "ref_err_max": 0.00134,
+      "frontend_effect_f64_max": 0.000331,
+      "cpp_err_on_cpp_mel_max": 0.000181,
+      "ref_err_on_cpp_mel_max": 0.00121,
+      "ref_noise_M1_vs_M4_max": 9.1e-05
+    }
+  },
+  "enc.block.23.conv.norm": {
+    "max_abs": 0.00319,
+    "mean_abs": 1.45e-05,
+    "p99_abs": 0.000187,
+    "row_median_abs": 0.000632,
+    "col_median_abs": 5.46e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00213,
+        "mean_abs": 9.66e-06,
+        "p99": 0.000125,
+        "row_median_max": 0.000422,
+        "col_median_max": 2.77e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 277]",
+      "ref_err_max": 0.0024,
+      "frontend_effect_f64_max": 0.000592,
+      "cpp_err_on_cpp_mel_max": 0.000324,
+      "ref_err_on_cpp_mel_max": 0.00217,
+      "ref_noise_M1_vs_M4_max": 0.00016
+    }
+  },
+  "enc.block.23.conv.out": {
+    "max_abs": 0.00126,
+    "mean_abs": 4.17e-06,
+    "p99_abs": 7.05e-05,
+    "row_median_abs": 9.52e-05,
+    "col_median_abs": 3.31e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000839,
+        "mean_abs": 2.78e-06,
+        "p99": 4.7e-05,
+        "row_median_max": 6.35e-05,
+        "col_median_max": 2.21e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[6, 170]",
+      "ref_err_max": 0.000945,
+      "frontend_effect_f64_max": 0.000233,
+      "cpp_err_on_cpp_mel_max": 0.000128,
+      "ref_err_on_cpp_mel_max": 0.000853,
+      "ref_noise_M1_vs_M4_max": 0.000156
+    }
+  },
+  "enc.block.23.ff1.norm": {
+    "max_abs": 0.00357,
+    "mean_abs": 1.54e-05,
+    "p99_abs": 0.000201,
+    "row_median_abs": 0.000631,
+    "col_median_abs": 6.23e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00238,
+        "mean_abs": 1.03e-05,
+        "p99": 0.000134,
+        "row_median_max": 0.00042,
+        "col_median_max": 2.46e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 740]",
+      "ref_err_max": 0.00268,
+      "frontend_effect_f64_max": 0.000663,
+      "cpp_err_on_cpp_mel_max": 0.000362,
+      "ref_err_on_cpp_mel_max": 0.00242,
+      "ref_noise_M1_vs_M4_max": 0.000181
+    }
+  },
+  "enc.block.23.ff1.out": {
+    "max_abs": 0.0234,
+    "mean_abs": 3.23e-05,
+    "p99_abs": 0.000155,
+    "row_median_abs": 0.000402,
+    "col_median_abs": 3.23e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0156,
+        "mean_abs": 9.15e-06,
+        "p99": 0.000103,
+        "row_median_max": 0.000268,
+        "col_median_max": 5.72e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[113, 371]",
+      "ref_err_max": 0.0156,
+      "frontend_effect_f64_max": 0.00292,
+      "cpp_err_on_cpp_mel_max": 0.00502,
+      "ref_err_on_cpp_mel_max": 0.0115,
+      "ref_noise_M1_vs_M4_max": 0.00558
+    }
+  },
+  "enc.block.23.ff1.swiglu": {
+    "max_abs": 0.116,
+    "mean_abs": 6.39e-05,
+    "p99_abs": 0.00149,
+    "row_median_abs": 0.00106,
+    "col_median_abs": 4.82e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0774,
+        "mean_abs": 4.26e-05,
+        "p99": 0.000604,
+        "row_median_max": 0.000709,
+        "col_median_max": 2.96e-05
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 615]",
+      "ref_err_max": 0.0872,
+      "frontend_effect_f64_max": 0.0215,
+      "cpp_err_on_cpp_mel_max": 0.0171,
+      "ref_err_on_cpp_mel_max": 0.0786,
+      "ref_noise_M1_vs_M4_max": 0.0189
+    }
+  },
+  "enc.block.23.ff2.norm": {
+    "max_abs": 0.00292,
+    "mean_abs": 1.55e-05,
+    "p99_abs": 0.000222,
+    "row_median_abs": 0.000604,
+    "col_median_abs": 5.68e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00195,
+        "mean_abs": 1.03e-05,
+        "p99": 0.000148,
+        "row_median_max": 0.000403,
+        "col_median_max": 2.7e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 740]",
+      "ref_err_max": 0.00219,
+      "frontend_effect_f64_max": 0.000541,
+      "cpp_err_on_cpp_mel_max": 0.000296,
+      "ref_err_on_cpp_mel_max": 0.00198,
+      "ref_noise_M1_vs_M4_max": 0.000149
+    }
+  },
+  "enc.block.23.ff2.out": {
+    "max_abs": 0.0553,
+    "mean_abs": 1.37e-05,
+    "p99_abs": 0.000187,
+    "row_median_abs": 0.000348,
+    "col_median_abs": 4.22e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0369,
+        "mean_abs": 9.11e-06,
+        "p99": 0.000125,
+        "row_median_max": 0.000232,
+        "col_median_max": 2.81e-05
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 371]",
+      "ref_err_max": 0.0415,
+      "frontend_effect_f64_max": 0.0103,
+      "cpp_err_on_cpp_mel_max": 0.00561,
+      "ref_err_on_cpp_mel_max": 0.0374,
+      "ref_noise_M1_vs_M4_max": 0.0028
+    }
+  },
+  "enc.block.23.ff2.swiglu": {
+    "max_abs": 0.252,
+    "mean_abs": 6.68e-05,
+    "p99_abs": 0.00144,
+    "row_median_abs": 0.00106,
+    "col_median_abs": 0.000203,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.168,
+        "mean_abs": 4.45e-05,
+        "p99": 0.000694,
+        "row_median_max": 0.000707,
+        "col_median_max": 0.000135
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 294]",
+      "ref_err_max": 0.189,
+      "frontend_effect_f64_max": 0.0467,
+      "cpp_err_on_cpp_mel_max": 0.0256,
+      "ref_err_on_cpp_mel_max": 0.17,
+      "ref_noise_M1_vs_M4_max": 0.0127
+    }
+  },
+  "enc.block.23.out": {
+    "max_abs": 0.114,
+    "mean_abs": 9.54e-05,
+    "p99_abs": 0.00121,
+    "row_median_abs": 0.000622,
+    "col_median_abs": 9.54e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.076,
+        "mean_abs": 3.33e-05,
+        "p99": 0.000515,
+        "row_median_max": 0.000415,
+        "col_median_max": 2.29e-05
+      },
+      "observed_at": "fleurs-de_de-1919@[270, 602]",
+      "ref_err_max": 0.0538,
+      "frontend_effect_f64_max": 0.0785,
+      "cpp_err_on_cpp_mel_max": 0.013,
+      "ref_err_on_cpp_mel_max": 0.0431,
+      "ref_noise_M1_vs_M4_max": 0.022
+    }
+  },
+  "enc.block.3.out": {
+    "max_abs": 0.000229,
+    "mean_abs": 7.46e-06,
+    "p99_abs": 0.000229,
+    "row_median_abs": 7.46e-06,
+    "col_median_abs": 7.46e-06
+  },
+  "enc.block.4.out": {
+    "max_abs": 0.00028,
+    "mean_abs": 8.53e-06,
+    "p99_abs": 0.00028,
+    "row_median_abs": 8.53e-06,
+    "col_median_abs": 8.53e-06
+  },
+  "enc.block.5.out": {
+    "max_abs": 0.000333,
+    "mean_abs": 9.06e-06,
+    "p99_abs": 0.000333,
+    "row_median_abs": 9.06e-06,
+    "col_median_abs": 9.06e-06
+  },
+  "enc.block.6.out": {
+    "max_abs": 0.000359,
+    "mean_abs": 9.1e-06,
+    "p99_abs": 0.000359,
+    "row_median_abs": 9.98e-06,
+    "col_median_abs": 9.1e-06
+  },
+  "enc.block.7.out": {
+    "max_abs": 0.000433,
+    "mean_abs": 1e-05,
+    "p99_abs": 0.000433,
+    "row_median_abs": 1.27e-05,
+    "col_median_abs": 1e-05
+  },
+  "enc.block.8.attn.norm": {
+    "max_abs": 8.99e-05,
+    "mean_abs": 2.3e-06,
+    "p99_abs": 8.99e-05,
+    "row_median_abs": 3.69e-06,
+    "col_median_abs": 2.3e-06
+  },
+  "enc.block.8.attn.out": {
+    "max_abs": 2.94e-05,
+    "mean_abs": 1e-06,
+    "p99_abs": 2.94e-05,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 1e-06
+  },
+  "enc.block.8.conv.norm": {
+    "max_abs": 0.000178,
+    "mean_abs": 4.57e-06,
+    "p99_abs": 0.000178,
+    "row_median_abs": 7.51e-06,
+    "col_median_abs": 4.57e-06
+  },
+  "enc.block.8.conv.out": {
+    "max_abs": 7.27e-05,
+    "mean_abs": 1.67e-06,
+    "p99_abs": 7.27e-05,
+    "row_median_abs": 2.95e-06,
+    "col_median_abs": 1.67e-06
+  },
+  "enc.block.8.ff1.norm": {
+    "max_abs": 0.000117,
+    "mean_abs": 3.06e-06,
+    "p99_abs": 0.000117,
+    "row_median_abs": 4.18e-06,
+    "col_median_abs": 3.06e-06
+  },
+  "enc.block.8.ff1.out": {
+    "max_abs": 0.000254,
+    "mean_abs": 5.64e-06,
+    "p99_abs": 0.000254,
+    "row_median_abs": 1.4e-05,
+    "col_median_abs": 5.64e-06
+  },
+  "enc.block.8.ff1.swiglu": {
+    "max_abs": 0.00243,
+    "mean_abs": 3.68e-05,
+    "p99_abs": 0.0014,
+    "row_median_abs": 3.68e-05,
+    "col_median_abs": 3.68e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00162,
+        "mean_abs": 3.66e-06,
+        "p99": 6.29e-05,
+        "row_median_max": 9.69e-06,
+        "col_median_max": 3.34e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[118, 185]",
+      "ref_err_max": 0.00224,
+      "frontend_effect_f64_max": 0.000305,
+      "cpp_err_on_cpp_mel_max": 0.000771,
+      "ref_err_on_cpp_mel_max": 0.00224,
+      "ref_noise_M1_vs_M4_max": 0.0018
+    }
+  },
+  "enc.block.8.ff2.norm": {
+    "max_abs": 0.000121,
+    "mean_abs": 3.12e-06,
+    "p99_abs": 0.000121,
+    "row_median_abs": 5.36e-06,
+    "col_median_abs": 3.12e-06
+  },
+  "enc.block.8.ff2.out": {
+    "max_abs": 0.00016,
+    "mean_abs": 3.65e-06,
+    "p99_abs": 0.00016,
+    "row_median_abs": 1.14e-05,
+    "col_median_abs": 3.65e-06
+  },
+  "enc.block.8.ff2.swiglu": {
+    "max_abs": 0.00188,
+    "mean_abs": 2.79e-05,
+    "p99_abs": 0.00117,
+    "row_median_abs": 2.79e-05,
+    "col_median_abs": 2.79e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00125,
+        "mean_abs": 3.75e-06,
+        "p99": 6.48e-05,
+        "row_median_max": 1.06e-05,
+        "col_median_max": 3.22e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[110, 199]",
+      "ref_err_max": 0.00272,
+      "frontend_effect_f64_max": 0.000217,
+      "cpp_err_on_cpp_mel_max": 0.000961,
+      "ref_err_on_cpp_mel_max": 0.00272,
+      "ref_noise_M1_vs_M4_max": 0.00205
+    }
+  },
+  "enc.block.8.out": {
+    "max_abs": 0.00221,
+    "mean_abs": 1.4e-05,
+    "p99_abs": 0.000545,
+    "row_median_abs": 0.000145,
+    "col_median_abs": 1.4e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00147,
+        "mean_abs": 6.59e-06,
+        "p99": 0.000105,
+        "row_median_max": 9.65e-05,
+        "col_median_max": 3.81e-06
+      },
+      "observed_at": "fleurs-de_de-1919@[27, 409]",
+      "ref_err_max": 0.000578,
+      "frontend_effect_f64_max": 0.00163,
+      "cpp_err_on_cpp_mel_max": 9.16e-05,
+      "ref_err_on_cpp_mel_max": 0.000578,
+      "ref_noise_M1_vs_M4_max": 0.000221
+    }
+  },
+  "enc.block.9.out": {
+    "max_abs": 0.000464,
+    "mean_abs": 1.09e-05,
+    "p99_abs": 0.000464,
+    "row_median_abs": 2.56e-05,
+    "col_median_abs": 1.09e-05
+  },
+  "enc.final": {
+    "max_abs": 0.000961,
+    "mean_abs": 3.58e-06,
+    "p99_abs": 4.23e-05,
+    "row_median_abs": 0.000163,
+    "col_median_abs": 1.19e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00064,
+        "mean_abs": 2.39e-06,
+        "p99": 2.82e-05,
+        "row_median_max": 0.000109,
+        "col_median_max": 4.77e-07
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 277]",
+      "ref_err_max": 0.000721,
+      "frontend_effect_f64_max": 0.000762,
+      "cpp_err_on_cpp_mel_max": 0.000105,
+      "ref_err_on_cpp_mel_max": 0.000651,
+      "ref_noise_M1_vs_M4_max": 0.0002
+    }
+  },
+  "enc.mel.in": {
+    "max_abs": 0.000478,
+    "mean_abs": 1e-05,
+    "p99_abs": 0.000383,
+    "row_median_abs": 6.87e-05,
+    "col_median_abs": 1e-05,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.000319,
+        "mean_abs": 1.25e-06,
+        "p99": 2.55e-05,
+        "row_median_max": 4.58e-05,
+        "col_median_max": 5.65e-06
+      },
+      "observed_at": "jfk@[0, 351]",
+      "ref_err_max": 0.000271,
+      "torch_f32_frontend_vs_f64_max": 0.000271,
+      "cpp_err_on_cpp_mel_max": 0.0,
+      "ref_err_on_cpp_mel_max": 0.0,
+      "ref_noise_M1_vs_M4_max": 0.0
+    }
+  },
+  "enc.pre_encode.out": {
+    "max_abs": 3.7e-05,
+    "mean_abs": 1e-06,
+    "p99_abs": 3.7e-05,
+    "row_median_abs": 1e-06,
+    "col_median_abs": 2.43e-06
+  },
+  "enc.rope.cos": {
+    "max_abs": 0.0001,
+    "mean_abs": 8.64e-06,
+    "p99_abs": 0.0001,
+    "row_median_abs": 8.64e-06,
+    "col_median_abs": 8.64e-06
+  },
+  "enc.rope.sin": {
+    "max_abs": 0.0001,
+    "mean_abs": 5.35e-06,
+    "p99_abs": 0.0001,
+    "row_median_abs": 5.35e-06,
+    "col_median_abs": 5.35e-06
+  },
+  "enc_dec_proj.out": {
+    "max_abs": 0.00962,
+    "mean_abs": 1.96e-05,
+    "p99_abs": 0.00023,
+    "row_median_abs": 0.00086,
+    "col_median_abs": 6.39e-06,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.00642,
+        "mean_abs": 1.31e-05,
+        "p99": 0.000153,
+        "row_median_max": 0.000573,
+        "col_median_max": 3.81e-06
+      },
+      "observed_at": "fleurs-cmn_hans_cn-1972@[5, 283]",
+      "ref_err_max": 0.00723,
+      "frontend_effect_f64_max": 0.00606,
+      "cpp_err_on_cpp_mel_max": 0.000975,
+      "ref_err_on_cpp_mel_max": 0.00651,
+      "ref_noise_M1_vs_M4_max": 0.00159
+    }
+  },
+  "wbh.block.0.out": {
+    "max_abs": 0.0126,
+    "mean_abs": 0.000283,
+    "p99_abs": 0.0126,
+    "row_median_abs": 0.00271,
+    "col_median_abs": 0.000283
+  },
+  "wbh.block.1.out": {
+    "max_abs": 0.0125,
+    "mean_abs": 0.00028,
+    "p99_abs": 0.0125,
+    "row_median_abs": 0.00267,
+    "col_median_abs": 0.00028
+  },
+  "wbh.block.2.out": {
+    "max_abs": 0.0129,
+    "mean_abs": 0.000291,
+    "p99_abs": 0.0129,
+    "row_median_abs": 0.00274,
+    "col_median_abs": 0.000291
+  },
+  "wbh.block.3.out": {
+    "max_abs": 0.013,
+    "mean_abs": 0.000299,
+    "p99_abs": 0.013,
+    "row_median_abs": 0.00269,
+    "col_median_abs": 0.000299
+  },
+  "wbh.enc_proj": {
+    "max_abs": 0.0129,
+    "mean_abs": 0.000289,
+    "p99_abs": 0.0129,
+    "row_median_abs": 0.0027,
+    "col_median_abs": 0.000289
+  },
+  "wbh.logits": {
+    "max_abs": 0.00411,
+    "mean_abs": 0.000142,
+    "p99_abs": 0.00411,
+    "row_median_abs": 0.0021,
+    "col_median_abs": 0.000138,
+    "_mechanism": "fp32 rounding of the reference (the reference's own error |ref32 - ref64| vs a float64 evaluation is the same size; the C++ is closer to float64 than the reference), concentrated in the outlier residual channels (|x| up to ~880 encoder / ~560 decoder) and in a few ill-conditioned frames where the FFN gating amplifies last-bit differences; plus the frontend: the C++ mel (fp64 STFT) differs from torch's f32 feature extractor by <= 3.2e-4 and is closer to a float64 frontend; evaluated on the C++ mel the reference's own error again bounds the C++'s",
+    "_evidence": {
+      "observed": {
+        "max_abs": 0.0019,
+        "mean_abs": 9.46e-05,
+        "p99": 0.000853,
+        "row_median_max": 0.0014,
+        "col_median_max": 5.15e-05
+      },
+      "observed_at": "fleurs-de_de-1919@[87, 0]",
+      "ref_err_max": 0.00196,
+      "frontend_effect_f64_max": 0.0014,
+      "cpp_err_on_cpp_mel_max": 0.000244,
+      "ref_err_on_cpp_mel_max": 0.00196,
+      "ref_noise_M1_vs_M4_max": 0.000828
+    }
+  },
+  "wbh.mel_proj": {
+    "max_abs": 0.00184,
+    "mean_abs": 4.83e-05,
+    "p99_abs": 0.00184,
+    "row_median_abs": 4.83e-05,
+    "col_median_abs": 4.83e-05
+  }
+}

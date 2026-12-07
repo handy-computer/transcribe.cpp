@@ -332,6 +332,7 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
     if (args.diarize_set) {
         rp.diarize = args.diarize ? TRANSCRIBE_DIARIZE_MODE_ON : TRANSCRIBE_DIARIZE_MODE_OFF;
     }
+    rp.transcript_style = args.transcript_style;
 
     // Whisper run extension. Allocated outside rp's scope so its
     // bytes outlive the per-file loop below; the library copies
@@ -740,6 +741,7 @@ int run_asr_file(const cli_args &           args,
     if (args.diarize_set) {
         rp.diarize = args.diarize ? TRANSCRIBE_DIARIZE_MODE_ON : TRANSCRIBE_DIARIZE_MODE_OFF;
     }
+    rp.transcript_style = args.transcript_style;
 
     struct transcribe_whisper_run_ext wx;
     transcribe_whisper_run_ext_init(&wx);

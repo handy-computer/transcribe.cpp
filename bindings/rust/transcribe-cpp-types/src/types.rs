@@ -105,6 +105,21 @@ pub enum Diarize {
     On,
 }
 
+/// Transcript style: keep or remove disfluencies (fillers, repetitions,
+/// false starts). Probe `Feature::TranscriptStyle`; elsewhere a non-default
+/// value logs a warning and the model's default output is returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TranscriptStyle {
+    /// The family's shipped default (verbatim for Cohere Transcribe 2).
+    #[default]
+    Default,
+    /// Keep disfluencies: what was said, as said.
+    Verbatim,
+    /// Remove fillers, repetitions and false starts.
+    Clean,
+}
+
 /// Which compute backend to request when loading a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -153,6 +168,8 @@ pub enum Feature {
     Instruct,
     /// Honors `RunOptions::prefix` as forced decoder text.
     TranscriptPrefix,
+    /// Honors `RunOptions::transcript_style` (verbatim or clean transcript).
+    TranscriptStyle,
 }
 
 impl Feature {
@@ -173,6 +190,7 @@ impl Feature {
             Feature::ContextPrompt => 8,
             Feature::Instruct => 9,
             Feature::TranscriptPrefix => 10,
+            Feature::TranscriptStyle => 11,
         }
     }
 }

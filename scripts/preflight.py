@@ -216,6 +216,14 @@ def _load_json_from_hf(repo: str, revision: str | None, filename: str) -> dict |
         return json.load(f)
 
 
+def _feature_extractor_from_processor_config(repo: str, revision: str | None) -> dict | None:
+    """The `feature_extractor` block of processor_config.json, for repos (e.g.
+    cohere_v2) that ship the feature extractor settings only nested there."""
+    proc = _load_json_from_hf(repo, revision, "processor_config.json")
+    fe = proc.get("feature_extractor") if isinstance(proc, dict) else None
+    return fe if isinstance(fe, dict) else None
+
+
 def load_reference_state(
     hf_repo: str,
     hf_revision: str | None,
@@ -234,6 +242,7 @@ def load_reference_state(
     pre = (
         _load_json_from_hf(hf_repo, hf_revision, "preprocessor_config.json")
         or _load_json_from_hf(hf_repo, hf_revision, "feature_extractor_config.json")
+        or _feature_extractor_from_processor_config(hf_repo, hf_revision)
     )
     tok_cfg = _load_json_from_hf(hf_repo, hf_revision, "tokenizer_config.json")
     gen_cfg = _load_json_from_hf(hf_repo, hf_revision, "generation_config.json")

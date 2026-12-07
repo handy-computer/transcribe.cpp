@@ -1,0 +1,1389 @@
+{
+  "schema": "transcribe-golden-manifest-v1",
+  "family": "cohere_v2",
+  "variant": "cohere-transcribe-2.0-nano",
+  "source_model": {
+    "hf_repo": "CohereLabs/cohere-transcribe-2.0-nano",
+    "hf_revision": "f99c59783033a47d6258fc658ed64b6e5be9c2de"
+  },
+  "reference": {
+    "kind": "transformers",
+    "source": "Cohere's Transformers implementation of cohere_asr_v2 (pre-release version)",
+    "revision": "213897d6b95ae77ad4d14798173ef4bc6b20428b",
+    "local_path": "../transformers-cohere-asr-v2/transformers-cohere-asr-v2",
+    "entrypoint": "scripts/dump_reference_cohere_v2_transformers.py",
+    "env": "cohere_v2",
+    "dump_args": [
+      "--revision",
+      "f99c59783033a47d6258fc658ed64b6e5be9c2de",
+      "--dtype",
+      "f32"
+    ],
+    "dtype": "f32 (checkpoint BF16 weights upcast exactly; fp32 compute)",
+    "dither": 0.0
+  },
+  "expected_dtype": "bfloat16",
+  "dtype_source": "config",
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 128,
+    "hop_length": 160,
+    "fft_size": 512,
+    "win_length": 400,
+    "window": "hann_symmetric",
+    "normalization": "per_feature",
+    "preemphasis": 0.97,
+    "dither": 0.0
+  },
+  "tokenizer_summary": {
+    "type": "bpe",
+    "vocab_size": 16384,
+    "special_tokens": {
+      "unk": 0,
+      "bos": 4,
+      "eos": 3,
+      "pad": 2,
+      "decoder_start": 13764
+    }
+  },
+  "capabilities": {
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "it",
+      "es",
+      "pt",
+      "el",
+      "nl",
+      "pl",
+      "zh",
+      "ja",
+      "ko",
+      "vi",
+      "ar"
+    ],
+    "language_detection": true,
+    "translation": false,
+    "timestamps": [
+      "word"
+    ],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "tolerance_file": "tests/tolerances/cohere_v2.json",
+  "transcript_compare": "exact",
+  "word_timestamps_compare": "exact",
+  "_word_timestamps_compare_note": "validate.py cpp runs transcribe-cli with --timestamps word and stores its `words:` block in cpp/transcript.json; compare requires the word list to equal ref/transcript.json `words` (count, text exact, start/end at 0.01 s); no C++ words while the reference has words is a FAIL.",
+  "_cases_note": [
+    "Case dict fields: id = output dir under build/validate/cohere_v2/cohere-transcribe-2.0-nano/<id>/ref; audio = stem; audio_file = hf:<file of the pinned checkpoint> | ref:<file under reference.local_path> (else samples/<audio>.wav); language 'auto' omits --language; dump_args go to the dumper; cpp_args/cpp_env to transcribe-cli (cpp_args assume the Stage 4 CLI: --style).",
+    "Every reference run: fp32 compute on the BF16 checkpoint weights (the parity reference; case jfk-bf16 is the BF16-compute diagnostic), dither 0.0 (owner), greedy, generation max_length 512, CPU, 1 torch thread. Word timestamps: boundary head (10 ms) in transcript.json words; alignment.json holds the CTC alignment intermediates (CTC 80 ms times are debug-only, the mode is out of scope).",
+    "tensors levels: full (jfk) / light (encoder blocks 0 8 18 23, enc.final, enc_dec_proj, ctc.logits, wbh.logits, decoder prefill) / decoder (prefill only; the encoder does not depend on the style) / none."
+  ],
+  "cases": [
+    {
+      "id": "jfk",
+      "audio": "jfk",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "full"
+      ],
+      "_note": "Primary tensor case: every encoder block, norm/FFN/attn/conv intermediates of blocks 0 8 18 23, RoPE, both timestamp heads' internals, decoder prefill + teacher-forced logits, CTC vocab, forced alignment."
+    },
+    {
+      "id": "jfk-bf16",
+      "audio": "jfk",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "full",
+        "--dtype",
+        "bf16"
+      ],
+      "_note": "DIAGNOSTIC, not the parity gate: the reference run in the checkpoint dtype (BF16 weights AND BF16 activations; CTC head in bf16, boundary head forced f32 by the reference). Shows how far BF16 compute drifts from the fp32 reference.",
+      "diagnostic": true
+    },
+    {
+      "id": "jfk-auto",
+      "audio": "jfk",
+      "language": "auto",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "language=auto: <|unklang|> (21) prompt."
+    },
+    {
+      "id": "jfk-clean",
+      "audio": "jfk",
+      "language": "en",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ],
+      "_note": "clean transcript style: <|clean|> (222). Encoder tensors equal jfk's."
+    },
+    {
+      "id": "disfluent-verbatim",
+      "audio_file": "ref:cohere_asr_v2_samples/disfluent_en.wav",
+      "audio": "disfluent_en",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "full"
+      ],
+      "_note": "Cohere's disfluency sample (Apache-2.0, nyralabs/disfluency_speech_english DISFLUENCY_TEST_000083); verbatim keeps fillers/repetitions."
+    },
+    {
+      "id": "disfluent-clean",
+      "audio_file": "ref:cohere_asr_v2_samples/disfluent_en.wav",
+      "audio": "disfluent_en",
+      "language": "en",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ],
+      "_note": "clean removes fillers/repetitions."
+    },
+    {
+      "id": "fleurs-ar_eg-1672",
+      "audio_file": "hf:parity/audio/ar_eg-1672__row_000408.wav",
+      "audio": "ar_eg-1672",
+      "language": "ar",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip ar_eg-1672__row_000408 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-ar_eg-1795",
+      "audio_file": "hf:parity/audio/ar_eg-1795__row_000336.wav",
+      "audio": "ar_eg-1795",
+      "language": "ar",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip ar_eg-1795__row_000336 (24.68 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-de_de-1756",
+      "audio_file": "hf:parity/audio/de_de-1756__row_000453.wav",
+      "audio": "de_de-1756",
+      "language": "de",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip de_de-1756__row_000453 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-de_de-1919",
+      "audio_file": "hf:parity/audio/de_de-1919__row_000298.wav",
+      "audio": "de_de-1919",
+      "language": "de",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip de_de-1919__row_000298 (25.14 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-el_gr-1752",
+      "audio_file": "hf:parity/audio/el_gr-1752__row_000511.wav",
+      "audio": "el_gr-1752",
+      "language": "el",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip el_gr-1752__row_000511 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-el_gr-1716",
+      "audio_file": "hf:parity/audio/el_gr-1716__row_000235.wav",
+      "audio": "el_gr-1716",
+      "language": "el",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip el_gr-1716__row_000235 (25.2 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-en_us-1671",
+      "audio_file": "hf:parity/audio/en_us-1671__row_000110.wav",
+      "audio": "en_us-1671",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip en_us-1671__row_000110 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-en_us-1852",
+      "audio_file": "hf:parity/audio/en_us-1852__row_000300.wav",
+      "audio": "en_us-1852",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip en_us-1852__row_000300 (25.68 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-es_419-1664",
+      "audio_file": "hf:parity/audio/es_419-1664__row_000265.wav",
+      "audio": "es_419-1664",
+      "language": "es",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip es_419-1664__row_000265 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-es_419-1729",
+      "audio_file": "hf:parity/audio/es_419-1729__row_000047.wav",
+      "audio": "es_419-1729",
+      "language": "es",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip es_419-1729__row_000047 (24.96 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-fr_fr-1765",
+      "audio_file": "hf:parity/audio/fr_fr-1765__row_000184.wav",
+      "audio": "fr_fr-1765",
+      "language": "fr",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip fr_fr-1765__row_000184 (9.96 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-fr_fr-1735",
+      "audio_file": "hf:parity/audio/fr_fr-1735__row_000425.wav",
+      "audio": "fr_fr-1735",
+      "language": "fr",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip fr_fr-1735__row_000425 (23.7 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-it_it-1694",
+      "audio_file": "hf:parity/audio/it_it-1694__row_000233.wav",
+      "audio": "it_it-1694",
+      "language": "it",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip it_it-1694__row_000233 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-it_it-1842",
+      "audio_file": "hf:parity/audio/it_it-1842__row_000443.wav",
+      "audio": "it_it-1842",
+      "language": "it",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip it_it-1842__row_000443 (25.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-ja_jp-1744",
+      "audio_file": "hf:parity/audio/ja_jp-1744__row_000641.wav",
+      "audio": "ja_jp-1744",
+      "language": "ja",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip ja_jp-1744__row_000641 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-ja_jp-1961",
+      "audio_file": "hf:parity/audio/ja_jp-1961__row_000592.wav",
+      "audio": "ja_jp-1961",
+      "language": "ja",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip ja_jp-1961__row_000592 (24.72 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-ko_kr-1679",
+      "audio_file": "hf:parity/audio/ko_kr-1679__row_000071.wav",
+      "audio": "ko_kr-1679",
+      "language": "ko",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip ko_kr-1679__row_000071 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-ko_kr-1670",
+      "audio_file": "hf:parity/audio/ko_kr-1670__row_000138.wav",
+      "audio": "ko_kr-1670",
+      "language": "ko",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip ko_kr-1670__row_000138 (25.8 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-nl_nl-1689",
+      "audio_file": "hf:parity/audio/nl_nl-1689__row_000342.wav",
+      "audio": "nl_nl-1689",
+      "language": "nl",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip nl_nl-1689__row_000342 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-nl_nl-1937",
+      "audio_file": "hf:parity/audio/nl_nl-1937__row_000351.wav",
+      "audio": "nl_nl-1937",
+      "language": "nl",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip nl_nl-1937__row_000351 (23.7 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-pl_pl-1769",
+      "audio_file": "hf:parity/audio/pl_pl-1769__row_000040.wav",
+      "audio": "pl_pl-1769",
+      "language": "pl",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip pl_pl-1769__row_000040 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-pl_pl-1735",
+      "audio_file": "hf:parity/audio/pl_pl-1735__row_000378.wav",
+      "audio": "pl_pl-1735",
+      "language": "pl",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip pl_pl-1735__row_000378 (24.48 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-pt_br-1797",
+      "audio_file": "hf:parity/audio/pt_br-1797__row_000323.wav",
+      "audio": "pt_br-1797",
+      "language": "pt",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip pt_br-1797__row_000323 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-pt_br-1829",
+      "audio_file": "hf:parity/audio/pt_br-1829__row_000739.wav",
+      "audio": "pt_br-1829",
+      "language": "pt",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip pt_br-1829__row_000739 (25.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-vi_vn-1675",
+      "audio_file": "hf:parity/audio/vi_vn-1675__row_000005.wav",
+      "audio": "vi_vn-1675",
+      "language": "vi",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip vi_vn-1675__row_000005 (10.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-vi_vn-1813",
+      "audio_file": "hf:parity/audio/vi_vn-1813__row_000347.wav",
+      "audio": "vi_vn-1813",
+      "language": "vi",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip vi_vn-1813__row_000347 (25.08 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-cmn_hans_cn-1972",
+      "audio_file": "hf:parity/audio/cmn_hans_cn-1972__row_000562.wav",
+      "audio": "cmn_hans_cn-1972",
+      "language": "zh",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "full"
+      ],
+      "_note": "HF parity clip cmn_hans_cn-1972__row_000562 (10.0 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-cmn_hans_cn-1759",
+      "audio_file": "hf:parity/audio/cmn_hans_cn-1759__row_000709.wav",
+      "audio": "cmn_hans_cn-1759",
+      "language": "zh",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "HF parity clip cmn_hans_cn-1759__row_000709 (25.02 s). Cross-check: parity/samples.json (dither 1e-5, fp32)."
+    },
+    {
+      "id": "fleurs-ar_eg-1672-clean",
+      "audio_file": "hf:parity/audio/ar_eg-1672__row_000408.wav",
+      "audio": "ar_eg-1672",
+      "language": "ar",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-ar_eg-1795-clean",
+      "audio_file": "hf:parity/audio/ar_eg-1795__row_000336.wav",
+      "audio": "ar_eg-1795",
+      "language": "ar",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-de_de-1756-clean",
+      "audio_file": "hf:parity/audio/de_de-1756__row_000453.wav",
+      "audio": "de_de-1756",
+      "language": "de",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-de_de-1919-clean",
+      "audio_file": "hf:parity/audio/de_de-1919__row_000298.wav",
+      "audio": "de_de-1919",
+      "language": "de",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-el_gr-1752-clean",
+      "audio_file": "hf:parity/audio/el_gr-1752__row_000511.wav",
+      "audio": "el_gr-1752",
+      "language": "el",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-el_gr-1716-clean",
+      "audio_file": "hf:parity/audio/el_gr-1716__row_000235.wav",
+      "audio": "el_gr-1716",
+      "language": "el",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-en_us-1671-clean",
+      "audio_file": "hf:parity/audio/en_us-1671__row_000110.wav",
+      "audio": "en_us-1671",
+      "language": "en",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-en_us-1852-clean",
+      "audio_file": "hf:parity/audio/en_us-1852__row_000300.wav",
+      "audio": "en_us-1852",
+      "language": "en",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-es_419-1664-clean",
+      "audio_file": "hf:parity/audio/es_419-1664__row_000265.wav",
+      "audio": "es_419-1664",
+      "language": "es",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-es_419-1729-clean",
+      "audio_file": "hf:parity/audio/es_419-1729__row_000047.wav",
+      "audio": "es_419-1729",
+      "language": "es",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-fr_fr-1765-clean",
+      "audio_file": "hf:parity/audio/fr_fr-1765__row_000184.wav",
+      "audio": "fr_fr-1765",
+      "language": "fr",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-fr_fr-1735-clean",
+      "audio_file": "hf:parity/audio/fr_fr-1735__row_000425.wav",
+      "audio": "fr_fr-1735",
+      "language": "fr",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-it_it-1694-clean",
+      "audio_file": "hf:parity/audio/it_it-1694__row_000233.wav",
+      "audio": "it_it-1694",
+      "language": "it",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-it_it-1842-clean",
+      "audio_file": "hf:parity/audio/it_it-1842__row_000443.wav",
+      "audio": "it_it-1842",
+      "language": "it",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-ja_jp-1744-clean",
+      "audio_file": "hf:parity/audio/ja_jp-1744__row_000641.wav",
+      "audio": "ja_jp-1744",
+      "language": "ja",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-ja_jp-1961-clean",
+      "audio_file": "hf:parity/audio/ja_jp-1961__row_000592.wav",
+      "audio": "ja_jp-1961",
+      "language": "ja",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-ko_kr-1679-clean",
+      "audio_file": "hf:parity/audio/ko_kr-1679__row_000071.wav",
+      "audio": "ko_kr-1679",
+      "language": "ko",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-ko_kr-1670-clean",
+      "audio_file": "hf:parity/audio/ko_kr-1670__row_000138.wav",
+      "audio": "ko_kr-1670",
+      "language": "ko",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-nl_nl-1689-clean",
+      "audio_file": "hf:parity/audio/nl_nl-1689__row_000342.wav",
+      "audio": "nl_nl-1689",
+      "language": "nl",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-nl_nl-1937-clean",
+      "audio_file": "hf:parity/audio/nl_nl-1937__row_000351.wav",
+      "audio": "nl_nl-1937",
+      "language": "nl",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-pl_pl-1769-clean",
+      "audio_file": "hf:parity/audio/pl_pl-1769__row_000040.wav",
+      "audio": "pl_pl-1769",
+      "language": "pl",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-pl_pl-1735-clean",
+      "audio_file": "hf:parity/audio/pl_pl-1735__row_000378.wav",
+      "audio": "pl_pl-1735",
+      "language": "pl",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-pt_br-1797-clean",
+      "audio_file": "hf:parity/audio/pt_br-1797__row_000323.wav",
+      "audio": "pt_br-1797",
+      "language": "pt",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-pt_br-1829-clean",
+      "audio_file": "hf:parity/audio/pt_br-1829__row_000739.wav",
+      "audio": "pt_br-1829",
+      "language": "pt",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-vi_vn-1675-clean",
+      "audio_file": "hf:parity/audio/vi_vn-1675__row_000005.wav",
+      "audio": "vi_vn-1675",
+      "language": "vi",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-vi_vn-1813-clean",
+      "audio_file": "hf:parity/audio/vi_vn-1813__row_000347.wav",
+      "audio": "vi_vn-1813",
+      "language": "vi",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-cmn_hans_cn-1972-clean",
+      "audio_file": "hf:parity/audio/cmn_hans_cn-1972__row_000562.wav",
+      "audio": "cmn_hans_cn-1972",
+      "language": "zh",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-cmn_hans_cn-1759-clean",
+      "audio_file": "hf:parity/audio/cmn_hans_cn-1759__row_000709.wav",
+      "audio": "cmn_hans_cn-1759",
+      "language": "zh",
+      "transcript_style": "clean",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "clean",
+        "--tensors",
+        "decoder"
+      ],
+      "cpp_args": [
+        "--style",
+        "clean"
+      ]
+    },
+    {
+      "id": "fleurs-ja_jp-1744-auto",
+      "audio_file": "hf:parity/audio/ja_jp-1744__row_000641.wav",
+      "audio": "ja_jp-1744",
+      "language": "auto",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "none",
+        "--known-issue",
+        "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+      ],
+      "_note": "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+    },
+    {
+      "id": "fleurs-ja_jp-1961-auto",
+      "audio_file": "hf:parity/audio/ja_jp-1961__row_000592.wav",
+      "audio": "ja_jp-1961",
+      "language": "auto",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "none",
+        "--known-issue",
+        "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+      ],
+      "_note": "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+    },
+    {
+      "id": "fleurs-cmn_hans_cn-1972-auto",
+      "audio_file": "hf:parity/audio/cmn_hans_cn-1972__row_000562.wav",
+      "audio": "cmn_hans_cn-1972",
+      "language": "auto",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "none",
+        "--known-issue",
+        "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+      ],
+      "_note": "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+    },
+    {
+      "id": "fleurs-cmn_hans_cn-1759-auto",
+      "audio_file": "hf:parity/audio/cmn_hans_cn-1759__row_000709.wav",
+      "audio": "cmn_hans_cn-1759",
+      "language": "auto",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "none",
+        "--known-issue",
+        "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+      ],
+      "_note": "KNOWN UPSTREAM BUG (pinned reference): zh/ja word timestamps under language=auto are timed word by word, not per token; Cohere fixes it for the public release. Match the reference; list in release notes."
+    },
+    {
+      "id": "fleurs-fr_fr-1765-auto",
+      "audio_file": "hf:parity/audio/fr_fr-1765__row_000184.wav",
+      "audio": "fr_fr-1765",
+      "language": "auto",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "none"
+      ],
+      "_note": "non-English clip under language=auto"
+    },
+    {
+      "id": "whole-earth",
+      "audio": "whole-earth",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "longform"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "84.4 s: energy-split chunker, 3 chunks; chunk boundaries (samples) in transcript.json; per-chunk tensors chunk.<i>.*"
+    },
+    {
+      "id": "dots",
+      "audio": "dots",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "longform"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "35.33 s: just over the 35 s splitter limit -> 2 chunks."
+    },
+    {
+      "id": "zh-long",
+      "audio": "zh-long",
+      "language": "zh",
+      "transcript_style": "verbatim",
+      "stages": [
+        "longform"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "light"
+      ],
+      "_note": "31.12 s: > 30 s takes the splitter, which returns ONE chunk (<= 35 s); zh joins without spaces."
+    },
+    {
+      "id": "whole-earth-nochunk",
+      "audio": "whole-earth",
+      "language": "en",
+      "transcript_style": "verbatim",
+      "stages": [
+        "decode"
+      ],
+      "dump_args": [
+        "--style",
+        "verbatim",
+        "--tensors",
+        "none",
+        "--no-chunk"
+      ],
+      "_note": "REFERENCE-ONLY evidence (diagnostic: cpp, compare, mel and all skip it): the reference in one pass (max_audio_clip_s raised, --no-chunk). The C++ single-pass switch TRANSCRIBE_COHERE_V2_NO_CHUNK was removed (owner decision after the single-pass study: reliable only up to ~50-60 s). There is no C++ counterpart any more, so --include-diagnostic would compare the chunked C++ against this single-pass reference: not meaningful.",
+      "diagnostic": true
+    }
+  ]
+}

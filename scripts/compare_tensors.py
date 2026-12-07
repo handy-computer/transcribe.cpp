@@ -44,6 +44,30 @@ at a tiny JSON file:
     { "enc.pre_encode.out": {"max_abs": 5e-4, "mean_abs": 5e-5},
       "enc.final":          {"max_abs": 5e-3, "mean_abs": 5e-4} }
 
+An entry may also bound two localization-robust statistics (optional; only
+evaluated when present, so existing tolerance files behave as before):
+
+    "p99_abs":        99th percentile of the absolute element diff. Holds the
+                      bulk of the elements to a tight budget while max_abs
+                      covers a few extreme elements (e.g. outlier channels).
+    "row_median_abs": over the rows of the tensor (all axes but the last,
+                      e.g. frames or tokens), the largest median absolute
+                      diff across the last axis (e.g. channels). A corrupted
+                      frame (mask / position / padding bug) moves it; a few
+                      amplified elements do not. 1-D tensors use the median.
+    "col_median_abs": the transpose view: over the last axis (e.g. channels),
+                      the largest median absolute diff across the rows. A
+                      corrupted channel moves it. Rows/columns follow the
+                      on-disk (numpy, slow-to-fast) shape, e.g. [frames, C].
+    "row_median_rel": the scale-relative row view: over the rows, the largest
+                      median absolute diff across the last axis divided by
+                      that row's median |right| (the reference side; floored
+                      at 1e-3 x the tensor's median |right| so near-zero rows
+                      cannot divide by ~0). Holds every frame/token to a
+                      relative budget when frames differ in scale by orders of
+                      magnitude (an absolute row budget taken from a loud
+                      frame would let a quiet frame be corrupted).
+
 Exit code:
     0  every contract tensor was within tolerance
     1  one or more contract tensors exceeded tolerance or were missing
@@ -142,12 +166,17 @@ class CompareResult:
     mean_abs: float
     first_diff_idx: int  # -1 if exact match
     status: str          # "ok", "FAIL", "MISSING-left", "MISSING-right", "SHAPE", "NONFINITE"
+    p99_abs: float = 0.0
+    row_median_abs: float = 0.0
+    col_median_abs: float = 0.0
+    row_median_rel: float = 0.0
 
 
 def compare_pair(
     name: str,
     left_dir: Path,
     right_dir: Path,
+    want_robust: bool = False,
 ) -> CompareResult:
     try:
         ls, ld = load_dump(left_dir, name)
@@ -188,8 +217,20 @@ def compare_pair(
     max_abs = float(diff.max()) if diff.size else 0.0
     mean_abs = float(diff.mean()) if diff.size else 0.0
     first_diff = int(np.argmax(diff > 0)) if max_abs > 0 else -1
+    p99_abs = row_median_abs = col_median_abs = row_median_rel = 0.0
+    if want_robust and diff.size:
+        p99_abs = float(np.quantile(diff, 0.99))
+        rows = diff.reshape(-1, ls[-1]) if len(ls) >= 2 and ls[-1] > 0 else diff.reshape(1, -1)
+        row_med = np.median(rows, axis=1)
+        row_median_abs = float(row_med.max())
+        col_median_abs = float(np.median(rows, axis=0).max()) if rows.shape[0] > 1 else row_median_abs
+        ref_abs = np.abs(rd.astype(np.float64)).reshape(rows.shape)
+        ref_med = np.median(ref_abs, axis=1)
+        floor = max(1e-3 * float(np.median(ref_abs)), np.finfo(np.float64).tiny)
+        row_median_rel = float((row_med / np.maximum(ref_med, floor)).max())
     return CompareResult(name, ls, rs, int(ld.size), max_abs, mean_abs,
-                         first_diff, "ok")
+                         first_diff, "ok", p99_abs, row_median_abs, col_median_abs,
+                         row_median_rel)
 
 
 def load_tolerances(path: Path | None) -> dict[str, dict[str, float]]:
@@ -263,7 +304,10 @@ def main() -> int:
 
     results: list[CompareResult] = []
     for name in names:
-        results.append(compare_pair(name, args.left, args.right))
+        o = overrides.get(name, {})
+        want_robust = isinstance(o, dict) and any(
+            k in o for k in ("p99_abs", "row_median_abs", "col_median_abs", "row_median_rel"))
+        results.append(compare_pair(name, args.left, args.right, want_robust))
 
     # Per-tensor table.
     fail = 0
@@ -298,9 +342,18 @@ def main() -> int:
             ok = True
             flag = "SHAPE-ok"
         else:
+            o = overrides.get(r.name, {})
+            p99_tol = float(o.get("p99_abs", math.inf)) if isinstance(o, dict) else math.inf
+            row_tol = float(o.get("row_median_abs", math.inf)) if isinstance(o, dict) else math.inf
+            col_tol = float(o.get("col_median_abs", math.inf)) if isinstance(o, dict) else math.inf
+            rel_tol = float(o.get("row_median_rel", math.inf)) if isinstance(o, dict) else math.inf
             ok = (r.status == "ok"
                   and r.max_abs  <= max_tol
-                  and r.mean_abs <= mean_tol)
+                  and r.mean_abs <= mean_tol
+                  and r.p99_abs <= p99_tol
+                  and r.row_median_abs <= row_tol
+                  and r.col_median_abs <= col_tol
+                  and r.row_median_rel <= rel_tol)
             flag = "ok" if ok else r.status if r.status != "ok" else "FAIL"
         if not ok:
             fail += 1
@@ -315,6 +368,11 @@ def main() -> int:
             # Within "ok" status but exceeded tolerance — show why.
             print(f"  -> tolerance exceeded "
                   f"(max_abs > {max_tol:.1e} or mean_abs > {mean_tol:.1e})")
+            if math.isfinite(p99_tol) or math.isfinite(row_tol) or math.isfinite(col_tol) or math.isfinite(rel_tol):
+                print(f"     p99_abs {r.p99_abs:.3e} (tol {p99_tol:.1e}), "
+                      f"row_median_abs {r.row_median_abs:.3e} (tol {row_tol:.1e}), "
+                      f"col_median_abs {r.col_median_abs:.3e} (tol {col_tol:.1e}), "
+                      f"row_median_rel {r.row_median_rel:.3e} (tol {rel_tol:.1e})")
 
     print(f"\n{len(results) - fail}/{len(results)} tensors within tolerance")
     return 0 if fail == 0 else 1

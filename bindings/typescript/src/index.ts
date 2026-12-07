@@ -73,6 +73,7 @@ import type {
   Transcript,
   TranscribeOptions,
   TranscriptionResult,
+  TranscriptStyle,
   TurnFeedOptions,
   TurnInfo,
   TurnOptions,
@@ -138,6 +139,11 @@ const DIARIZE: Record<Diarize, number> = {
   off: g.TRANSCRIBE_DIARIZE_MODE_OFF,
   on: g.TRANSCRIBE_DIARIZE_MODE_ON,
 };
+const TRANSCRIPT_STYLES: Record<TranscriptStyle, number> = {
+  default: g.TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT,
+  verbatim: g.TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+  clean: g.TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN,
+};
 const FEATURES: Record<Feature, number> = {
   initial_prompt: g.TRANSCRIBE_FEATURE_INITIAL_PROMPT,
   temperature_fallback: g.TRANSCRIBE_FEATURE_TEMPERATURE_FALLBACK,
@@ -150,6 +156,7 @@ const FEATURES: Record<Feature, number> = {
   context_prompt: g.TRANSCRIBE_FEATURE_CONTEXT_PROMPT,
   instruct: g.TRANSCRIBE_FEATURE_INSTRUCT,
   transcript_prefix: g.TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX,
+  transcript_style: g.TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE,
 };
 const ROLES: Record<Role, number> = {
   asr: g.TRANSCRIBE_ROLE_ASR,
@@ -1090,6 +1097,11 @@ export class Session {
     p.pnc = lookup(PNC, opts.pnc ?? "default", "pnc");
     p.itn = lookup(ITN, opts.itn ?? "default", "itn");
     p.diarize = lookup(DIARIZE, opts.diarize ?? "default", "diarize");
+    p.transcript_style = lookup(
+      TRANSCRIPT_STYLES,
+      opts.transcriptStyle ?? "default",
+      "transcriptStyle",
+    );
     if (opts.language !== undefined) p.language = cstr(opts.language, "language");
     if (opts.targetLanguage !== undefined)
       p.target_language = cstr(opts.targetLanguage, "targetLanguage");
@@ -1195,6 +1207,7 @@ export class Session {
       pnc: opts.pnc,
       itn: opts.itn,
       diarize: opts.diarize,
+      transcriptStyle: opts.transcriptStyle,
       keepSpecialTags: opts.keepSpecialTags,
       specKDrafts: -1,
       vocabulary: opts.vocabulary,

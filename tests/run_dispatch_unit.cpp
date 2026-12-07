@@ -12,6 +12,7 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -198,12 +199,13 @@ void test_advisory_enum_validation() {
     const float * batch_pcm[] = { &sample };
     const int     batch_n[]   = { 1 };
 
-    for (int field = 0; field < 3; ++field) {
+    for (int field = 0; field < 4; ++field) {
         transcribe_run_params params;
         transcribe_run_params_init(&params);
         void * dst = field == 0 ? static_cast<void *>(&params.pnc) :
                      field == 1 ? static_cast<void *>(&params.itn) :
-                                  static_cast<void *>(&params.diarize);
+                     field == 2 ? static_cast<void *>(&params.diarize) :
+                                  static_cast<void *>(&params.transcript_style);
         std::memcpy(dst, &bad_raw, sizeof(bad_raw));
 
         g_run_called          = false;
@@ -793,9 +795,136 @@ void test_prompting_batch_rejects_prefix() {
     CHECK(g_seen_params.n_vocabulary == 1);
 }
 
+// ---------------------------------------------------------------------------
+// transcript_style: a generic advisory axis with pnc/itn semantics. The
+// out-of-range rejection is covered by test_advisory_enum_validation. A
+// well-formed non-DEFAULT value against a model without
+// TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE WARNs and proceeds; with the bit it is
+// silent. The family hook sees the caller's value either way (a family
+// without the feature ignores it). An older caller's struct, ending at
+// `prefix`, reads DEFAULT.
+// ---------------------------------------------------------------------------
+
+bool                     g_record_logs = false;
+std::vector<std::string> g_warn_logs;
+
+void recording_log_cb(transcribe_log_level level, const char * msg, void * userdata) {
+    (void) userdata;
+    if (msg == nullptr) {
+        return;
+    }
+    if (!g_record_logs) {
+        std::fprintf(stderr, "%s\n", msg);
+        return;
+    }
+    if (level == TRANSCRIBE_LOG_LEVEL_WARN) {
+        g_warn_logs.emplace_back(msg);
+    }
+}
+
+int style_warns(const char * needle) {
+    int n = 0;
+    for (const std::string & m : g_warn_logs) {
+        if (m.find(needle) != std::string::npos) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+void test_transcript_style_advisory() {
+    transcribe_model model;
+    model.arch = &capture_arch();
+
+    transcribe_run_params p;
+    transcribe_run_params_init(&p);
+    CHECK(p.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT);
+
+    float         a      = 0.0f;
+    const float * pcm[2] = { &a, &a };
+    const int     ns[2]  = { 1, 1 };
+
+    g_record_logs = true;
+
+    // DEFAULT is always silent.
+    g_warn_logs.clear();
+    CHECK(prompt_run(model, p) == TRANSCRIBE_OK);
+    CHECK(g_seen_params.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT);
+    CHECK(style_warns("transcript_style") == 0);
+
+    // Feature-less model: WARN and proceed (run and batch).
+    const transcribe_transcript_style styles[]   = { TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+                                                     TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN };
+    const char * const                needles[2] = { "transcript_style=VERBATIM", "transcript_style=CLEAN" };
+    for (int i = 0; i < 2; ++i) {
+        p.transcript_style = styles[i];
+        g_warn_logs.clear();
+        CHECK(prompt_run(model, p) == TRANSCRIBE_OK);
+        CHECK(g_seen_params.transcript_style == styles[i]);
+        CHECK(style_warns(needles[i]) == 1);
+        CHECK(style_warns("TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE") == 1);
+
+        transcribe_session session;
+        session.model = &model;
+        g_warn_logs.clear();
+        g_prompt_runs = 0;
+        CHECK(transcribe_run_batch(&session, pcm, ns, 2, &p) == TRANSCRIBE_OK);
+        CHECK(g_prompt_runs == 2);
+        CHECK(g_seen_params.transcript_style == styles[i]);
+        // The serial fallback re-validates per utterance (run_one_inner), so
+        // the WARN repeats there, as it does for pnc/itn/diarize.
+        CHECK(style_warns(needles[i]) >= 1);
+    }
+
+    // With the bit: silent, and the value reaches the family.
+    transcribe::set_feature(&model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE, true);
+    CHECK(transcribe_model_supports(&model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE));
+    p.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
+    g_warn_logs.clear();
+    CHECK(prompt_run(model, p) == TRANSCRIBE_OK);
+    CHECK(g_seen_params.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN);
+    CHECK(style_warns("transcript_style") == 0);
+
+    g_record_logs = false;
+}
+
+// A caller compiled before transcript_style existed passes a struct that ends
+// at `prefix`. The bytes past it (here an out-of-range pattern) must not be
+// read: the family sees DEFAULT and the call is not rejected.
+void test_transcript_style_short_struct_reads_default() {
+    transcribe_model model;
+    model.arch = &capture_arch();
+    transcribe::set_feature(&model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE, true);
+
+    transcribe_run_params p;
+    std::memset(&p, 0xA5, sizeof(p));
+    transcribe_run_params base;
+    transcribe_run_params_init(&base);
+    const size_t old_size = offsetof(transcribe_run_params, prefix) + sizeof(base.prefix);
+    CHECK(old_size < sizeof(transcribe_run_params));
+    std::memcpy(&p, &base, old_size);
+    p.struct_size = old_size;
+
+    g_seen_params.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
+    CHECK(prompt_run(model, p) == TRANSCRIBE_OK);
+    CHECK(g_seen_params.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT);
+    CHECK(g_seen_params.struct_size == old_size);
+
+    transcribe_session session;
+    session.model                  = &model;
+    float         a                = 0.0f;
+    const float * pcm[1]           = { &a };
+    const int     ns[1]            = { 1 };
+    g_seen_params.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
+    CHECK(transcribe_run_batch(&session, pcm, ns, 1, &p) == TRANSCRIBE_OK);
+    CHECK(g_seen_params.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT);
+}
+
 }  // namespace
 
 int main() {
+    transcribe_log_set(recording_log_cb, nullptr);
+
     test_no_run_hook_clears_and_not_implemented();
     test_batch_serial_truncation_is_per_utterance();
     test_release_scratch_after_run_and_batch();
@@ -808,5 +937,7 @@ int main() {
     test_prompting_validation();
     test_prompting_short_struct_reads_defaults();
     test_prompting_batch_rejects_prefix();
+    test_transcript_style_advisory();
+    test_transcript_style_short_struct_reads_default();
     return g_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

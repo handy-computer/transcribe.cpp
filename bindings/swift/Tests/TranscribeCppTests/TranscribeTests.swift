@@ -105,6 +105,40 @@ final class TranscribeTests: XCTestCase {
         XCTAssertTrue(enabled.rawText.contains("<|withitn|>"))
     }
 
+    func testTranscriptStyleIsAdvisoryWhereUnsupported() throws {
+        guard let path = Fixtures.modelPath(), let audio = Fixtures.audioPath() else {
+            throw XCTSkip("no canary model/audio")
+        }
+        let model = try Model(path: path, options: ModelOptions(backend: .cpu))
+        if model.supports(.transcriptStyle) { throw XCTSkip("canary supports transcript style") }
+        let session = try model.session()
+        let pcm = try Fixtures.loadWav(audio)
+        // Like pnc/itn: a warning, then the model's default output.
+        let base = try session.run(pcm, options: RunOptions(timestamps: .none))
+        let clean = try session.run(pcm, options: RunOptions(timestamps: .none, transcriptStyle: .clean))
+        XCTAssertEqual(base.text, clean.text)
+    }
+
+    func testTranscriptStyleSelectsCohereV2Prompt() throws {
+        guard let path = Fixtures.styleModelPath(), let audio = Fixtures.audioPath() else {
+            throw XCTSkip("style model/audio unavailable")
+        }
+        let model = try Model(path: path, options: ModelOptions(backend: .cpu))
+        XCTAssertTrue(model.supports(.transcriptStyle))
+        let session = try model.session()
+        let pcm = try Fixtures.loadWav(audio)
+        let run = { (style: TranscriptStyle) in
+            try session.run(pcm, options: RunOptions(transcriptStyle: style, language: "en"))
+        }
+        let defaultResult = try run(.default)
+        let verbatim = try run(.verbatim)
+        let clean = try run(.clean)
+        // .default resolves to .verbatim for cohere_v2 (its reference default).
+        XCTAssertEqual(defaultResult.text, verbatim.text)
+        XCTAssertEqual(defaultResult.rawText, verbatim.rawText)
+        XCTAssertFalse(clean.text.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
+
     func testSessionLimitsAreSane() throws {
         guard let path = Fixtures.modelPath() else { throw XCTSkip("no canary model") }
         let limits = try Model(path: path).session().limits

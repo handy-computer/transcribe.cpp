@@ -1630,9 +1630,74 @@ void test_begin_prompting() {
     transcribe_stream_reset(&session);
 }
 
+// transcript_style on stream_begin: an out-of-range raw value is rejected
+// before the hook; a non-DEFAULT value on a model without the feature bit
+// proceeds (with a WARN) and reaches the hook; an older caller's struct that
+// ends at `prefix` (allocated to exactly that size, so ASan sees any
+// over-read) reads DEFAULT.
+void test_begin_transcript_style() {
+    const transcribe::Arch arch = {
+        "fake-stream-style",
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        capture_stream_begin,
+        fake_stream_feed,
+        fake_stream_finalize,
+        nullptr,
+        nullptr,
+        nullptr,
+    };
+    transcribe_model model;
+    model.arch                    = &arch;
+    model.caps.supports_streaming = true;
+    model.caps.max_timestamp_kind = TRANSCRIBE_TIMESTAMPS_NONE;
+
+    transcribe_session session;
+    session.model = &model;
+    transcribe_stream_params sp;
+    transcribe_stream_params_init(&sp);
+
+    transcribe_run_params rp;
+    transcribe_run_params_init(&rp);
+    const int bad_raw = 9999;
+    std::memcpy(&rp.transcript_style, &bad_raw, sizeof(bad_raw));
+    g_begin_calls = 0;
+    CHECK(transcribe_stream_begin(&session, &rp, &sp) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(g_begin_calls == 0);
+
+    rp.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
+    CHECK(transcribe_stream_begin(&session, &rp, &sp) == TRANSCRIBE_OK);
+    CHECK(g_begin_calls == 1);
+    CHECK(g_stream_seen.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN);
+    transcribe_stream_reset(&session);
+
+    transcribe_run_params staged;
+    transcribe_run_params_init(&staged);
+    const size_t old_size = offsetof(transcribe_run_params, prefix) + sizeof(staged.prefix);
+    staged.struct_size    = old_size;
+    auto * old            = static_cast<transcribe_run_params *>(std::malloc(old_size));
+    CHECK(old != nullptr);
+    if (old == nullptr) {
+        return;
+    }
+    std::memcpy(old, &staged, old_size);
+    g_stream_seen.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
+    CHECK(transcribe_stream_begin(&session, old, &sp) == TRANSCRIBE_OK);
+    std::free(old);
+    CHECK(g_begin_calls == 2);
+    CHECK(g_stream_seen.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT);
+    CHECK(g_stream_seen.struct_size == old_size);
+    transcribe_stream_reset(&session);
+}
+
 int main() {
     test_accessors_on_null_ctx();
     test_begin_prompting();
+    test_begin_transcript_style();
     test_accessors_on_idle_ctx();
     test_default_params();
     test_begin_null_args();

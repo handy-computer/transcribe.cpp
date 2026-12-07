@@ -11,6 +11,9 @@ export type TimestampKind = "none" | "auto" | "segment" | "word" | "token";
 export type Pnc = "default" | "off" | "on";
 export type Itn = "default" | "off" | "on";
 export type Diarize = "default" | "off" | "on";
+/** "verbatim" keeps fillers and repetitions, "clean" removes them
+ *  ("transcript_style" feature). */
+export type TranscriptStyle = "default" | "verbatim" | "clean";
 export type Feature =
   | "initial_prompt"
   | "temperature_fallback"
@@ -22,7 +25,8 @@ export type Feature =
   | "vocabulary"
   | "context_prompt"
   | "instruct"
-  | "transcript_prefix";
+  | "transcript_prefix"
+  | "transcript_style";
 
 /** Mono float32 PCM at the model's native sample rate (16 kHz for v1). */
 export type PcmLike = Float32Array | number[] | ArrayBuffer | Buffer;
@@ -181,6 +185,9 @@ export interface TranscribeOptions {
   itn?: Itn;
   /** Default "default" (speaker attribution off for every family). */
   diarize?: Diarize;
+  /** Verbatim or clean transcript ("transcript_style" feature; a non-default
+   *  value logs a warning elsewhere and the model's default is used). */
+  transcriptStyle?: TranscriptStyle;
   keepSpecialTags?: boolean;
   /** Speculative-decode draft count; -1 = family default. */
   specKDrafts?: number;
@@ -241,6 +248,8 @@ export interface StreamOptions {
   pnc?: Pnc;
   itn?: Itn;
   diarize?: Diarize;
+  /** Verbatim or clean transcript (see TranscribeOptions.transcriptStyle). */
+  transcriptStyle?: TranscriptStyle;
   keepSpecialTags?: boolean;
   commitPolicy?: CommitPolicy;
   stablePrefixAgreementN?: number;

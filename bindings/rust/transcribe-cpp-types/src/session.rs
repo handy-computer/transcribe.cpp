@@ -2,7 +2,7 @@
 //! `run_batch` and `stream`.
 
 use crate::family::RunExtension;
-use crate::types::{Diarize, Itn, Pnc, Task, TimestampKind};
+use crate::types::{Diarize, Itn, Pnc, Task, TimestampKind, TranscriptStyle};
 
 /// Per-run parameters.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +17,9 @@ pub struct RunOptions {
     pub pnc: Pnc,
     pub itn: Itn,
     pub diarize: Diarize,
+    /// Verbatim or clean transcript (`Feature::TranscriptStyle`; a non-default
+    /// value logs a warning elsewhere and the model's default is used).
+    pub transcript_style: TranscriptStyle,
     /// Source language hint (ISO code), or `None` to autodetect.
     pub language: Option<String>,
     /// Target language for translation, or `None`.
@@ -48,6 +51,7 @@ impl Default for RunOptions {
             pnc: Pnc::Default,
             itn: Itn::Default,
             diarize: Diarize::Default,
+            transcript_style: TranscriptStyle::Default,
             language: None,
             target_language: None,
             keep_special_tags: false,

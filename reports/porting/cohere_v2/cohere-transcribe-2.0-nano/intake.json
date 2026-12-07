@@ -1,0 +1,389 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "cohere_v2",
+  "hf_repo": "CohereLabs/cohere-transcribe-2.0-nano",
+  "hf_revision": "f99c59783033a47d6258fc658ed64b6e5be9c2de",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "config.json",
+      "status": "found"
+    },
+    "preprocessor": {
+      "kind": "hf_file",
+      "path": "processor_config.json (feature_extractor block)",
+      "status": "manual",
+      "detail": "The repo ships no preprocessor_config.json / feature_extractor_config.json; the feature extractor settings are nested under processor_config.json[\"feature_extractor\"] (CohereAsrFeatureExtractor, shared with cohere v1). scripts/intake.py and preflight.py only read the top-level files, so the frontend block was filled by hand from that block plus src/transformers/models/cohere_asr/feature_extraction_cohere_asr.py."
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "tokenizer_config.json",
+      "status": "found"
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "found",
+      "detail": "HF tokenizers BPE model with byte_fallback=true, Precompiled (SentencePiece charsmap) normalizer, Metaspace-style decoder; 16384 tokens, 23069 merges. No tokenizer.model (SentencePiece proto) ships, unlike cohere v1."
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "generation_config.json",
+      "status": "found",
+      "detail": "max_length=512, greedy (num_beams unset = 1)"
+    },
+    "processor_config": {
+      "kind": "hf_file",
+      "path": "processor_config.json",
+      "status": "found",
+      "detail": "CohereAsrV2Processor: prompt_template, prompt_slots (14 languages + auto->unklang; transcript_mode verbatim|clean, default verbatim), subsampling_factor=8, word_boundary_window_frames=48, word_boundary_penalty=0.05, word_boundary_min_duration_frames=6. Identical file in the 2B repo."
+    },
+    "safetensors_metadata": {
+      "kind": "hf_api",
+      "path": "HfApi.get_safetensors_metadata",
+      "status": "found",
+      "detail": "BF16=915 (all floating tensors, including both timestamp heads and preprocessor.featurizer.{fb,window}), I64=24 (batch_norm.num_batches_tracked). NeMo-style tensor names (encoder.*, transf_decoder._decoder.*, aux_ctc.*); transformers renames them at load."
+    },
+    "parity_samples": {
+      "kind": "hf_file",
+      "path": "parity/samples.json + parity/audio/*.wav",
+      "status": "found",
+      "detail": "28 FLEURS test clips (2 per language, 4.6-25.8 s, none > 30 s). Per clip and per transcript mode: transformers transcript, boundary-head words, CTC words, NeMo transcript; produced in fp32, sdpa, greedy, batch 1, dither 1e-5. Verified at intake: the reference env reproduces en_us-1671 verbatim+clean transcripts and boundary-head word times exactly (fp32 CPU)."
+    },
+    "model_card": {
+      "kind": "manual",
+      "path": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano (model card)",
+      "status": "found",
+      "detail": "Datasheet (pre external validation): 14 languages, auto language detection, word-level timestamps, verbatim mode, no diarization, no streaming, BF16 only, Apache 2.0, max file 25 MB, CPU peak RAM 1.34 GB (nano)."
+    },
+    "reference_modeling_code": {
+      "kind": "reference_code",
+      "path": "transformers: src/transformers/models/cohere_asr_v2/{modeling,processing,configuration,generation}_cohere_asr_v2.py, ../cohere_asr/feature_extraction_cohere_asr.py",
+      "status": "found",
+      "detail": "Cohere's Transformers implementation (cohere_asr_v2), pre-release version 5.24.0.dev0 @ 213897d6. Installed in scripts/envs/cohere_v2."
+    },
+    "precision_handover": {
+      "kind": "manual",
+      "path": "Cohere precision notes (shared with the port)",
+      "status": "found",
+      "detail": "Cohere's GGUF precision notes (RMSNorm eps, FFN accumulation, down_proj quant sensitivity, SwiGLU f16 headroom, timestamp heads in f32)."
+    }
+  },
+  "variants": [
+    {
+      "name": "cohere-transcribe-2.0-nano",
+      "memory_gb": 1.34,
+      "files": [
+        "model.safetensors",
+        "config.json",
+        "generation_config.json",
+        "processor_config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "chat_template.jinja",
+        "parity/samples.json",
+        "parity/audio/*.wav"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-decoder"
+    ],
+    "key_fields": {
+      "architectures": [
+        "CohereAsrV2ForConditionalGeneration"
+      ],
+      "model_type": "cohere_asr_v2",
+      "dtype": "bfloat16",
+      "vocab_size": 16384,
+      "is_encoder_decoder": true,
+      "tie_word_embeddings": true,
+      "decoder_start_token_id": 13764,
+      "bos_token_id": 4,
+      "eos_token_id": 3,
+      "pad_token_id": 2,
+      "encoder.hidden_size": 768,
+      "encoder.num_hidden_layers": 24,
+      "encoder.num_attention_heads": 8,
+      "encoder.head_dim": 96,
+      "encoder.intermediate_size": 2304,
+      "encoder.hidden_act": "silu (SwiGLU, gate/up/down with bias)",
+      "encoder.attention_bias": false,
+      "encoder.attention_output_bias": true,
+      "encoder.qk_norm": true,
+      "encoder.rms_norm_eps": 2.44140625e-10,
+      "encoder.rope_theta": 10000.0,
+      "encoder.max_position_embeddings": 5000,
+      "encoder.feed_forward_residual_scale": 0.5,
+      "encoder.conv_kernel_size": 9,
+      "encoder.convolution_bias": true,
+      "encoder.conv_module_norm": "BatchNorm1d (running stats in checkpoint)",
+      "encoder.subsampling_factor": 8,
+      "encoder.subsampling_conv_channels": 256,
+      "encoder.subsampling_conv_kernel_size": 3,
+      "encoder.subsampling_conv_stride": 2,
+      "encoder.subsampling_act": "silu",
+      "encoder.num_mel_bins": 128,
+      "decoder.hidden_size": 1024,
+      "decoder.num_hidden_layers": 4,
+      "decoder.num_attention_heads": 8,
+      "decoder.num_key_value_heads": 4,
+      "decoder.head_dim": 128,
+      "decoder.cross_attention": "full MHA (8 heads, k/v 1024) with q_norm/k_norm",
+      "decoder.intermediate_size": 3072,
+      "decoder.hidden_act": "silu (SwiGLU, no bias)",
+      "decoder.attention_bias": false,
+      "decoder.mlp_bias": false,
+      "decoder.rms_norm_eps": 2.44140625e-10,
+      "decoder.rope_theta": 10000.0,
+      "decoder.max_position_embeddings": 4096,
+      "decoder.encoder_bridge": "Linear 768->1024, no bias",
+      "generation.max_length": 512,
+      "word_timestamp_layer": 8,
+      "word_timestamp_vocab_size": 14965,
+      "word_boundary_layer": 18,
+      "word_boundary_hidden_size": 256,
+      "word_boundary_kernel_size": 5,
+      "word_boundary_dilations": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "processor.word_boundary_window_frames": 48,
+      "processor.word_boundary_penalty": 0.05,
+      "processor.word_boundary_min_duration_frames": 6,
+      "feature_extractor.max_audio_clip_s": 35,
+      "feature_extractor.overlap_chunk_second": 5,
+      "feature_extractor.min_energy_window_samples": 1600,
+      "prompt_template": "▁ <|startofcontext|> <|startoftranscript|> <|pnc|> <|{verbatim|clean}|> <|{lang}|>  ->  [13764, 7, 4, 5, 221|222, <lang>]"
+    },
+    "varying_across_variants": [
+      "encoder_config.hidden_size (768 nano / 1280 2B)",
+      "encoder_config.num_hidden_layers (24 / 48)",
+      "encoder_config.intermediate_size (2304 / 3840)",
+      "decoder_config.num_hidden_layers (4 / 8)",
+      "decoder_config.encoder_hidden_size (768 / 1280)",
+      "word_boundary_layer (18 / 24)"
+    ]
+  },
+  "dtype": {
+    "expected": "bfloat16",
+    "source": "config",
+    "evidence": "config.json dtype=bfloat16; safetensors header BF16=915 (every floating tensor), I64=24 (batch_norm.num_batches_tracked). Datasheet lists BF16 as the only supported precision; reference dtype BF16. Note the HF parity file was produced in fp32, and the reference keeps word_boundary_head in fp32 at runtime (_keep_in_fp32_modules_strict) although its stored weights are BF16.",
+    "details": {
+      "config_declared": "bfloat16",
+      "header_distribution": {
+        "I64": 24,
+        "BF16": 915
+      }
+    },
+    "expected_f32_tensors": [
+      "aux_ctc.boundary_head.* (word boundary head: reference computes it in fp32; Cohere's precision notes: bf16 shifts boundaries)",
+      "aux_ctc.heads.8.* (CTC word-timestamp head: Cohere's precision notes keeps it f32)",
+      "encoder.layers.*.conv.batch_norm.* (folded into the depthwise conv or kept f32)",
+      "*norm*.weight (RMSNorm / q_norm / k_norm gains; 1-D, f32 by converter convention)",
+      "*.bias (1-D biases, f32 by converter convention)"
+    ]
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 128,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "hann_symmetric",
+    "normalization": "per_feature",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "center": true,
+    "padding_mode": "constant",
+    "mel_filterbank_norm": "slaney"
+  },
+  "tokenizer": {
+    "type": "bpe",
+    "vocab_size": 16384,
+    "special_tokens": {
+      "unk": 0,
+      "bos": 4,
+      "eos": 3,
+      "pad": 2,
+      "decoder_start": 13764
+    },
+    "has_language_tokens": true,
+    "vocab_sha256": "9134208c0181c56d85dc793fe67a6cc537677728e01afd7431e145fb28433375"
+  },
+  "capabilities": {
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "it",
+      "es",
+      "pt",
+      "el",
+      "nl",
+      "pl",
+      "zh",
+      "ja",
+      "ko",
+      "vi",
+      "ar"
+    ],
+    "language_detection": true,
+    "translation": false,
+    "timestamps": [
+      "word"
+    ],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "LibriSpeech test-clean",
+      "language": "en",
+      "metric": "wer",
+      "score": null,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "Acceptance dataset for this port. Not reported separately by the publisher (it is one of the HF OpenASR sets); the gate uses our measured Oracle reference baseline."
+    },
+    {
+      "dataset": "Hugging Face OpenASR (English average)",
+      "language": "en",
+      "metric": "wer",
+      "score": 5.19,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "Pre external validation. 2B: 4.53; cohere v1 (Mar 2026): 6.72."
+    },
+    {
+      "dataset": "Hugging Face OpenASR multilingual (average fr it de es nl pt)",
+      "language": null,
+      "metric": "wer",
+      "score": 3.77,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "Pre external validation. 2B: 2.55; v1: 3.62."
+    },
+    {
+      "dataset": "Hugging Face OpenASR French",
+      "language": "fr",
+      "metric": "wer",
+      "score": 4.92,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "2B: 3.28; v1: 4.18."
+    },
+    {
+      "dataset": "Hugging Face OpenASR Italian",
+      "language": "it",
+      "metric": "wer",
+      "score": 3.69,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "2B: 2.56; v1: 3.20."
+    },
+    {
+      "dataset": "Hugging Face OpenASR German",
+      "language": "de",
+      "metric": "wer",
+      "score": 3.42,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "2B: 2.07; v1: 3.18."
+    },
+    {
+      "dataset": "Hugging Face OpenASR Spanish",
+      "language": "es",
+      "metric": "wer",
+      "score": 2.66,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "2B: 1.86; v1: 2.59."
+    },
+    {
+      "dataset": "Hugging Face OpenASR Dutch",
+      "language": "nl",
+      "metric": "wer",
+      "score": 4.09,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "2B: 2.97; v1: 4.67."
+    },
+    {
+      "dataset": "Hugging Face OpenASR Portuguese",
+      "language": "pt",
+      "metric": "wer",
+      "score": 3.83,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "2B: 2.57; v1: 3.91."
+    },
+    {
+      "dataset": "FLEURS (average, 14 languages)",
+      "language": null,
+      "metric": "wer",
+      "score": 4.53,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "Pre external validation; metric labelled WER for all 14 languages (zh/ja/ko presumably CER-style). 2B: 3.00; v1: 5.31."
+    },
+    {
+      "dataset": "Hugging Face ASR Leaderboard Longform",
+      "language": "en",
+      "metric": "wer",
+      "score": 9.33,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "Pre external validation. Unknown whether produced with the 35 s energy-split chunker (open question to Cohere). 2B: 8.86; v1: 11.67."
+    },
+    {
+      "dataset": "CHiME-6",
+      "language": "en",
+      "metric": "wer",
+      "score": 14.9,
+      "score_unit": "percent",
+      "source": "Cohere Transcribe 2 datasheet (early access)",
+      "notes": "Pre external validation. 2B: 13.1; v1: 15.7."
+    }
+  ],
+  "reference_framework": "transformers",
+  "reference_rationale": "Cohere's Hugging Face Transformers implementation (model_type cohere_asr_v2, CohereAsrV2ForConditionalGeneration + CohereAsrV2Processor) is the implementation Cohere ships with the checkpoints ('Supported hardware: cross-platform via transformers'; datasheet 'Reference implementation: see instructions'), the repo README's usage path, and the only one that implements the full product surface: prompt building (language/auto, verbatim/clean), the 35 s energy-split long-audio chunker, chunk text joining, and word timestamps (CTC forced alignment + boundary-head DP). It is instrumentable (output_hidden_states, per-module hooks) and runs on CPU in fp32/bf16. NeMo is not a candidate: the checkpoint was exported from NeMo (NeMo-style tensor names, NeMo transcripts in parity/samples.json) but no .nemo or NeMo code is published to us; the parity file shows NeMo and transformers differ only by inference dither (word times off by <= 1 frame on a few words). trust_remote_code is not involved (native model class in Transformers).json exactly in fp32.",
+  "architecture_pattern": "encoder-decoder",
+  "known_risks": [
+    "New family, not a cohere v1 variant: the encoder replaces v1's rel_pos MHSA + LayerNorm + ReLU FFN with RoPE (theta 1e4) + RMSNorm + SwiGLU (biased gate/up/down) + per-head qk_norm (head_dim 96) + biased attention output, feed_forward_residual_scale 0.5 (macaron), BatchNorm conv module (kernel 9). The decoder is a GQA (8q/4kv, head_dim 128) RoPE RMSNorm SwiGLU decoder with tied embeddings, a 768->1024 encoder bridge, and full-MHA cross attention with q/k norms. Only the frontend and the subsampling stem plausibly reuse src/arch/cohere.",
+    "RMSNorm eps is 2.44140625e-10 (2^-32) in both encoder and decoder: read it from config, never hard-code 1e-5/1e-6; the variance reduction must run in f32 (it underflows in f16). Reference RMSNorm upcasts to f32.",
+    "Precision (Cohere's precision notes): FFN matmuls need GGML_PREC_F32 accumulation like the pointwise convs; the SwiGLU product (down_proj input) peaks ~44k on the 2B model, close to the f16 max of 65504, so Metal f16 paths are a headroom risk; BF16 and F16 were lossless in Cohere's emulation (2B, 185 clips: BF16 +0.02, F16 0.00, Q8_0 +0.02, Q6_K -0.03, Q5_K_M 0.00, Q4_K_M +0.19 dWER vs fp32).",
+    "Quantization (Cohere's precision notes): ffn down_proj is the most quant-sensitive tensor; bumping it one step in the _M presets takes Q4_K_M (2B) from +0.19 to +0.03 dWER for ~+5% size. Needs a family-scoped rule in tools/transcribe-quantize/policy.cpp at Stage 5.",
+    "Timestamp heads must stay f32 (Cohere's precision notes: bf16 shifts boundaries; the reference forces word_boundary_head to fp32 via _keep_in_fp32_modules_strict even though the stored weights are BF16). The CTC head (Conv1d k=1, 768->14965 on encoder layer 8 output) and the boundary head (enc_proj 768->256, 8 learned sub-frame embeddings, mel_proj Conv1d(128->256, k5), 4 blocks GroupNorm(1)+dilated Conv1d k5 (d 1,2,4,8)+GELU+pointwise, classifier 256->2) need encoder hidden states of layers 8 and 18 (nano) / 24 (2B), so the encoder graph must expose intermediate layer outputs. Decision: only the boundary-head 10 ms mode (reference default) is exposed; there is no timestamp-mode API and CTC 80 ms output is out of scope, but the CTC head and forced alignment are still built internally because the boundary head refines the CTC anchors.",
+    "Boundary head GroupNorm(1, C) normalizes over time, so it must run per recording on unpadded frames (the reference loops one recording at a time). A batched C++ path must not include padding frames, or batch parity for word times breaks.",
+    "Word-timestamp alignment is host-side logic that must be ported exactly: CTC vocabulary (14964 pieces + blank) is DERIVED from the tokenizer (<unk>, then each non-special piece NFKC + casefold + punctuation/symbol-stripped, deduplicated in id order); words are grouped by the leading '▁' (zh/ja: one token per word), text is normalized and retokenized, torchaudio forced_align (Viterbi) + merge_tokens on 80 ms frames, then a constrained DP (window 48 frames, penalty 0.05/frame, min duration 6 frames, log-sigmoid scores, ties -> latest position) refines to 10 ms. The converter must emit the derived CTC vocab or the C++ must rebuild it identically (Unicode NFKC/casefold/category tables).",
+    "Word-timestamp edge cases in the reference: words without CTC labels (punctuation only) are dropped; out-of-vocabulary pieces, too few frames, or an infeasible DP return an alignment_error and NO words for that chunk. Under language=auto, zh/ja are timed word-by-word instead of token-by-token: a confirmed upstream bug (Cohere's COHERE_ASR_V2_README.md says it will be fixed). Decision: match the pinned reference.",
+    "Language detection is pure auto: language=auto puts <|unklang|> (id 21) in the prompt and the model never emits a language token, so transcribe_detected_language() has nothing to report and auto cannot be limited to a subset of languages. Callers who need that use the LANGID role with `allowed` and pass the chosen language explicitly. Chunk joining under auto uses a script heuristic (majority of letters CJK/kana -> join with \"\").",
+    "Prompt: [▁=13764, <|startofcontext|>=7, <|startoftranscript|>=4, <|pnc|>=5, <|verbatim|>=221 | <|clean|>=222, <|lang|>]; transcript_mode default verbatim. The vocab also carries <|nopnc|>, <|itn|>/<|noitn|>, <|timestamp|>/<|notimestamp|>, diarize, emotion and ~180 extra language tokens that the reference never puts in a prompt: do not expose PNC/ITN/timestamp-token toggles or extra languages.",
+    "Long form (reference chunker, ported): audio <= 30 s (max_audio_clip_s - overlap) single pass; > 30 s goes through _split_audio_chunks_energy, which returns ONE chunk for <= 35 s and otherwise cuts chunks of <= 35 s at the lowest-RMS 100 ms window (1600 samples, stride 1600) inside the last 5 s before the 35 s mark; chunks do NOT overlap; each chunk gets its own per-chunk mel normalization, deterministic dither seed (= chunk length) and prompt and is decoded independently; texts joined with \" \" (\"\" for zh/ja and CJK-majority auto); word times offset by cumulative chunk length. Split-point ties resolve to the earliest window.",
+    "Hard/soft limits: generation max_length=512 tokens per chunk (includes the 6-token prompt), the real cap on dense speech within a 35 s chunk; decoder max_position_embeddings 4096 and encoder 5000 (RoPE, not learned tables, so soft); encoder attention is full bidirectional O(T^2) over 80 ms frames (35 s = ~438 frames). Datasheet max file 25 MB is an API limit, not a model limit.",
+    "Frontend: CohereAsrFeatureExtractor shared with v1 (128 slaney mels, n_fft 512, win 400 symmetric Hann zero-padded, hop 160, center with constant padding, preemph 0.97 masked to valid samples, log(x + 2^-24), per-feature mean/std with n-1 and +1e-5 over valid frames). DITHER IS OFF (as in the v1 cohere port): the reference config ships dither=1e-5 (transformers adds torch noise seeded by the valid sample count; NeMo adds none), but the Stage 2 oracle generates reference dumps with feature_extractor dither=0.0 and the C++ does no dither. The HF parity/samples.json was made WITH dither 1e-5, so it is a cross-check, not a bit-exact oracle. The checkpoint also stores a BF16 mel filterbank (preprocessor.featurizer.fb) that transformers ignores; use the feature extractor's computed f32 filterbank.",
+    "Valid-length handling: valid mel frames = (len + 2*(512//2) - 512) // 160 = len // 160 (the STFT itself returns len // 160 + 1 frames); subsampling masks the padded mel frames and each conv stage's time axis; the conv module zeroes padded frames before the depthwise conv; encoder attention uses a bidirectional key mask. Batched/padded paths must reproduce these masks.",
+    "Tokenizer ships only as HF tokenizers JSON (BPE with byte_fallback, Precompiled SentencePiece normalizer, 23069 merges, 255 added tokens), no tokenizer.model as in v1. Decoding needs byte-fallback fusing and dropping the leading space (decode().strip()); the word-timestamp path additionally needs ENCODING (tokenize the transcript and its normalized words), so the C++ needs a matching BPE encoder and the Precompiled normalizer, not just a detokenizer.",
+    "BatchNorm in the conformer conv module has running stats in the checkpoint (BF16): fold into the depthwise conv at conversion or apply in f32; folding in BF16 loses precision.",
+    "Decoding is greedy only (generate with return_word_timestamp_logits rejects beams); no repetition penalty or length penalty in generation_config.",
+    "Variant naming: shipped names equal the HF repo names (cohere-transcribe-2.0-nano, cohere-transcribe-2.0)."
+  ],
+  "intake_gaps": [
+    {
+      "field": "frontend",
+      "reason": "No preprocessor_config.json / feature_extractor_config.json in the repo; values are nested in processor_config.json[\"feature_extractor\"]. scripts/intake.py does not read it (frontend filled manually from that block and the reference feature extractor code); scripts/preflight.py was taught to fall back to it, so Gate A cross-checks sample_rate/n_mels/n_fft/hop (pass). Remaining SOFT warn: the config has no 'normalize' key (CohereAsrFeatureExtractor hard-codes per-feature normalization), which preflight canonicalizes to 'none'. Accepted: the reference code is the source of truth."
+    },
+    {
+      "field": "upstream_benchmarks",
+      "reason": "Datasheet numbers are pre external validation and do not include LibriSpeech test-clean separately; context only. The acceptance gate uses our own measured Oracle reference baseline on LibriSpeech test-clean."
+    },
+    {
+      "field": "variants[].memory_gb",
+      "reason": "1.34 GB is the datasheet's CPU peak RAM for nano under transformers, not a transcribe.cpp measurement (BF16 safetensors is 870 MB)."
+    }
+  ]
+}

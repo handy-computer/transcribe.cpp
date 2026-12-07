@@ -69,6 +69,7 @@ reexported!(
     Timings,
     Token,
     Transcript,
+    TranscriptStyle,
     TurnInfo,
     TurnOptions,
     TurnResult,

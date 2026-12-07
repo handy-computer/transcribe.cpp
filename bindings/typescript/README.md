@@ -42,12 +42,15 @@ for (const seg of result.segments) {
 model.dispose();
 ```
 
-### Punctuation, capitalization, and text normalization
+### Punctuation, capitalization, text normalization, and transcript style
 
 `pnc` and `itn` default to `"default"`, preserving each model family's shipped
 behavior. Probe `model.supports("pnc")` or `model.supports("itn")` before
-selecting `"off"`/`"on"`. Both options are available on single runs, batches,
-and streams.
+selecting `"off"`/`"on"`. `transcriptStyle` selects `"verbatim"` (keep fillers
+and repetitions) or `"clean"` (remove them) where
+`model.supports("transcript_style")`; elsewhere a non-default value logs a
+warning and the model's default output is returned. These options are
+available on single runs, batches, and streams.
 
 ```ts
 const result = await model.transcribe(pcm, { pnc: "off", itn: "on" });

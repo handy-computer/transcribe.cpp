@@ -83,9 +83,9 @@ pub use transcribe_cpp_types::{
     Nemotron3DiarPreset, ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc, Role, Roles,
     RunExtension, RunOptions, Segment, SessionLimits, SessionOptions, SortformerDiarizeOptions,
     SortformerPreset, SpeakerSegment, StreamExtension, StreamOptions, StreamState, StreamText,
-    StreamUpdate, Task, TimestampKind, Timings, Token, Transcript, TurnInfo, TurnOptions,
-    TurnResult, TurnSessionOptions, VadInfo, VadOptions, VadResult, VadSegment, VadSessionOptions,
-    VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
+    StreamUpdate, Task, TimestampKind, Timings, Token, Transcript, TranscriptStyle, TurnInfo,
+    TurnOptions, TurnResult, TurnSessionOptions, VadInfo, VadOptions, VadResult, VadSegment,
+    VadSessionOptions, VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
 };
 
 pub use backend::{

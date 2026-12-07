@@ -154,10 +154,36 @@ def test_pnc_and_itn_modes_map_to_native_run_params():
             )
 
 
+def test_transcript_style_maps_to_native_run_params():
+    from transcribe_cpp import _build_run_params, _generated
+
+    styles = {
+        "default": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT,
+        "verbatim": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+        "clean": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN,
+    }
+    assert list(styles.values()) == [0, 1, 2]
+    assert _generated.TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE == 11
+    # Omitted means DEFAULT, the value transcribe_run_params_init() stamps.
+    params = _build_run_params("transcribe", None, None, "none", False, -1)
+    assert params.transcript_style == _generated.TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT
+    for style, raw in styles.items():
+        params = _build_run_params(
+            "transcribe", None, None, "none", False, -1, transcript_style=style
+        )
+        assert params.transcript_style == raw
+
+    for bad in ("maybe", "on", "VERBATIM"):
+        with pytest.raises(t.InvalidArgument, match="transcript_style"):
+            _build_run_params(
+                "transcribe", None, None, "none", False, -1, transcript_style=bad
+            )
+
+
 def test_public_run_surfaces_cover_every_generic_option():
     common = {
         "task", "language", "target_language", "timestamps", "pnc", "itn",
-        "diarize", "keep_special_tags", "family",
+        "diarize", "transcript_style", "keep_special_tags", "family",
     }
     expected = {
         t.Session.run: common | {"spec_k_drafts"},
@@ -171,3 +197,4 @@ def test_public_run_surfaces_cover_every_generic_option():
         assert required <= parameters.keys()
     assert "Pnc" in t.__all__
     assert "Itn" in t.__all__
+    assert "TranscriptStyle" in t.__all__

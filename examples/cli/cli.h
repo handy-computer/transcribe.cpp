@@ -72,6 +72,11 @@ struct cli_args {
     bool diarize     = true;
     bool diarize_set = false;
 
+    // Transcript style (cohere_v2). DEFAULT = the model's default
+    // (verbatim for cohere_v2). --style verbatim|clean sets this; other
+    // families ignore it with a WARN.
+    transcribe_transcript_style transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT;
+
     // Streaming demo: when > 0, the single-file ASR path feeds the WAV
     // through transcribe_stream_begin/feed/finalize in fixed-size
     // ms-aligned chunks instead of one transcribe_run call. Requires

@@ -55,7 +55,7 @@ from .errors import (
     raise_for_status,
 )
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 # String-enum types, exported so callers (and type checkers) can name them.
 Backend = Literal["auto", "cpu", "metal", "vulkan", "cpu_accel", "cuda", "rocm"]
@@ -65,6 +65,7 @@ Timestamps = Literal["none", "auto", "segment", "word", "token"]
 Pnc = Literal["default", "off", "on"]
 Itn = Literal["default", "off", "on"]
 Diarize = Literal["default", "off", "on"]
+TranscriptStyle = Literal["default", "verbatim", "clean"]
 SortformerPreset = Literal["default", "very_high_latency", "high_latency", "low_latency"]
 Nemotron3DiarPreset = Literal["default", "very_high_latency", "low_latency",
                               "very_low_latency", "ultra_low_latency"]
@@ -73,6 +74,7 @@ Feature = Literal[
     "initial_prompt", "temperature_fallback", "long_form",
     "cancellation", "pnc", "itn", "diarization",
     "vocabulary", "context_prompt", "instruct", "transcript_prefix",
+    "transcript_style",
 ]
 
 __all__ = [
@@ -124,6 +126,7 @@ __all__ = [
     "Pnc",
     "Itn",
     "Diarize",
+    "TranscriptStyle",
     "CommitPolicy",
     "Feature",
     "TranscribeError",
@@ -265,6 +268,11 @@ _DIARIZE = {
     "off": _generated.TRANSCRIBE_DIARIZE_MODE_OFF,
     "on": _generated.TRANSCRIBE_DIARIZE_MODE_ON,
 }
+_TRANSCRIPT_STYLES = {
+    "default": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT,
+    "verbatim": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+    "clean": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN,
+}
 _COMMIT_POLICIES = {
     "auto": _generated.TRANSCRIBE_STREAM_COMMIT_AUTO,
     "on_finalize": _generated.TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE,
@@ -293,6 +301,7 @@ _FEATURES = {
     "context_prompt": _generated.TRANSCRIBE_FEATURE_CONTEXT_PROMPT,
     "instruct": _generated.TRANSCRIBE_FEATURE_INSTRUCT,
     "transcript_prefix": _generated.TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX,
+    "transcript_style": _generated.TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE,
 }
 
 
@@ -839,7 +848,7 @@ def _cstr(value: str, name: str) -> bytes:
 def _build_run_params(task, language, target_language, timestamps,
                       keep_special_tags, spec_k_drafts, diarize="default",
                       pnc="default", itn="default", vocabulary=None,
-                      prompt=None, prefix=None):
+                      prompt=None, prefix=None, transcript_style="default"):
     if not isinstance(spec_k_drafts, int) or spec_k_drafts < -1:
         raise InvalidArgument(
             f"spec_k_drafts must be -1 (family default), 0 (disabled), or a "
@@ -852,6 +861,8 @@ def _build_run_params(task, language, target_language, timestamps,
     params.pnc = _enum(_PNC, pnc, "pnc")
     params.itn = _enum(_ITN, itn, "itn")
     params.diarize = _enum(_DIARIZE, diarize, "diarize")
+    params.transcript_style = _enum(_TRANSCRIPT_STYLES, transcript_style,
+                                    "transcript_style")
     params.language = _cstr(language, "language") if language else None
     params.target_language = _cstr(target_language, "target_language") if target_language else None
     params.keep_special_tags = keep_special_tags
@@ -1642,6 +1653,7 @@ class Session(_SessionBase):
             pnc: Pnc = "default",
             itn: Itn = "default",
             diarize: Diarize = "default",
+            transcript_style: TranscriptStyle = "default",
             keep_special_tags: bool = False,
             spec_k_drafts: int = -1,
             family: FamilyExtension | None = None,
@@ -1652,6 +1664,10 @@ class Session(_SessionBase):
 
         ``pnc`` controls punctuation/capitalization and ``itn`` controls
         inverse text normalization on models advertising those features.
+        ``transcript_style`` (``"verbatim"`` keeps fillers and repetitions,
+        ``"clean"`` removes them) applies where ``model.supports(
+        "transcript_style")``; elsewhere a non-default value logs a warning
+        and the model's default output is returned.
         ``family`` is an optional family-specific extension (e.g.
         WhisperRunOptions) carrying per-run knobs for models that accept it.
         ``spec_k_drafts`` tunes speculative decoding on models whose
@@ -1677,7 +1693,8 @@ class Session(_SessionBase):
         array, n_samples = _pcm_to_carray(pcm)
         params = _build_run_params(task, language, target_language, timestamps,
                                    keep_special_tags, spec_k_drafts, diarize, pnc, itn,
-                                   vocabulary, prompt, prefix)
+                                   vocabulary, prompt, prefix,
+                                   transcript_style=transcript_style)
         with self._model._exclusive(
                 "run", busy="a stream is active on this model; "
                             "finish or drop it before run()"):
@@ -1701,6 +1718,7 @@ class Session(_SessionBase):
                   pnc: Pnc = "default",
                   itn: Itn = "default",
                   diarize: Diarize = "default",
+                  transcript_style: TranscriptStyle = "default",
                   keep_special_tags: bool = False,
                   spec_k_drafts: int = -1,
                   family: FamilyExtension | None = None,
@@ -1745,7 +1763,8 @@ class Session(_SessionBase):
 
         params = _build_run_params(task, language, target_language, timestamps,
                                    keep_special_tags, spec_k_drafts, diarize, pnc, itn,
-                                   vocabulary, prompt)
+                                   vocabulary, prompt,
+                                   transcript_style=transcript_style)
         # The native call AND the per-utterance copy-out run under the lock.
         with self._model._exclusive(
                 "run_batch", busy="a stream is active on this model; "
@@ -1800,6 +1819,7 @@ class Session(_SessionBase):
                target_language: str | None = None, timestamps: Timestamps = "none",
                pnc: Pnc = "default", itn: Itn = "default",
                diarize: Diarize = "default",
+               transcript_style: TranscriptStyle = "default",
                keep_special_tags: bool = False, commit_policy: CommitPolicy = "auto",
                stable_prefix_agreement_n: int = 0,
                family: FamilyExtension | None = None,
@@ -1821,7 +1841,8 @@ class Session(_SessionBase):
         # family default (-1).
         run_params = _build_run_params(task, language, target_language, timestamps,
                                        keep_special_tags, -1, diarize, pnc, itn,
-                                       vocabulary, prompt)
+                                       vocabulary, prompt,
+                                       transcript_style=transcript_style)
         sp = _StreamParams()
         _lib.transcribe_stream_params_init(_byref(sp))
         sp.commit_policy = _enum(_COMMIT_POLICIES, commit_policy, "commit_policy")
@@ -2670,6 +2691,7 @@ def transcribe(
     pnc: Pnc = "default",
     itn: Itn = "default",
     diarize: Diarize = "default",
+    transcript_style: TranscriptStyle = "default",
     keep_special_tags: bool = False,
     spec_k_drafts: int = -1,
     family: FamilyExtension | None = None,
@@ -2691,6 +2713,7 @@ def transcribe(
     session_opts = dict(n_threads=n_threads, kv_type=kv_type, n_ctx=n_ctx)
     run_opts = dict(task=task, language=language, target_language=target_language,
                     timestamps=timestamps, pnc=pnc, itn=itn, diarize=diarize,
+                    transcript_style=transcript_style,
                     keep_special_tags=keep_special_tags,
                     spec_k_drafts=spec_k_drafts, family=family,
                     vocabulary=vocabulary, prompt=prompt, prefix=prefix)

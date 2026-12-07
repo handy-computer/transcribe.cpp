@@ -17,7 +17,7 @@
 use transcribe_cpp_sys as sys;
 use transcribe_cpp_types::{
     Backend, CommitPolicy, Diarize, ExtSlot, Feature, Itn, KvType, Pnc, StreamState, Task,
-    TimestampKind,
+    TimestampKind, TranscriptStyle,
 };
 
 /// Convert a plain-data value into its C representation.
@@ -110,6 +110,18 @@ impl ToRaw for Diarize {
             Diarize::Default => D::TRANSCRIBE_DIARIZE_MODE_DEFAULT,
             Diarize::Off => D::TRANSCRIBE_DIARIZE_MODE_OFF,
             Diarize::On => D::TRANSCRIBE_DIARIZE_MODE_ON,
+        }
+    }
+}
+
+impl ToRaw for TranscriptStyle {
+    type Raw = sys::transcribe_transcript_style;
+    fn to_raw(self) -> Self::Raw {
+        use sys::transcribe_transcript_style as S;
+        match self {
+            TranscriptStyle::Default => S::TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT,
+            TranscriptStyle::Verbatim => S::TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+            TranscriptStyle::Clean => S::TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN,
         }
     }
 }
@@ -310,6 +322,10 @@ mod tests {
                 (
                     Feature::TranscriptPrefix,
                     F::TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX,
+                ),
+                (
+                    Feature::TranscriptStyle,
+                    F::TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE,
                 ),
             ],
             Feature::to_raw,

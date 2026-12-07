@@ -63,12 +63,15 @@ for segment in transcript.segments {
 `run` is blocking; `try await session.run(pcm)` uses the async convenience
 overload and hops the work off the caller's thread.
 
-### Punctuation, capitalization, and text normalization
+### Punctuation, capitalization, text normalization, and transcript style
 
 `RunOptions.pnc` and `RunOptions.itn` default to preserving each model family's
 shipped behavior. Probe `model.supports(.pnc)` or `.itn` before selecting
-`.off`/`.on`. The same `RunOptions` is accepted by single runs, batches,
-streams, and `Transcribe.transcribe`.
+`.off`/`.on`. `RunOptions.transcriptStyle` selects `.verbatim` (keep fillers
+and repetitions) or `.clean` (remove them) where
+`model.supports(.transcriptStyle)`; elsewhere a non-default value logs a
+warning and the model's default output is returned. The same `RunOptions` is
+accepted by single runs, batches, streams, and `Transcribe.transcribe`.
 
 ```swift
 let options = RunOptions(pnc: .off, itn: .on)

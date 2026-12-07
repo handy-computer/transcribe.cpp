@@ -1,0 +1,89 @@
+# Spec for the HF README of handy-computer/cohere-transcribe-2.0-nano-gguf.
+# Prose only; numbers and metadata come from catalog/cohere-transcribe-2.0-nano.json. See README.md.
+
+pin_date: 2026-12-07
+
+# Validation pin for the most recent upload. Updated on each release.
+validation:
+  reference: Transformers  # cohere_asr_v2, fp32 compute on the BF16 checkpoint, dither 0
+  commit: 4a4e08f9
+  date: 2026-12-07
+
+pipeline_tag: automatic-speech-recognition
+tags:
+  - gguf
+  - transcribe.cpp
+  - asr
+  - speech-to-text
+  - cohere
+  - conformer
+  - encoder-decoder
+  - multilingual
+  - word-timestamps
+
+summary: |
+  Offline multilingual speech-to-text in 14 languages (English, French,
+  German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese,
+  Japanese, Korean, Vietnamese, Arabic), with word timestamps at 10 ms and a
+  verbatim or clean transcript style. The small member of Cohere Transcribe
+  2: a FastConformer-style encoder (24 layers, 768 wide) with a 4-layer GQA
+  Transformer decoder; a CTC head and a word boundary head on intermediate
+  encoder layers time the words. Takes a 16 kHz mono WAV; long audio is
+  chunked internally. Decoding is autoregressive.
+usage: |
+  Build transcribe.cpp from source:
+
+  ```bash
+  git clone git@github.com:handy-computer/transcribe.cpp.git
+  cd transcribe.cpp
+  cmake -B build && cmake --build build
+  ```
+
+  Run on a 16 kHz mono WAV (`-l` is one of the 14 language codes; omit it for
+  auto mode, which does not report the detected language):
+
+  ```bash
+  build/bin/transcribe-cli \
+    -m cohere-transcribe-2.0-nano-Q8_0.gguf \
+    -l en --timestamps word \
+    input.wav
+  ```
+
+  `--style clean` removes fillers, repetitions and false starts (the default,
+  `verbatim`, keeps them). Audio longer than 35 s is split internally at
+  low-energy points and stitched, so there is no length limit.
+
+  If your audio isn't already 16 kHz mono WAV, convert it first:
+
+  ```bash
+  ffmpeg -i input.mp3 -ar 16000 -ac 1 output.wav
+  ```
+
+  ### Known issues
+
+  - Under auto language, Chinese and Japanese word timestamps are per word
+    instead of per token. This is an upstream bug that the port reproduces
+    (Cohere: fixed for the public release). Pass `-l zh` / `-l ja`.
+  - On Metal and Vulkan the BF16/F16 files run natively in BF16 (Metal's
+    matmuls also use f16 tiles), so word times can differ slightly from the
+    CPU, which is the validated parity regime.
+  - Word times are more quantization-sensitive than text: prefer Q8_0 or
+    better for timing-critical work.
+
+  See the [transcribe.cpp model page](https://github.com/handy-computer/transcribe.cpp/blob/main/docs/models/cohere-transcribe-2.0-nano.md)
+  for performance numbers, numerical validation, and reproduction steps.
+
+wer:
+  notes: |
+    Greedy decoding, no external LM, verbatim style, explicit language prompt;
+    LibriSpeech scored with the Whisper EnglishTextNormalizer. These rows ran on
+    CUDA, where BF16 weights run natively. The reference-dtype gate compares the
+    BF16 row with the Transformers reference on the same 2,620 utterances (1.60%
+    in BF16 and in fp32 compute). On the CPU parity path (BF16 promoted to F32,
+    batch 1) the port's hypotheses equal the fp32 reference's on all 2,620; CUDA
+    BF16 differs from them on 7. Every quant is within 0.03 pp of BF16. FLEURS
+    Q8_0 is within 0.13 pp of our fp32 reference run in every language (full
+    test split, 9,911 utterances). Its 14-language mean, 5.67%, sits above the
+    4.53% FLEURS average on Cohere's datasheet (pre external validation,
+    unpublished normalization; Arabic diacritics alone account for about 0.4 pp
+    of our mean). Cohere publishes no LibriSpeech test-clean figure.

@@ -152,8 +152,8 @@
  * exactly and refuses to load a native provider that does not match.
  */
 #define TRANSCRIBE_VERSION_MAJOR 0
-#define TRANSCRIBE_VERSION_MINOR 5
-#define TRANSCRIBE_VERSION_PATCH 2
+#define TRANSCRIBE_VERSION_MINOR 6
+#define TRANSCRIBE_VERSION_PATCH 0
 
 #define TRANSCRIBE_VERSION_STRINGIZE_(x) #x
 #define TRANSCRIBE_VERSION_STRINGIZE(x)  TRANSCRIBE_VERSION_STRINGIZE_(x)
@@ -619,6 +619,33 @@ enum transcribe_diarize_mode {
     TRANSCRIBE_DIARIZE_MODE_DEFAULT = 0,
     TRANSCRIBE_DIARIZE_MODE_OFF     = 1,
     TRANSCRIBE_DIARIZE_MODE_ON      = 2,
+};
+
+/*
+ * Transcript style on the run params: whether the transcript keeps
+ * disfluencies (fillers such as "um" / "uh", repetitions, false starts)
+ * or removes them.
+ *
+ * Symmetric semantics to transcribe_pnc_mode / transcribe_itn_mode. Each
+ * family whose model takes the style as a decoding condition (e.g. a
+ * prompt slot) reads this field; families that do not ignore it. A
+ * non-DEFAULT value against a model for which
+ * transcribe_model_supports(model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE)
+ * returns false emits a WARN and proceeds with the model's default
+ * behavior.
+ *
+ *   DEFAULT (0): the family's shipped default (the style its reference
+ *                implementation uses when none is given). Zero-init via
+ *                transcribe_run_params_init() gives this value.
+ *                `cohere_v2` resolves DEFAULT to VERBATIM.
+ *   VERBATIM:    keep disfluencies: what was said, as said.
+ *   CLEAN:       remove disfluencies: fillers, repetitions and false
+ *                starts are dropped from the transcript.
+ */
+enum transcribe_transcript_style {
+    TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT  = 0,
+    TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM = 1,
+    TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN    = 2,
 };
 
 /* ----------------------------------------------------------------------- */
@@ -1184,6 +1211,15 @@ TRANSCRIBE_API void transcribe_session_params_init(struct transcribe_session_par
  *              is false emit a WARN and proceed with the model's default
  *              behavior.
  *
+ * transcript_style: verbatim / clean transcript style. See
+ *              transcribe_transcript_style. DEFAULT is always safe.
+ *              Non-DEFAULT values against models for which
+ *              transcribe_model_supports(model,
+ *              TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE) is false emit a WARN
+ *              and proceed with the model's default behavior. Appended
+ *              after `prefix`: a caller built against an older header
+ *              (smaller struct_size) gets DEFAULT.
+ *
  * language:        source language hint as a BCP-47-ish short code, or
  *                  NULL to autodetect (only if the model supports it).
  *                  When the model advertises languages, the hint must be
@@ -1269,6 +1305,8 @@ struct transcribe_run_params {
     int32_t              n_vocabulary;
     const char *         prompt;
     const char *         prefix;
+
+    enum transcribe_transcript_style transcript_style;
 };
 
 TRANSCRIBE_API void transcribe_run_params_init(struct transcribe_run_params * params);
@@ -1531,6 +1569,11 @@ TRANSCRIBE_API transcribe_status transcribe_model_get_capabilities(const struct 
  *
  *   TRANSCRIPT_PREFIX    transcribe_run_params::prefix is honored.
  *
+ *   TRANSCRIPT_STYLE     transcribe_run_params::transcript_style selects
+ *                        a verbatim or a clean transcript. Non-DEFAULT
+ *                        transcript_style against a model where this
+ *                        returns false emits a WARN and proceeds.
+ *
  * Returns false on NULL model or unknown feature enum.
  */
 typedef enum {
@@ -1545,6 +1588,7 @@ typedef enum {
     TRANSCRIBE_FEATURE_CONTEXT_PROMPT       = 8,
     TRANSCRIBE_FEATURE_INSTRUCT             = 9,
     TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX    = 10,
+    TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE     = 11,
 } transcribe_feature;
 
 TRANSCRIBE_API bool transcribe_model_supports(const struct transcribe_model * model, transcribe_feature feature);

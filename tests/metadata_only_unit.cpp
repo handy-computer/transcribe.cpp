@@ -77,7 +77,7 @@ std::string introspect(const transcribe_model * m) {
     const uint32_t roles = transcribe_model_roles(m);
     std::snprintf(buf, sizeof(buf), " roles=%u features=", roles);
     out += buf;
-    for (int f = 0; f <= TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX; ++f) {
+    for (int f = 0; f <= TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE; ++f) {
         out += transcribe_model_supports(m, static_cast<transcribe_feature>(f)) ? '1' : '0';
     }
     if ((roles & TRANSCRIBE_ROLE_ASR) != 0) {
@@ -332,6 +332,7 @@ int main() {
     }
     for (const char * file : {
              "arch_cohere_minimal.gguf",
+             "arch_cohere_v2_minimal.gguf",
              "tokenizer_minimal.gguf",
              "tokenizer_minimal_v3.gguf",
              "tokenizer_minimal_streaming_cache_aware.gguf",

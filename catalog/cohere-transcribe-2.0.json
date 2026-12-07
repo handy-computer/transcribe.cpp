@@ -1,0 +1,80 @@
+{
+  "schema": "transcribe-catalog-v1",
+  "variant": "cohere-transcribe-2.0",
+  "family": "cohere_v2",
+  "display_name": "Cohere Transcribe 2",
+  "params": 2147302279,
+  "license": {
+    "spdx": "apache-2.0",
+    "display": "Apache-2.0"
+  },
+  "upstream_repo": "CohereLabs/cohere-transcribe-2.0",
+  "upstream_commit": "2562dea",
+  "published_repo": "handy-computer/cohere-transcribe-2.0-gguf",
+  "docs_page": "cohere-v2.md",
+  "languages": ["en","fr","de","it","es","pt","el","nl","pl","zh","ja","ko","vi","ar"],
+  "language_tag_form": "bare-bcp47",
+  "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
+  "capabilities": {
+    "transcribe": {"supported":true,"verified":true},
+    "translate": {"supported":false},
+    "lang_detect": {"supported":true,"verified":false},
+    "timestamps": {"supported":true,"verified":true,"granularities":["word"]},
+    "streaming": {"supported":false},
+    "diarize": {"supported":false},
+    "batching": {"supported":true,"verified":true}
+  },
+  "downloads": [
+    {"quant":"BF16","filename":"cohere-transcribe-2.0-BF16.gguf","size_bytes":4343263616},
+    {"quant":"F16","filename":"cohere-transcribe-2.0-F16.gguf","size_bytes":4343263616},
+    {"quant":"Q8_0","filename":"cohere-transcribe-2.0-Q8_0.gguf","size_bytes":2352361856},
+    {"quant":"Q6_K","filename":"cohere-transcribe-2.0-Q6_K.gguf","size_bytes":1838045568},
+    {"quant":"Q5_K_M","filename":"cohere-transcribe-2.0-Q5_K_M.gguf","size_bytes":1660023168},
+    {"quant":"Q4_K_M","filename":"cohere-transcribe-2.0-Q4_K_M.gguf","size_bytes":1404711296}
+  ],
+  "accuracy_benchmarks": [
+    {"dataset":"librispeech","split":"test-clean","language":"en","language_hint":"en","backend":"cuda","quant":"BF16","metric":"wer","err_pct":1.35,"ci95":[1.22,1.48],"n_utts":2620,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":546,"del":112,"ins":55},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"librispeech","split":"test-clean","language":"en","language_hint":"en","backend":"cuda","quant":"F16","metric":"wer","err_pct":1.36,"ci95":[1.23,1.49],"n_utts":2620,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":548,"del":112,"ins":58},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"librispeech","split":"test-clean","language":"en","language_hint":"en","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":1.37,"ci95":[1.24,1.5],"n_utts":2620,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":553,"del":113,"ins":57},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"librispeech","split":"test-clean","language":"en","language_hint":"en","backend":"cuda","quant":"Q6_K","metric":"wer","err_pct":1.37,"ci95":[1.24,1.5],"n_utts":2620,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":553,"del":114,"ins":56},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"librispeech","split":"test-clean","language":"en","language_hint":"en","backend":"cuda","quant":"Q5_K_M","metric":"wer","err_pct":1.36,"ci95":[1.24,1.5],"n_utts":2620,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":551,"del":113,"ins":56},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"librispeech","split":"test-clean","language":"en","language_hint":"en","backend":"cuda","quant":"Q4_K_M","metric":"wer","err_pct":1.38,"ci95":[1.25,1.51],"n_utts":2620,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":556,"del":115,"ins":57},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"fleurs","split":"test","language":"en","language_hint":"en","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":3.27,"ci95":[2.88,3.67],"n_utts":647,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":273,"del":133,"ins":67},"empty_hyp":0,"utts_over_50pct":0},
+    {"dataset":"fleurs","split":"test","language":"fr","language_hint":"fr","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":3.68,"ci95":[3.2,4.21],"n_utts":676,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":411,"del":196,"ins":56},"empty_hyp":0,"utts_over_50pct":1},
+    {"dataset":"fleurs","split":"test","language":"de","language_hint":"de","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":3.31,"ci95":[2.93,3.73],"n_utts":862,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":362,"del":213,"ins":45},"empty_hyp":0,"utts_over_50pct":0},
+    {"dataset":"fleurs","split":"test","language":"it","language_hint":"it","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":1.99,"ci95":[1.67,2.3],"n_utts":865,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":218,"del":174,"ins":30},"empty_hyp":0,"utts_over_50pct":1},
+    {"dataset":"fleurs","split":"test","language":"es","language_hint":"es","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":2.92,"ci95":[2.57,3.29],"n_utts":908,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":354,"del":272,"ins":55},"empty_hyp":0,"utts_over_50pct":0},
+    {"dataset":"fleurs","split":"test","language":"pt","language_hint":"pt","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":3.54,"ci95":[3.1,4.09],"n_utts":919,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":404,"del":237,"ins":119},"empty_hyp":0,"utts_over_50pct":5},
+    {"dataset":"fleurs","split":"test","language":"el","language_hint":"el","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":5.32,"ci95":[4.72,5.88],"n_utts":650,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":568,"del":212,"ins":27},"empty_hyp":0,"utts_over_50pct":3},
+    {"dataset":"fleurs","split":"test","language":"nl","language_hint":"nl","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":4.48,"ci95":[3.68,5.45],"n_utts":364,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":206,"del":133,"ins":37},"empty_hyp":0,"utts_over_50pct":3},
+    {"dataset":"fleurs","split":"test","language":"pl","language_hint":"pl","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":3.72,"ci95":[3.11,4.34],"n_utts":758,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":293,"del":218,"ins":24},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"fleurs","split":"test","language":"zh","language_hint":"zh","backend":"cuda","quant":"Q8_0","metric":"cer","err_pct":7.63,"ci95":[6.75,8.52],"n_utts":945,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":715,"del":1775,"ins":231},"empty_hyp":0,"utts_over_50pct":3},
+    {"dataset":"fleurs","split":"test","language":"ja","language_hint":"ja","backend":"cuda","quant":"Q8_0","metric":"cer","err_pct":3.14,"ci95":[2.71,3.62],"n_utts":650,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":501,"del":454,"ins":69},"empty_hyp":0,"utts_over_50pct":0},
+    {"dataset":"fleurs","split":"test","language":"ko","language_hint":"ko","backend":"cuda","quant":"Q8_0","metric":"cer","err_pct":4.05,"ci95":[3.14,5.05],"n_utts":382,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":146,"del":537,"ins":33},"empty_hyp":0,"utts_over_50pct":2},
+    {"dataset":"fleurs","split":"test","language":"vi","language_hint":"vi","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":4.15,"ci95":[3.74,4.55],"n_utts":857,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":669,"del":301,"ins":111},"empty_hyp":0,"utts_over_50pct":4},
+    {"dataset":"fleurs","split":"test","language":"ar","language_hint":"ar","backend":"cuda","quant":"Q8_0","metric":"wer","err_pct":9.19,"ci95":[7.89,10.52],"n_utts":428,"batch_size":8,"timestamps":"none","engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":null,"errors":{"sub":417,"del":299,"ins":41},"empty_hyp":0,"utts_over_50pct":2}
+  ],
+  "headline_benchmark": {
+    "dataset": "librispeech",
+    "split": "test-clean",
+    "language": "en",
+    "metric": "wer",
+    "batch_size": 8,
+    "timestamps": "none"
+  },
+  "speed_benchmarks": [
+    {"machine":"ryzen-4750u","backend":"cpu","quant":"Q4_K_M","sample":"dots","sample_duration_s":35.332,"total_ms":6334.3,"xrt_compute":5.58,"wall_ms":6383.3,"xrt_wall":5.54,"load_ms":299.5,"mel_ms":19.5,"encode_ms":5466.3,"decode_ms":848.4,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"cpu","quant":"Q4_K_M","sample":"jfk","sample_duration_s":11.0,"total_ms":1719.8,"xrt_compute":6.4,"wall_ms":1736.0,"xrt_wall":6.34,"load_ms":62.7,"mel_ms":6.6,"encode_ms":1553.7,"decode_ms":159.4,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"cpu","quant":"Q8_0","sample":"dots","sample_duration_s":35.332,"total_ms":7690.9,"xrt_compute":4.59,"wall_ms":7748.3,"xrt_wall":4.56,"load_ms":66.7,"mel_ms":19.7,"encode_ms":6612.4,"decode_ms":1058.8,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"cpu","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":1971.7,"xrt_compute":5.58,"wall_ms":1988.0,"xrt_wall":5.53,"load_ms":62.1,"mel_ms":6.3,"encode_ms":1761.2,"decode_ms":204.2,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q4_K_M","sample":"dots","sample_duration_s":35.332,"total_ms":3788.6,"xrt_compute":9.33,"wall_ms":3804.5,"xrt_wall":9.29,"load_ms":593.7,"mel_ms":21.2,"encode_ms":2918.4,"decode_ms":849.0,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q4_K_M","sample":"jfk","sample_duration_s":11.0,"total_ms":1139.9,"xrt_compute":9.65,"wall_ms":1149.5,"xrt_wall":9.57,"load_ms":554.5,"mel_ms":8.0,"encode_ms":970.6,"decode_ms":161.4,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q8_0","sample":"dots","sample_duration_s":35.332,"total_ms":3859.7,"xrt_compute":9.15,"wall_ms":3885.0,"xrt_wall":9.09,"load_ms":1035.3,"mel_ms":27.4,"encode_ms":2909.0,"decode_ms":923.2,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":1137.3,"xrt_compute":9.67,"wall_ms":1147.4,"xrt_wall":9.59,"load_ms":1018.2,"mel_ms":6.8,"encode_ms":951.3,"decode_ms":179.2,"engine_sha":"4a4e08f9","publication_profile":"asr-publication-v2","measured_on":"2026-11-29","thermal_gated":null}
+  ],
+  "benchmark_exceptions": [
+    {"kind":"speed","match":{"machine":"m4"},"reason":"No base Apple M4 was available at release; speed is published for the Ryzen 7 PRO 4750U."},
+    {"kind":"speed","match":{"machine":"m4-max"},"reason":"No Apple M4 Max timings were taken for the release; speed is published for the Ryzen 7 PRO 4750U."}
+  ]
+}

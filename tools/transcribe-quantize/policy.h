@@ -79,6 +79,12 @@ struct Preset {
     ggml_type    norm;
     // llama-style file_type tag written to general.file_type.
     uint32_t     file_type;
+    // FFN down projection under a family-scoped bump rule (see
+    // is_bumped_ffn_down in policy.cpp; today cohere_v2 only). The _M
+    // recipes raise it one step above linear_main, like llama.cpp's
+    // use_more_bits for ffn_down. GGML_TYPE_COUNT means "no bump" —
+    // resolve to linear_main. Families without a bump rule never read it.
+    ggml_type    linear_ffn_down = GGML_TYPE_COUNT;
 };
 
 // Look up a preset by name. Case-insensitive so "Q4_K_M", "q4_k_m",
@@ -93,7 +99,13 @@ const Preset * preset_table(size_t & n_out);
 
 // Resolve the per-tensor target ggml_type. Takes the source tensor's
 // ne[0] so the linear_fallback path can trip when the inner dim
-// doesn't divide the target block size.
-ggml_type resolve_target_type(const Preset & preset, const std::string & name, int64_t ne0);
+// doesn't divide the target block size. `arch` is the input GGUF's
+// general.architecture; it scopes the rules that must not reach other
+// families by name coincidence (the cohere_v2 FFN down-projection bump).
+// Empty = unknown architecture: no architecture-scoped rule applies.
+ggml_type resolve_target_type(const Preset &      preset,
+                              const std::string & name,
+                              int64_t             ne0,
+                              const std::string & arch = std::string());
 
 }  // namespace transcribe::quantize
