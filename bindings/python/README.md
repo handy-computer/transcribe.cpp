@@ -31,13 +31,16 @@ pcm = np.asarray(audio, dtype=np.float32)   # 1-D, 16 kHz mono
 result = session.run(pcm)
 ```
 
-### Punctuation, capitalization, and text normalization
+### Punctuation, capitalization, text normalization, and transcript style
 
 Generic run controls use `"default"` to preserve each model family's shipped
 behavior. Models advertising `model.supports("pnc")` accept `pnc="off"` or
 `pnc="on"`; models advertising `model.supports("itn")` accept the equivalent
-`itn` values. The options are available on `run()`, `run_batch()`, `stream()`,
-and the one-shot `transcribe()` helper.
+`itn` values. Models advertising `model.supports("transcript_style")` accept
+`transcript_style="verbatim"` (keep fillers and repetitions) or `"clean"`
+(remove them). Elsewhere a non-default value logs a warning and the model's
+default output is returned. The options are available on `run()`,
+`run_batch()`, `stream()`, and the one-shot `transcribe()` helper.
 
 ```python
 result = session.run(pcm, pnc="off", itn="on")

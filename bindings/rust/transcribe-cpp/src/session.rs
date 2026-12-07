@@ -391,6 +391,7 @@ fn build_run_params(o: &RunOptions) -> Result<RunParamsBundle> {
     params.pnc = o.pnc.to_raw();
     params.itn = o.itn.to_raw();
     params.diarize = o.diarize.to_raw();
+    params.transcript_style = o.transcript_style.to_raw();
     params.keep_special_tags = o.keep_special_tags;
     params.spec_k_drafts = o.spec_k_drafts;
 
@@ -605,5 +606,35 @@ impl Stream<'_> {
     /// Whether the stream was ended by cancellation.
     pub fn was_aborted(&self) -> bool {
         self.session.was_aborted()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transcribe_cpp_types::{Feature, TranscriptStyle};
+
+    #[test]
+    fn transcript_style_materializes_into_run_params() {
+        use sys::transcribe_transcript_style as S;
+        let (params, ..) = build_run_params(&RunOptions::default()).unwrap();
+        assert_eq!(
+            params.transcript_style,
+            S::TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT
+        );
+        for (style, raw) in [
+            (TranscriptStyle::Default, 0),
+            (TranscriptStyle::Verbatim, 1),
+            (TranscriptStyle::Clean, 2),
+        ] {
+            let options = RunOptions {
+                transcript_style: style,
+                ..Default::default()
+            };
+            let (params, ..) = build_run_params(&options).unwrap();
+            assert_eq!(params.transcript_style, style.to_raw());
+            assert_eq!(params.transcript_style.0, raw);
+        }
+        assert_eq!(Feature::TranscriptStyle.to_raw().0, 11);
     }
 }

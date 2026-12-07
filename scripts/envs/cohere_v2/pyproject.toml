@@ -1,0 +1,31 @@
+[project]
+name = "transcribe-cohere-v2-env"
+version = "0.1.0"
+description = "Python env for Cohere Transcribe 2.0 (cohere_asr_v2) reference dumps and conversion"
+requires-python = ">=3.11"
+dependencies = [
+    # The reference is Cohere's Transformers implementation (model_type
+    # cohere_asr_v2: CohereAsrV2ForConditionalGeneration + CohereAsrV2Processor).
+    # The port was validated against its pre-release version (5.24.0.dev0 @
+    # 213897d6), installed from a local checkout by path (see [tool.uv.sources]).
+    "transformers",
+    "torch>=2.2",
+    # processor.align_word_timestamps uses torchaudio.functional.forced_align
+    "torchaudio>=2.2",
+    "gguf>=0.10",
+    "huggingface-hub>=0.30",
+    "librosa>=0.10",
+    "protobuf>=4.25",
+    "safetensors>=0.4",
+    "sentencepiece>=0.2",
+    "soundfile>=0.12",
+    "numpy>=1.26",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+# The pre-release Transformers checkout, a sibling of transcribe.cpp. Relative to
+# this file: scripts/envs/cohere_v2 -> transcribe.cpp -> handy-computer.
+transformers = { path = "../../../../transformers-cohere-asr-v2/transformers-cohere-asr-v2", editable = true }

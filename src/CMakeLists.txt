@@ -53,6 +53,14 @@ add_library(transcribe
     arch/cohere/weights.cpp
     arch/cohere/encoder.cpp
     arch/cohere/decoder.cpp
+    arch/cohere_v2/model.cpp
+    arch/cohere_v2/capabilities.cpp
+    arch/cohere_v2/weights.cpp
+    arch/cohere_v2/encoder.cpp
+    arch/cohere_v2/decoder.cpp
+    arch/cohere_v2/longform.cpp
+    arch/cohere_v2/text.cpp
+    arch/cohere_v2/align.cpp
     arch/canary/model.cpp
     arch/canary/capabilities.cpp
     arch/canary/weights.cpp

@@ -23,6 +23,10 @@ namespace cohere {
 extern const Arch arch;
 }
 
+namespace cohere_v2 {
+extern const Arch arch;
+}
+
 namespace canary {
 extern const Arch arch;
 }
@@ -129,6 +133,7 @@ const Arch * find_arch(const char * name) {
         &granite5_ctc::arch, &ecapa_tdnn::arch,
         &silero_vad::arch,   &smart_turn::arch,
         &sava::arch,         &nemotron3_diar::arch,
+        &cohere_v2::arch,
     };
     constexpr size_t k_n = sizeof(k_archs) / sizeof(k_archs[0]);
 

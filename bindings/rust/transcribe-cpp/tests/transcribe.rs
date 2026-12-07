@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::thread;
 
-use transcribe_cpp::{Error, Feature, Itn, Model, Pnc, RunOptions, TimestampKind};
+use transcribe_cpp::{Error, Feature, Itn, Model, Pnc, RunOptions, TimestampKind, TranscriptStyle};
 
 #[test]
 fn transcribes_jfk_with_segments() {
@@ -134,6 +134,70 @@ fn itn_changes_sensevoice_text_normalization() {
     assert_eq!(disabled.text, disabled.text.to_lowercase());
     assert!(disabled.raw_text.contains("<|woitn|>"));
     assert!(enabled.raw_text.contains("<|withitn|>"));
+}
+
+#[test]
+fn transcript_style_is_advisory_on_unsupported_models() {
+    let Some((model_path, pcm)) =
+        common::smoke_fixtures("transcript_style_is_advisory_on_unsupported_models")
+    else {
+        return;
+    };
+    let model = Model::load(&model_path).unwrap();
+    if model.supports(Feature::TranscriptStyle) {
+        eprintln!("skip transcript_style_is_advisory_on_unsupported_models: model supports it");
+        return;
+    }
+    let mut session = model.session().unwrap();
+    let run = |session: &mut transcribe_cpp::Session, transcript_style| {
+        session
+            .run(
+                &pcm,
+                &RunOptions {
+                    timestamps: TimestampKind::None,
+                    transcript_style,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .text
+    };
+    // Like pnc/itn: a WARN, then the model's default output.
+    let default = run(&mut session, TranscriptStyle::Default);
+    let clean = run(&mut session, TranscriptStyle::Clean);
+    assert_eq!(default, clean);
+}
+
+#[test]
+fn transcript_style_selects_cohere_v2_prompt() {
+    let (Some(model_path), Some(pcm)) = (common::smoke_style_model(), common::smoke_audio()) else {
+        eprintln!("skip transcript_style_selects_cohere_v2_prompt: style model/audio unavailable");
+        return;
+    };
+    let model = Model::load(model_path).unwrap();
+    assert!(model.supports(Feature::TranscriptStyle));
+    let mut session = model.session().unwrap();
+    let run = |session: &mut transcribe_cpp::Session, transcript_style| {
+        session
+            .run(
+                &pcm,
+                &RunOptions {
+                    language: Some("en".into()),
+                    transcript_style,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let default = run(&mut session, TranscriptStyle::Default);
+    let verbatim = run(&mut session, TranscriptStyle::Verbatim);
+    let clean = run(&mut session, TranscriptStyle::Clean);
+    // DEFAULT resolves to VERBATIM for cohere_v2 (its reference default).
+    assert_eq!(
+        (default.text, default.raw_text),
+        (verbatim.text, verbatim.raw_text)
+    );
+    assert!(!clean.text.trim().is_empty());
 }
 
 #[test]

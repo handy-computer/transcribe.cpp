@@ -178,6 +178,10 @@ def reference_dtype_for(
     Keep this in sync with tools/transcribe-quantize/policy.cpp.
     """
     # Norm bucket.
+    # cohere_v2 word-timestamp heads (CTC head, word boundary head): F32
+    # whatever their shape, conv kernels included (bf16 moves boundaries).
+    if name.startswith("ts.ctc.") or name.startswith("ts.boundary."):
+        return GGMLQuantizationType.F32
     if name.endswith(".bias"):
         return GGMLQuantizationType.F32
     if ".bn." in name:

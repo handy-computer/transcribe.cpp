@@ -299,6 +299,9 @@ def fetch_upstream_card(repo_id: str, revision: str) -> str:
         end = content.find("\n---\n", 4)
         if end != -1:
             content = content[end + len("\n---\n"):]
+    # Relative image and link targets (assets/x.png) would resolve against our repo: pin them upstream.
+    base = f"https://huggingface.co/{repo_id}/resolve/{revision}/"
+    content = re.sub(r"(\]\(|src=\")(?![a-z][a-z0-9+.-]*:|#|/)", lambda m: m.group(1) + base, content)
     return content.strip()
 
 

@@ -85,6 +85,13 @@ enum Fixtures {
             "TRANSCRIBE_SMOKE_ITN_MODEL",
             "models/SenseVoiceSmall/SenseVoiceSmall-Q8_0.gguf")
     }
+    /// Cohere Transcribe 2 model whose generic transcript-style parameter
+    /// selects the verbatim or clean prompt.
+    static func styleModelPath() -> String? {
+        familyModel(
+            "TRANSCRIBE_SMOKE_STYLE_MODEL",
+            "models/cohere-transcribe-2.0-nano/cohere-transcribe-2.0-nano-BF16.gguf")
+    }
 
     /// Sortformer (DIARIZE only) + its in-repo two-speaker sample.
     static func sortformerModelAndAudio() throws -> (model: String, pcm: [Float]) {

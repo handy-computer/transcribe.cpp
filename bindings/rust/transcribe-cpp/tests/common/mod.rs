@@ -111,6 +111,15 @@ pub fn smoke_itn_model() -> Option<PathBuf> {
     )
 }
 
+/// Cohere Transcribe 2 model whose generic transcript-style parameter
+/// selects the verbatim or clean prompt.
+pub fn smoke_style_model() -> Option<PathBuf> {
+    family_model(
+        "TRANSCRIBE_SMOKE_STYLE_MODEL",
+        "models/cohere-transcribe-2.0-nano/cohere-transcribe-2.0-nano-BF16.gguf",
+    )
+}
+
 /// Sortformer diarizer (DIARIZE role only) plus its two-speaker sample, or
 /// `None` (with a skip note) when either is absent.
 pub fn smoke_sortformer_fixtures(test: &str) -> Option<(PathBuf, Vec<f32>)> {

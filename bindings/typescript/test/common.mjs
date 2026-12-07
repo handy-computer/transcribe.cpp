@@ -19,6 +19,12 @@ export const PNC_MODEL =
 export const ITN_MODEL =
   process.env.TRANSCRIBE_SMOKE_ITN_MODEL ||
   path.resolve(HERE, "../../../models/SenseVoiceSmall/SenseVoiceSmall-Q8_0.gguf");
+export const STYLE_MODEL =
+  process.env.TRANSCRIBE_SMOKE_STYLE_MODEL ||
+  path.resolve(
+    HERE,
+    "../../../models/cohere-transcribe-2.0-nano/cohere-transcribe-2.0-nano-BF16.gguf",
+  );
 // Voxtral realtime is local-only (~2.5 GB+, too heavy for the CI canary set):
 // its env var is NOT exported by fetch-canary, so this skips cleanly in CI.
 export const VOXTRAL_MODEL = process.env.TRANSCRIBE_SMOKE_VOXTRAL_MODEL || "";

@@ -11,7 +11,7 @@ use transcribe_cpp::{
     ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc, Role, Roles, RunExtension,
     RunOptions, Segment, SessionLimits, SessionOptions, SortformerDiarizeOptions, SortformerPreset,
     SpeakerSegment, StreamExtension, StreamOptions, StreamState, StreamText, StreamUpdate, Task,
-    TimestampKind, Timings, Token, Transcript, TurnInfo, TurnOptions, TurnResult,
+    TimestampKind, Timings, Token, Transcript, TranscriptStyle, TurnInfo, TurnOptions, TurnResult,
     TurnSessionOptions, VadInfo, VadOptions, VadResult, VadSegment, VadSessionOptions,
     VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
 };
@@ -73,6 +73,7 @@ fn plain_data_types_are_serializable() {
     assert_serde::<Pnc>();
     assert_serde::<Itn>();
     assert_serde::<Diarize>();
+    assert_serde::<TranscriptStyle>();
     assert_serde::<Backend>();
     assert_serde::<Feature>();
     assert_serde::<CommitPolicy>();

@@ -14,6 +14,9 @@
 #if defined(TRANSCRIBE_HAS_METAL) && !defined(TRANSCRIBE_GGML_BACKEND_DL)
 #    include "ggml-metal.h"
 #endif
+#if defined(__APPLE__)
+#    include <TargetConditionals.h>
+#endif
 #include "transcribe-backend.h"
 #include "transcribe-env.h"
 #include "transcribe-log.h"
@@ -59,6 +62,43 @@ bool metal_backend_lacks_simdgroup_mm(ggml_backend_t be, ggml_backend_dev_t dev)
 
 namespace {
 
+#if defined(TRANSCRIBE_HAS_METAL) && !defined(TRANSCRIBE_GGML_BACKEND_DL) && !TARGET_OS_IPHONE
+bool metal_noop_abort(void * /*user_data*/) {
+    return false;
+}
+#endif
+
+// Keep ggml-metal's overlapped commit path on macOS. Since ggml 1.1, a Metal
+// backend with one command-buffer thread (the macOS default), no abort
+// callback and no capture encodes the graph in 256-node chunks and commits
+// each chunk only once it is fully encoded, so a graph under 256 nodes (e.g.
+// a small decoder's per-token step) is encoded completely while the GPU
+// idles (measured: +17-18% Metal decode time for a 221-node step graph).
+// With an abort callback set, ggml-metal keeps its pre-1.1 path instead: the
+// first max(64, 10%) nodes are committed at once and the rest is encoded on a
+// worker thread while the GPU runs them. Same kernels and graph either way,
+// so the results are unchanged.
+//
+// The callback is a no-op, not the session's transcribe_set_abort_callback:
+// backends belong to the model and are shared by all of its sessions, while
+// the abort callback is per session; and ggml-metal only ever calls the
+// backend callback in its GPU-capture debug path. Cancellation stays where it
+// is: sessions poll their callback at chunk / decode-step boundaries.
+//
+// Set once per Metal backend, at creation, so before any scheduler exists.
+// Not on iOS: there ggml defaults to 8 command-buffer threads, never takes
+// the chunked path, and with an abort callback set it only commits the first
+// two command buffers itself.
+void metal_keep_overlapped_commit(ggml_backend_t be) {
+#if defined(TRANSCRIBE_HAS_METAL) && !defined(TRANSCRIBE_GGML_BACKEND_DL) && !TARGET_OS_IPHONE
+    if (be != nullptr && ggml_backend_is_metal(be)) {
+        ggml_backend_metal_set_abort_callback(be, metal_noop_abort, nullptr);
+    }
+#else
+    (void) be;
+#endif
+}
+
 // Device init can throw from GPU drivers. Treat that like nullptr so AUTO can
 // keep probing and explicit backend requests fail cleanly.
 //
@@ -75,7 +115,9 @@ ggml_backend_t dev_init_checked(ggml_backend_dev_t dev, const char * error_tag) 
                 throw std::runtime_error("TRANSCRIBE_TEST_DEV_INIT_THROW fault injection");
             }
         }
-        return ggml_backend_dev_init(dev, nullptr);
+        ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
+        metal_keep_overlapped_commit(be);
+        return be;
     } catch (const std::exception & e) {
         log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "%s: device \"%s\" init threw: %s - skipping it", error_tag, name, e.what());
         return nullptr;

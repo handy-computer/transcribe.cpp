@@ -6,7 +6,7 @@ mod common;
 use transcribe_cpp::{
     abi_struct_size, backend_available, compiled_version, device_count, devices, header_hash,
     init_backends_default, version, AbiStruct, Backend, DeviceType, Error, Itn, Model, Pnc,
-    RunOptions,
+    RunOptions, TranscriptStyle,
 };
 
 #[test]
@@ -67,6 +67,21 @@ fn generic_text_control_options_round_trip() {
     };
     assert_eq!(options.pnc, Pnc::Off);
     assert_eq!(options.itn, Itn::On);
+}
+
+#[test]
+fn transcript_style_option_round_trips() {
+    assert_eq!(
+        RunOptions::default().transcript_style,
+        TranscriptStyle::Default
+    );
+    assert_eq!(TranscriptStyle::default(), TranscriptStyle::Default);
+    let options = RunOptions {
+        transcript_style: TranscriptStyle::Clean,
+        ..Default::default()
+    };
+    assert_eq!(options.transcript_style, TranscriptStyle::Clean);
+    assert_ne!(TranscriptStyle::Verbatim, TranscriptStyle::Clean);
 }
 
 #[test]

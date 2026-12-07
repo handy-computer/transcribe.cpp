@@ -89,17 +89,22 @@ canonical tensor name (e.g. `norm_*`, `*.bias`, `*pointwise*.weight`,
 
 From `tools/transcribe-quantize/policy.cpp`:
 
-| Preset    | Linear main | Linear fallback | attn output | Embed | Conv | ConvPw | Norm |
-|-----------|-------------|-----------------|-------------|-------|------|--------|------|
-| `F16`     | F16         | F16             | F16         | —     | F32  | F16    | F32  |
-| `Q4_0`    | Q4_0        | F16             | Q4_0        | —     | F32  | F16    | F32  |
-| `Q4_1`    | Q4_1        | F16             | Q4_1        | —     | F32  | F16    | F32  |
-| `Q5_0`    | Q5_0        | F16             | Q5_0        | —     | F32  | F16    | F32  |
-| `Q5_1`    | Q5_1        | F16             | Q5_1        | —     | F32  | F16    | F32  |
-| `Q8_0`    | Q8_0        | F16             | Q8_0        | —     | F32  | F16    | F32  |
-| `Q6_K`    | Q6_K        | Q8_0            | Q6_K        | —     | F32  | F16    | F32  |
-| `Q5_K_M`  | Q5_K        | Q8_0            | Q8_0        | Q6_K  | F32  | F16    | F32  |
-| `Q4_K_M`  | Q4_K        | Q8_0            | Q8_0        | Q6_K  | F32  | F16    | F32  |
+| Preset    | Linear main | Linear fallback | attn output | Embed | FFN down (cohere_v2) | Conv | ConvPw | Norm |
+|-----------|-------------|-----------------|-------------|-------|----------------------|------|--------|------|
+| `F16`     | F16         | F16             | F16         | —     | —                    | F32  | F16    | F32  |
+| `Q4_0`    | Q4_0        | F16             | Q4_0        | —     | —                    | F32  | F16    | F32  |
+| `Q4_1`    | Q4_1        | F16             | Q4_1        | —     | —                    | F32  | F16    | F32  |
+| `Q5_0`    | Q5_0        | F16             | Q5_0        | —     | —                    | F32  | F16    | F32  |
+| `Q5_1`    | Q5_1        | F16             | Q5_1        | —     | —                    | F32  | F16    | F32  |
+| `Q8_0`    | Q8_0        | F16             | Q8_0        | —     | —                    | F32  | F16    | F32  |
+| `Q6_K`    | Q6_K        | Q8_0            | Q6_K        | —     | —                    | F32  | F16    | F32  |
+| `Q5_K_M`  | Q5_K        | Q8_0            | Q8_0        | Q6_K  | Q6_K                 | F32  | F16    | F32  |
+| `Q4_K_M`  | Q4_K        | Q8_0            | Q8_0        | Q6_K  | Q5_K                 | F32  | F16    | F32  |
+
+**FFN down (cohere_v2)** applies only to files whose `general.architecture`
+is `cohere_v2` (see [Per-family policy overrides](#per-family-policy-overrides));
+`—` means linear_main. Every other family's FFN down projection rides
+`Linear main`.
 
 **`linear_fallback`** is the type used when a tensor's inner dim doesn't
 divide the target quant's block size. Every K preset (`Q6_K`, `Q5_K_M`,
@@ -164,6 +169,26 @@ Each family override lives as an explicit name check in
 rule. Generalizing invites false-positive bumps on Parakeet's predictor
 embedding and any future family's small auxiliary embeddings. Revisit
 when 3+ families share the same tensor pattern and the same policy.
+
+Cohere Transcribe 2 (`cohere_v2`) has two family-scoped rules:
+
+- **Word-timestamp heads stay F32 in every preset.** The CTC head
+  (`ts.ctc.*`) and the word boundary head (`ts.boundary.*`, conv kernels
+  included) route into `Norm` by name prefix, before the generic `.conv.`
+  rule. The CTC logits exceed the F16 range on the 2B (|x| ~77k) and a
+  lower-precision boundary head moves word boundaries.
+- **FFN down projection one step up in the `_M` presets.** The SwiGLU
+  down projections, `enc.blocks.N.ff{1,2}.down_proj.weight` and
+  `dec.blocks.N.ffn.down_proj.weight` (every layer), resolve to the
+  preset's `linear_ffn_down` column: `Q5_K` under `Q4_K_M`, `Q6_K` under
+  `Q5_K_M` (uniform presets: unchanged). Same idea as `llama.cpp`'s
+  `use_more_bits` for `ffn_down`, applied to every layer. Cohere's
+  measurements name `down_proj` the most quantization-sensitive weight.
+  Unlike the name-only rules, this one is scoped by the input file's
+  `general.architecture` **and** the tensor name
+  (`resolve_target_type(..., arch)`; `transcribe-quantize` reads the KV),
+  so a future family that reuses the `down_proj` spelling is not bumped
+  by accident.
 
 Small auxiliary tensors a loader reads through an F32-only `GET_F32`
 slot (sinusoidal/positional tables, learned frontend scalars, RoPE-style

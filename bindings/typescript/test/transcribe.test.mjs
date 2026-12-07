@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { modelTest, ITN_MODEL, MODEL, PNC_MODEL, jfk } from "./common.mjs";
+import { modelTest, ITN_MODEL, MODEL, PNC_MODEL, STYLE_MODEL, jfk } from "./common.mjs";
 import { TranscribeModel } from "../dist/index.js";
 
 modelTest("offline transcription returns text + detected language", MODEL, async () => {
@@ -71,6 +71,49 @@ modelTest("PNC changes the Canary prompt", PNC_MODEL, async () => {
       assert.equal(base.text, on.text);
       assert.notEqual(off.text, on.text);
       assert.equal(off.text, off.text.toLowerCase());
+    } finally {
+      s.dispose();
+    }
+  } finally {
+    m.dispose();
+  }
+});
+
+modelTest("transcriptStyle is advisory where unsupported", MODEL, async () => {
+  const m = await TranscribeModel.load(MODEL, { backend: "cpu" });
+  try {
+    if (m.supports("transcript_style")) return;
+    const s = m.createSession();
+    try {
+      await assert.rejects(
+        // @ts-expect-error exercised from JavaScript to prove runtime validation
+        () => s.run(jfk(), { transcriptStyle: "maybe" }),
+        /invalid transcriptStyle/,
+      );
+      // Like pnc/itn: a warning, then the model's default output.
+      const base = await s.run(jfk(), { timestamps: "none" });
+      const clean = await s.run(jfk(), { timestamps: "none", transcriptStyle: "clean" });
+      assert.equal(clean.text, base.text);
+    } finally {
+      s.dispose();
+    }
+  } finally {
+    m.dispose();
+  }
+});
+
+modelTest("transcriptStyle selects the cohere_v2 prompt", STYLE_MODEL, async () => {
+  const m = await TranscribeModel.load(STYLE_MODEL, { backend: "cpu" });
+  try {
+    assert.equal(m.supports("transcript_style"), true);
+    const s = m.createSession();
+    try {
+      const base = await s.run(jfk(), { language: "en", transcriptStyle: "default" });
+      const verbatim = await s.run(jfk(), { language: "en", transcriptStyle: "verbatim" });
+      const clean = await s.run(jfk(), { language: "en", transcriptStyle: "clean" });
+      // "default" resolves to "verbatim" for cohere_v2 (its reference default).
+      assert.deepEqual([base.text, base.rawText], [verbatim.text, verbatim.rawText]);
+      assert.ok(clean.text.trim().length > 0);
     } finally {
       s.dispose();
     }

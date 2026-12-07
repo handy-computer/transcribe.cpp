@@ -11,9 +11,10 @@
 // has no K-quant / IQ-quant support: conversion stays Python (checkpoint →
 // reference-dtype GGUF), every derived quant is produced here against libggml.
 //
-// The tool is intentionally family-aware in exactly one place:
-// classify_tensor(). If you change a family tensor catalog, keep this
-// policy and the loader's dtype allowlists in sync.
+// The tool is intentionally family-aware in exactly one place: the
+// policy (classify_tensor() plus the general.architecture-scoped rules
+// in resolve_target_type()). If you change a family tensor catalog,
+// keep this policy and the loader's dtype allowlists in sync.
 //
 // Output writes use gguf_write_to_file() with only_meta=false: the
 // gguf_context's tensor list owns its own ggml_context, and tensor data
@@ -269,6 +270,15 @@ int main(int argc, char ** argv) {
     const int64_t n_tensors = gguf_get_n_tensors(gguf_in);
     std::printf("input: %lld tensors\n", (long long) n_tensors);
 
+    // general.architecture scopes the family-only policy rules (see
+    // resolve_target_type). Missing or non-string = unknown family.
+    std::string arch;
+    if (const int64_t k = gguf_find_key(gguf_in, "general.architecture");
+        k >= 0 && gguf_get_kv_type(gguf_in, k) == GGUF_TYPE_STRING) {
+        arch = gguf_get_val_str(gguf_in, k);
+    }
+    std::printf("architecture: %s\n", arch.empty() ? "(unknown)" : arch.c_str());
+
     // Plan: per-tensor target type + total output buffer size.
     //
     // We need a fresh ggml_context for the output tensors that owns
@@ -304,7 +314,7 @@ int main(int argc, char ** argv) {
             return 1;
         }
         const std::string name(t->name);
-        const ggml_type   dst_type = resolve_target_type(*preset, name, t->ne[0]);
+        const ggml_type   dst_type = resolve_target_type(*preset, name, t->ne[0], arch);
 
         // ggml_row_size handles both block-quant and dense layouts.
         // For multi-row tensors the total bytes is row_size * (nrows

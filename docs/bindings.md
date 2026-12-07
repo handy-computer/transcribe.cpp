@@ -237,9 +237,10 @@ First-class high-level bindings expose every field of the generic model-load,
 session, run, and stream parameter structs. Generated/raw FFI coverage is not
 sufficient: an application must not need private binding internals to set a
 public generic option. In particular, `transcribe_run_params::pnc` and `itn`
-are typed three-state controls (`default`, `off`, `on`) and must flow through
-single-run, batch, streaming, and one-shot convenience surfaces wherever those
-surfaces exist.
+are typed three-state controls (`default`, `off`, `on`), and
+`transcript_style` is one too (`default`, `verbatim`, `clean`); all three must
+flow through single-run, batch, streaming, and one-shot convenience surfaces
+wherever those surfaces exist.
 
 Every generic option needs model-free enum/type coverage (plus direct
 materialization coverage where the binding architecture permits it) and, when a
