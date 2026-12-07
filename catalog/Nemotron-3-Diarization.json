@@ -1,0 +1,62 @@
+{
+  "schema": "transcribe-catalog-v1",
+  "variant": "Nemotron-3-Diarization",
+  "family": "nemotron3_diar",
+  "role": "diarize",
+  "display_name": "Nemotron 3 Diarization",
+  "params": 99259800,
+  "license": {
+    "spdx": "other",
+    "display": "OpenMDW License 1.1",
+    "name": "openmdw-1.1",
+    "link": "https://openmdw.ai/license/1-1/"
+  },
+  "upstream_repo": "nvidia/Nemotron-3-Diarization",
+  "upstream_commit": "f667ed7",
+  "published_repo": "handy-computer/Nemotron-3-Diarization-gguf",
+  "docs_page": "Nemotron-3-Diarization.md",
+  "languages": ["en"],
+  "language_tag_form": "bare-bcp47",
+  "long_form_strategy": "chunked-unbounded",
+  "max_audio_s": null,
+  "capabilities": {
+    "transcribe": {"supported":false},
+    "translate": {"supported":false},
+    "lang_detect": {"supported":false},
+    "timestamps": {"supported":false},
+    "streaming": {"supported":true,"verified":false},
+    "diarize": {"supported":true,"max_speakers":8,"verified":false},
+    "batching": {"supported":false}
+  },
+  "downloads": [
+    {"quant":"BF16","filename":"Nemotron-3-Diarization-BF16.gguf","size_bytes":198937312},
+    {"quant":"F16","filename":"Nemotron-3-Diarization-F16.gguf","size_bytes":200706784},
+    {"quant":"Q8_0","filename":"Nemotron-3-Diarization-Q8_0.gguf","size_bytes":108664384}
+  ],
+  "accuracy_benchmarks": [
+    {"dataset":"ami","split":"ihm-test","language":"en","backend":"cpu","quant":"BF16","metric":"der","err_pct":9.21,"ci95":[null,null],"n_utts":16,"batch_size":1,"timestamps":null,"engine_sha":"fd75f6e","measured_on":"2026-12-06"},
+    {"dataset":"ami","split":"ihm-test","language":"en","backend":"cpu","quant":"F16","metric":"der","err_pct":9.21,"ci95":[null,null],"n_utts":16,"batch_size":1,"timestamps":null,"engine_sha":"fd75f6e","measured_on":"2026-12-06"},
+    {"dataset":"ami","split":"ihm-test","language":"en","backend":"cpu","quant":"Q8_0","metric":"der","err_pct":9.22,"ci95":[null,null],"n_utts":16,"batch_size":1,"timestamps":null,"engine_sha":"fd75f6e","measured_on":"2026-12-06"},
+    {"dataset":"notsofar","split":"mhm-eval","language":"en","backend":"cpu","quant":"BF16","metric":"der","err_pct":9.85,"ci95":[null,null],"n_utts":80,"batch_size":1,"timestamps":null,"engine_sha":"fd75f6e","measured_on":"2026-12-06"},
+    {"dataset":"notsofar","split":"mhm-eval","language":"en","backend":"cpu","quant":"F16","metric":"der","err_pct":9.85,"ci95":[null,null],"n_utts":80,"batch_size":1,"timestamps":null,"engine_sha":"fd75f6e","measured_on":"2026-12-06"},
+    {"dataset":"notsofar","split":"mhm-eval","language":"en","backend":"cpu","quant":"Q8_0","metric":"der","err_pct":9.78,"ci95":[null,null],"n_utts":80,"batch_size":1,"timestamps":null,"engine_sha":"fd75f6e","measured_on":"2026-12-06"}
+  ],
+  "headline_benchmark": {
+    "dataset": "ami",
+    "split": "ihm-test",
+    "language": "en",
+    "metric": "der",
+    "batch_size": 1,
+    "timestamps": null
+  },
+  "speed_benchmarks": [
+    {"machine":"m4-max","backend":"cpu","quant":"Q8_0","sample":"dots","sample_duration_s":35.3324375,"total_ms":200.6,"xrt_compute":176.15,"wall_ms":201.1,"xrt_wall":175.72,"load_ms":31.0,"mel_ms":null,"encode_ms":200.6,"decode_ms":0.0,"engine_sha":"3972de43","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null},
+    {"machine":"m4-max","backend":"cpu","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":35.6,"xrt_compute":308.64,"wall_ms":35.9,"xrt_wall":306.82,"load_ms":31.0,"mel_ms":null,"encode_ms":35.6,"decode_ms":0.0,"engine_sha":"3972de43","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null},
+    {"machine":"m4-max","backend":"metal","quant":"Q8_0","sample":"dots","sample_duration_s":35.3324375,"total_ms":33.3,"xrt_compute":1062.62,"wall_ms":33.7,"xrt_wall":1048.59,"load_ms":22.9,"mel_ms":null,"encode_ms":33.3,"decode_ms":0.0,"engine_sha":"3972de43","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null},
+    {"machine":"m4-max","backend":"metal","quant":"Q8_0","sample":"jfk","sample_duration_s":11.0,"total_ms":10.1,"xrt_compute":1094.35,"wall_ms":10.2,"xrt_wall":1073.56,"load_ms":22.9,"mel_ms":null,"encode_ms":10.1,"decode_ms":0.0,"engine_sha":"3972de43","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"cpu","quant":"Q8_0","sample":"dots","sample_duration_s":35.3324375,"total_ms":848.2,"xrt_compute":41.66,"wall_ms":850.1,"xrt_wall":41.56,"load_ms":54.4,"mel_ms":null,"encode_ms":848.2,"decode_ms":0,"engine_sha":"9f3cad94","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"cpu","quant":"Q8_0","sample":"jfk","sample_duration_s":11,"total_ms":127.2,"xrt_compute":86.47,"wall_ms":128.5,"xrt_wall":85.6,"load_ms":54.4,"mel_ms":null,"encode_ms":127.2,"decode_ms":0,"engine_sha":"9f3cad94","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q8_0","sample":"dots","sample_duration_s":35.3324375,"total_ms":345.5,"xrt_compute":102.26,"wall_ms":348.4,"xrt_wall":101.41,"load_ms":31.8,"mel_ms":null,"encode_ms":345.5,"decode_ms":0,"engine_sha":"9f3cad94","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null},
+    {"machine":"ryzen-4750u","backend":"vulkan","quant":"Q8_0","sample":"jfk","sample_duration_s":11,"total_ms":82.6,"xrt_compute":133.11,"wall_ms":83.6,"xrt_wall":131.56,"load_ms":31.8,"mel_ms":null,"encode_ms":82.6,"decode_ms":0,"engine_sha":"9f3cad94","publication_profile":"asr-publication-v2","measured_on":"2026-12-06","thermal_gated":null}
+  ]
+}

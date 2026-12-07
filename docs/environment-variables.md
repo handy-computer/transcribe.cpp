@@ -35,6 +35,11 @@ of tests.
 | `TRANSCRIBE_NO_REPETITION_GUARD` | Turn off the stop for greedy decodes that start repeating themselves, and the trim of a repeating tail at a budget stop (see [`input-limits.md`](input-limits.md)). For byte-exact reference parity; a looping decode then runs to its budget and keeps its repeats. Read once per process. |
 | `TRANSCRIBE_DUMP_DIR=<dir>` | Enable the per-stage tensor dumper; writes `<name>.f32` + `<name>.json` per dumped tensor into `<dir>`. The basis for the numerical-comparison harness (`scripts/compare_tensors.py`). |
 | `TRANSCRIBE_PERF_DEBUG` | Print a per-stage timing breakdown to stderr (DEBUG log) on the families that profile (`cohere`, `granite`, `canary`, `canary_qwen`, `moonshine`, `moonshine_streaming`, `moss`, `qwen3_asr`, `whisper`). For whisper, a value containing `cpu` or `all` additionally prints the CPU sub-section breakdown. |
+| `TRANSCRIBE_NEMOTRON3_DIAR_PRESET=<name>` | nemotron3_diar: force the streaming operating point (`very_high_latency`, `low_latency`, `very_low_latency`, `ultra_low_latency`, or the validation-only `small`) over the `transcribe_nemotron3_diar_diarize_ext` preset. Used by `scripts/validate.py` and `scripts/diar/run_cpp_nemotron3_diar.py`. |
+| `TRANSCRIBE_NEMOTRON3_DIAR_NATIVE_BF16` | nemotron3_diar on CPU: keep the BF16 matmul weights instead of the default load-time F32 upcast. ggml-cpu then rounds activations to BF16, which flips speaker-cache selections vs the fp32 reference (see `tests/tolerances/nemotron3_diar.json`). Diagnostic. |
+| `TRANSCRIBE_NEMOTRON3_DIAR_F32_WEIGHTS` | nemotron3_diar: force the F32 weight upcast on non-CPU backends too. |
+| `TRANSCRIBE_NEMOTRON3_DIAR_COMPRESS_FROM_REF=<dir>` | nemotron3_diar, only with `TRANSCRIBE_DUMP_DIR`: take each speaker-cache compression's selected frames from the reference dumper's `compress.NNN.{topk_indices,is_disabled}.npy` in `<dir>` (validation isolation of the discontinuous top-k; set by `scripts/validate.py`). |
+| `TRANSCRIBE_NEMOTRON3_DIAR_ENCODER_DUMP` / `TRANSCRIBE_NEMOTRON3_DIAR_COMPRESS_DUMP` | nemotron3_diar, only with `TRANSCRIBE_DUMP_DIR`: dump the first streaming step's encoder-stage tensors / every speaker-cache compression (`compress.NNN.*`) for parity with the reference dumper. |
 | `TRANSCRIBE_VOXTRAL_REALTIME_STREAM_TIMING` | Print a per-component streaming wall-time breakdown at stream finalize (voxtral_realtime). |
 | `TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S=<seconds>` | Offline full-attention limit for the unified parakeet checkpoints (`parakeet-unified-en-0.6b`, `nemotron-labs-unified-asr-0.6b`), default 120. Longer clips run the `[256, 256]` local window. `0` windows every clip longer than 20.5 s. Read at each run; streaming is unaffected. |
 | `TRANSCRIBE_MOONSHINE_STREAMING_ENC_WINDOW=<frames>` | Encoder frames emitted per window by the moonshine_streaming one-shot / batch encoder (default 1024, ~20 s). Windowing bounds encoder memory; it is mathematically exact (each window carries the full sliding-window context) and float-level differences stay at the backend's reduction-order noise. Set small to exercise the windowed path on short clips. Read at each run. |
@@ -95,6 +100,7 @@ its var is unset. Convention: `TRANSCRIBE_<FAMILY>_GGUF`.
 | `TRANSCRIBE_MULTITALKER_BUNDLE_GGUF` | `parakeet_multitalker_e2e_smoke` |
 | `TRANSCRIBE_SORTFORMER_GGUF` | `sortformer_diarize_unit`, `cli_diarize_smoke` |
 | `TRANSCRIBE_ECAPA_TDNN_GGUF` | `ecapa_tdnn_real_smoke`, `cli_langid_smoke` (its real-model check) |
+| `TRANSCRIBE_NEMOTRON3_DIAR_GGUF` | `nemotron3_diar_diarize_unit` |
 | `TRANSCRIBE_COHERE_GGUF` | `cohere_real_smoke`, `cohere_e2e_smoke` |
 | `TRANSCRIBE_GRANITE5_CTC_GGUF` | `granite5_ctc_real_smoke`, `granite5_ctc_e2e_smoke` |
 | `TRANSCRIBE_WHISPER_GGUF` | `whisper_e2e_smoke`, `whisper_tokenize_parity` |

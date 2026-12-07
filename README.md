@@ -37,6 +37,7 @@ C/C++ speech-to-text inference library. Runs diverse STT model families via [GGU
 <!-- catalog:family-index role=diarize -->
 | Family | Variants | Available capabilities | Docs |
 | --- | --- | --- | --- |
+| Nemotron 3 Diarization | `Nemotron-3-Diarization` | diarize, streaming | [docs/models/Nemotron-3-Diarization.md](docs/models/Nemotron-3-Diarization.md) |
 | Streaming Sortformer Diarizer 4spk v2.1 | `diar_streaming_sortformer_4spk-v2.1` | diarize, streaming | [docs/models/diar_streaming_sortformer_4spk-v2.1.md](docs/models/diar_streaming_sortformer_4spk-v2.1.md) |
 <!-- /catalog -->
 

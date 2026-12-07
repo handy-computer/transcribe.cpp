@@ -28,5 +28,9 @@ under the Moonshine AI Community License, which requires a copy of the
 agreement and a `NOTICE` file with every redistributed copy: upload
 `files/moonshine-community-license/{LICENSE,NOTICE}` alongside their GGUFs.
 
+Nemotron-3-Diarization is under OpenMDW-1.1, which requires a copy of the
+agreement and the upstream notices with every redistributed copy: upload
+`files/openmdw-1.1/LICENSE` and `files/Nemotron-3-Diarization/NOTICE`.
+
 Re-render and re-upload whenever the catalog record changes (new WER sweep,
 re-bench, capability fix). Repos stay private until a maintainer flips them.

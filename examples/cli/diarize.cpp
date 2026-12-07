@@ -4,6 +4,7 @@
 #include "transcribe/diarize.h"
 
 #include "cli.h"
+#include "transcribe/nemotron3_diar.h"
 #include "transcribe/sortformer.h"
 
 #include <algorithm>
@@ -51,6 +52,26 @@ int sortformer_preset(const std::string & name) {
         { "very_high_latency", TRANSCRIBE_SORTFORMER_PRESET_VERY_HIGH_LATENCY },
         { "high_latency",      TRANSCRIBE_SORTFORMER_PRESET_HIGH_LATENCY      },
         { "low_latency",       TRANSCRIBE_SORTFORMER_PRESET_LOW_LATENCY       },
+    };
+
+    for (const auto & p : k_presets) {
+        if (name == p.name) {
+            return p.preset;
+        }
+    }
+    return -1;
+}
+
+// --diar-preset NAME -> transcribe_nemotron3_diar_preset; -1 when unknown.
+int nemotron3_diar_preset(const std::string & name) {
+    static const struct {
+        const char *                     name;
+        transcribe_nemotron3_diar_preset preset;
+    } k_presets[] = {
+        { "very_high_latency", TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY },
+        { "low_latency",       TRANSCRIBE_NEMOTRON3_DIAR_PRESET_LOW_LATENCY       },
+        { "very_low_latency",  TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_LOW_LATENCY  },
+        { "ultra_low_latency", TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY },
     };
 
     for (const auto & p : k_presets) {
@@ -144,21 +165,31 @@ int transcribe_cli::run_diarize_file(const cli_args &           args,
     transcribe_diarize_params_init(&dp);
     transcribe_sortformer_diarize_ext sf;
     transcribe_sortformer_diarize_ext_init(&sf);
+    transcribe_nemotron3_diar_diarize_ext n3d;
+    transcribe_nemotron3_diar_diarize_ext_init(&n3d);
     if (!args.diar_preset.empty()) {
-        if (!transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_DIARIZE_RUN,
-                                               TRANSCRIBE_EXT_KIND_SORTFORMER_DIARIZE)) {
+        const bool is_sf  = transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_DIARIZE_RUN,
+                                                              TRANSCRIBE_EXT_KIND_SORTFORMER_DIARIZE);
+        const bool is_n3d = transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_DIARIZE_RUN,
+                                                              TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE);
+        if (!is_sf && !is_n3d) {
             std::fprintf(stderr, "error: --diar-preset is not supported by this model\n");
             transcribe_model_free(model);
             return EXIT_FAILURE;
         }
-        const int preset = sortformer_preset(args.diar_preset);
+        const int preset = is_sf ? sortformer_preset(args.diar_preset) : nemotron3_diar_preset(args.diar_preset);
         if (preset < 0) {
             std::fprintf(stderr, "error: unknown --diar-preset '%s'\n", args.diar_preset.c_str());
             transcribe_model_free(model);
             return EXIT_FAILURE;
         }
-        sf.preset = static_cast<transcribe_sortformer_preset>(preset);
-        dp.family = &sf.ext;
+        if (is_sf) {
+            sf.preset = static_cast<transcribe_sortformer_preset>(preset);
+            dp.family = &sf.ext;
+        } else {
+            n3d.preset = static_cast<transcribe_nemotron3_diar_preset>(preset);
+            dp.family  = &n3d.ext;
+        }
     }
 
     transcribe_diarize_session_params sp;

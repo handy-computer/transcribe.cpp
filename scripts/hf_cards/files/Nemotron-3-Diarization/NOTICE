@@ -1,0 +1,10 @@
+Nemotron-3-Diarization by NVIDIA Corporation
+(https://huggingface.co/nvidia/Nemotron-3-Diarization), licensed under the
+OpenMDW License Agreement, version 1.1 (see LICENSE).
+
+Modifications: handy-computer converted
+https://huggingface.co/nvidia/Nemotron-3-Diarization at commit f667ed7 to GGUF
+for transcribe.cpp (https://github.com/handy-computer/transcribe.cpp).
+Conversion repackages the weights, renaming and re-laying-out tensors; the
+F16 and Q8_0 files also store them at a different numeric precision. The
+weights were not retrained or fine-tuned.

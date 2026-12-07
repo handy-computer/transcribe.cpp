@@ -66,6 +66,8 @@ Pnc = Literal["default", "off", "on"]
 Itn = Literal["default", "off", "on"]
 Diarize = Literal["default", "off", "on"]
 SortformerPreset = Literal["default", "very_high_latency", "high_latency", "low_latency"]
+Nemotron3DiarPreset = Literal["default", "very_high_latency", "low_latency",
+                              "very_low_latency", "ultra_low_latency"]
 CommitPolicy = Literal["auto", "on_finalize", "stable_prefix"]
 Feature = Literal[
     "initial_prompt", "temperature_fallback", "long_form",
@@ -109,11 +111,13 @@ __all__ = [
     "ParakeetStreamOptions",
     "ParakeetBufferedStreamOptions",
     "SortformerDiarizeOptions",
+    "Nemotron3DiarDiarizeOptions",
     "DiarizeStream",
     "DiarizeUpdate",
     "VoxtralRealtimeStreamOptions",
     "Backend",
     "SortformerPreset",
+    "Nemotron3DiarPreset",
     "KVType",
     "Task",
     "Timestamps",
@@ -1061,6 +1065,40 @@ class SortformerDiarizeOptions(FamilyExtension):
     def __init__(self, *, preset: SortformerPreset | None = None):
         if preset is not None and preset not in self._presets:
             raise ValueError(f"unknown sortformer preset {preset!r}; "
+                             f"expected one of {sorted(self._presets)}")
+        self.preset = preset
+
+    def _apply(self, ext) -> None:
+        if self.preset is not None:
+            ext.preset = self._presets[self.preset]
+
+
+class Nemotron3DiarDiarizeOptions(FamilyExtension):
+    """Nemotron-3-Diarization operating-point options for
+    ``DiarizeSession.run()`` (diarize-run slot).
+
+    ``preset`` picks the model card's latency / accuracy bundle:
+    ``"very_high_latency"`` (30.4 s, the offline point; also ``"default"``),
+    ``"low_latency"`` (1.04 s), ``"very_low_latency"`` (0.64 s),
+    ``"ultra_low_latency"`` (0.32 s). Smaller chunks cost more compute per
+    audio second."""
+
+    _slot = "diarize_run"
+    _kind = _generated.TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE
+    _struct = _generated.transcribe_nemotron3_diar_diarize_ext
+    _init = "transcribe_nemotron3_diar_diarize_ext_init"
+
+    _presets = {
+        "default": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_DEFAULT,
+        "very_high_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY,
+        "low_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_LOW_LATENCY,
+        "very_low_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_LOW_LATENCY,
+        "ultra_low_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY,
+    }
+
+    def __init__(self, *, preset: Nemotron3DiarPreset | None = None):
+        if preset is not None and preset not in self._presets:
+            raise ValueError(f"unknown nemotron3_diar preset {preset!r}; "
                              f"expected one of {sorted(self._presets)}")
         self.preset = preset
 

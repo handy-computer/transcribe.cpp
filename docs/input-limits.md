@@ -71,6 +71,15 @@ LSTM state) rather than a growing KV, so it is unbounded. Sortformer streams
 fixed-size chunks through a constant-size speaker cache and FIFO. These
 families do not need and do not have a length gate.
 
+nemotron3_diar (Nemotron-3-Diarization, DIARIZE role) is also unbounded: no
+length cap, and a diarize session has no context size to lower. Every streaming step re-encodes a bounded window: speaker
+cache + FIFO + chunk + lookahead (at most 264 + 264 + 13 = 541 encoder frames at
+`low_latency`; 264 + 40 + 380 = 684 at `very_high_latency`), so per-step compute
+and graph memory are constant in audio length. Only the stored mel and the
+10 ms output probabilities (8 floats per 10 ms, ~11.5 MB per hour) grow with the
+input. `transcribe_diarize_run` on input shorter than one hop (160 samples)
+returns `TRANSCRIBE_OK` with an empty result (0 frames, no speaker rows), matching NeMo's floor(n / 160) framing.
+
 ### 2. Hard context cap — reject up front
 
 | Families | Limit source | Behavior |

@@ -112,7 +112,7 @@ struct cli_args {
     std::vector<std::string> langid_allow;
     int                      langid_top = 0;
 
-    // --diar-preset NAME (sortformer preset); empty = model default.
+    // --diar-preset NAME (sortformer / nemotron3_diar preset); empty = model default.
     std::string diar_preset;
 
     // VAD role. --vad-threshold overrides transcribe_vad_params::threshold

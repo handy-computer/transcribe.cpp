@@ -103,6 +103,7 @@ def dataset_spec(row: dict) -> str:
 DATASET_LABELS = {
     ("librispeech", "test-clean"): "LibriSpeech test-clean",
     ("ami", "ihm-test"): "AMI IHM test",
+    ("notsofar", "mhm-eval"): "NOTSOFAR eval MHM",
     ("smart-turn-data-v3.2", "test"): "Pipecat Smart Turn v3.2 test",
 }
 
