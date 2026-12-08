@@ -23,12 +23,14 @@ namespace {
 
 namespace conf = transcribe::conformer;
 
-// Depthwise dispatch policy: direct ggml_conv_2d_dw_direct on Vulkan/CUDA
-// (native kernels), im2col + mul_mat on Metal/CPU. See the ConvPolicy
-// comment in conformer.h for why the two dw sites share one detect result.
+// Depthwise dispatch policy: direct ggml_conv_2d_dw_direct on Vulkan/CUDA/CPU
+// (native kernels; avoids single-threaded IC=1 im2col_f32 on CPU), im2col + mul_mat
+// on Metal. See the ConvPolicy comment in conformer.h for why the two dw sites
+// share one detect result.
 bool detect_direct_dw(const char * backend) {
     const bool backend_default =
-        backend != nullptr && (std::strstr(backend, "Vulkan") != nullptr || std::strstr(backend, "CUDA") != nullptr);
+        backend != nullptr && (std::strstr(backend, "Vulkan") != nullptr || std::strstr(backend, "CUDA") != nullptr ||
+                               std::strstr(backend, "CPU") != nullptr);
     return conf::resolve_conv_direct("TRANSCRIBE_CONV_DIRECT_DW", "TRANSCRIBE_CONV_NO_DIRECT_DW", backend_default);
 }
 
