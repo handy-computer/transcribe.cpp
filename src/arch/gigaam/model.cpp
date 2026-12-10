@@ -465,7 +465,7 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
             transcribe::debug::dump_tensor(nm, eb.dumps.last_block_out, "encoder.block.last");
         }
         for (size_t s = 0; s < eb.dumps.zap_stage_outs.size(); ++s) {
-            char nm[32];
+            char nm[48];
             std::snprintf(nm, sizeof(nm), "enc.stage.%zu.out", s);
             transcribe::debug::dump_tensor(nm, eb.dumps.zap_stage_outs[s], "encoder.stage");
         }
