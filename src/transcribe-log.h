@@ -20,7 +20,9 @@ namespace transcribe {
 // none is installed the rendered line is written to stderr with a
 // trailing newline, matching transcribe_print_timings' fallback.
 void log_msg(transcribe_log_level level, const char * fmt, ...)
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__MINGW32__) && !defined(__clang__)
+    __attribute__((format(gnu_printf, 2, 3)))
+#elif defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 2, 3)))
 #endif
     ;
