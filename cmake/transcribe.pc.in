@@ -1,0 +1,11 @@
+prefix=@_pc_prefix@
+exec_prefix=${prefix}
+includedir=@_pc_includedir@
+libdir=@_pc_libdir@
+
+Name: transcribe
+Description: transcribe.cpp speech-to-text C library
+URL: https://github.com/handy-computer/transcribe.cpp
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir}@_pc_cflags@
+Libs: -L${libdir}@_pc_libs@
