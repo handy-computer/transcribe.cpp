@@ -140,6 +140,31 @@ Downloads, WER, speed and the reproduction commands are on the
 [family doc](../porting/families/gigaam.md#gigaam-v4-e2e-rnnt) has the
 validation results.
 
+### Streaming
+
+A v4 GGUF that carries the checkpoint's `cfg.streaming` block supports
+native streaming through `transcribe_stream_begin`,
+`transcribe_stream_feed` and `transcribe_stream_finalize` (16 kHz mono
+float32 PCM). The converter writes that block; GGUFs converted before it
+existed, and every v3 variant, stay offline.
+
+The encoder follows the reference's stateful stream: audio is processed in
+chunks of the checkpoint's future context (160, 320 or 640 ms; the runtime
+uses the smallest preset by default), each frame attends to the last 32 frames of the
+left context, and the attention, convolution and RNN-T decoder states are
+carried across chunks. Text grows as chunks are decoded. With the default policy
+(`TRANSCRIBE_STREAM_COMMIT_AUTO`), `committed_text` grows only with the
+stable prefix, the part that has stopped changing between feeds. Set
+`TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE` to hold the whole transcript back
+until finalize.
+
+The model caches hold the left context plus one chunk, so they stay the
+same size for any stream length. The transcript is the only state that
+grows. Audio shorter than one chunk is emitted by `finalize`.
+
+The streamed transcript matches the reference `GigaAMStreaming` at all
+three presets on the sample audio used for the port's validation.
+
 ## GigaAM Multilingual-v2 E2E RNN-T
 
 `gigaam-multilingual-v2-e2e-rnnt` is the `e2e` head of
@@ -198,11 +223,15 @@ All GigaAM-v3 variants support:
 - **Token-level timestamps** at the encoder frame rate (40 ms
   granularity).
 
-What's not supported (consistent across the family): translation, real-time
-streaming, VAD, speaker diarization, languages other than Russian.
-Long-form input is windowed internally rather than through upstream's
-`transcribe_longform` PyAnnote-VAD chunking. See the family doc for the full
-runtime contract.
+What v3 does not support: translation, VAD, speaker diarization, languages
+other than Russian, and streaming. v4 adds English and streaming;
+translation, VAD and diarization are still out of scope. Long-form input is
+windowed internally rather than through upstream's `transcribe_longform`
+PyAnnote-VAD chunking. See the family doc for the full runtime contract.
+
+A `gigaam-v4-e2e-rnnt` GGUF converted with the checkpoint's streaming
+config runs the reference's stateful encoder and decodes each chunk as it
+arrives. See [Streaming](#streaming) below.
 
 `gigaam-multilingual-large-ctc` has the same capabilities and gaps, except
 that it transcribes the five languages listed in
