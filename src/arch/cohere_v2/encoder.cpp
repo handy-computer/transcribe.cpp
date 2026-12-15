@@ -374,14 +374,28 @@ EncoderGraph build_encoder_graph(ggml_context * ctx, const Weights & w, const HP
             if (eg.conv_mask != nullptr) {
                 c = ggml_mul(ctx, c, eg.conv_mask);                       // masked_fill of the padding frame
             }
-            // Depthwise conv1d (k, pad (k-1)/2, groups = d) as ssm_conv over the
-            // time-major, zero-padded input: out[c, t] = sum_j xpad[t + j, c] * w[c, j].
+            // Depthwise conv1d (k, pad (k-1)/2, groups = d).
             const int     kp = (hp.enc_conv_kernel - 1) / 2;
-            ggml_tensor * ct = ggml_cont(ctx, ggml_transpose(ctx, c));  // [T, d]
-            ct               = ggml_pad_ext(ctx, ct, kp, kp, 0, 0, 0, 0, 0, 0);
-            ct               = ggml_reshape_3d(ctx, ct, T + 2 * kp, d, 1);
-            ggml_tensor * y  = ggml_ssm_conv(ctx, ct, ggml_reshape_2d(ctx, b.conv_dw_w, hp.enc_conv_kernel, d));
-            y                = ggml_reshape_2d(ctx, y, d, T);
+            ggml_tensor * y  = nullptr;
+            if (cfg.metal) {
+                // Metal: ggml's direct depthwise op on the channel-fastest
+                // frames, [d, T] seen as a CWHN image (W = time, H = 1), so no
+                // transpose or pad copies. Same taps summed in the same order
+                // as ssm_conv; the padding taps are skipped instead of added
+                // as zeros.
+                ggml_tensor * img = ggml_permute(ctx, ggml_reshape_4d(ctx, c, d, T, 1, 1), 2, 0, 1, 3);  // [T, 1, d, 1]
+                y = ggml_conv_2d_dw_direct(ctx, ggml_reshape_4d(ctx, b.conv_dw_w, hp.enc_conv_kernel, 1, 1, d), img, 1,
+                                           1, kp, 0, 1, 1);
+                y = ggml_reshape_2d(ctx, ggml_permute(ctx, y, 1, 2, 0, 3), d, T);  // [d, T]
+            } else {
+                // ssm_conv over the time-major, zero-padded input:
+                // out[c, t] = sum_j xpad[t + j, c] * w[c, j].
+                ggml_tensor * ct = ggml_cont(ctx, ggml_transpose(ctx, c));  // [T, d]
+                ct               = ggml_pad_ext(ctx, ct, kp, kp, 0, 0, 0, 0, 0, 0);
+                ct               = ggml_reshape_3d(ctx, ct, T + 2 * kp, d, 1);
+                y                = ggml_ssm_conv(ctx, ct, ggml_reshape_2d(ctx, b.conv_dw_w, hp.enc_conv_kernel, d));
+                y                = ggml_reshape_2d(ctx, y, d, T);
+            }
             if (b.conv_dw_b != nullptr) {
                 y = ggml_add(ctx, y, b.conv_dw_b);
             }
