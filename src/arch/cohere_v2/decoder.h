@@ -72,6 +72,16 @@ struct DecodeOptions {
     // every stream's n_past + 1 and rebuilds the step graph when it grows; the
     // rows past n_past are masked, so only the reduction length changes.
     int  static_window = 0;
+
+    // static_kv graphs: chain this many greedy steps in one graph (Metal
+    // only, see model.cpp). Step j embeds step j - 1's argmax on the device,
+    // runs at position n_past + j and writes its cache row; each step is the
+    // single-step graph with the same window, so the tokens are the same as
+    // n_steps separate computes.
+    int              unroll = 1;
+    // Per-step windows for unrolled graphs (static_window when empty), so
+    // that each step reduces over the window a single step would.
+    std::vector<int> step_windows;
 };
 
 struct DecodeGraph {
@@ -83,11 +93,14 @@ struct DecodeGraph {
     ggml_tensor * logits      = nullptr;  // [vocab, n_tok * B]
     ggml_tensor * argmax      = nullptr;  // [n_tok * B] i32
 
-    // static_kv graphs: the RoPE positions (i32 [B]) and, per stream, the K
-    // row index (i64 [1]), the V element indices (i64 [hd * n_kv_heads]) and
-    // the self-attention mask [n_ctx, 1].
+    // static_kv graphs: the RoPE positions (i32 [B * unroll]) and, per step
+    // and stream (index step * B + stream), the K row index (i64 [1]), the V
+    // element indices (i64 [hd * n_kv_heads]) and the self-attention mask
+    // [window, 1].
     ggml_tensor *              rope_pos = nullptr;
     std::vector<ggml_tensor *> k_idx, v_idx, kv_mask;
+    // Every step's argmax ([B] i32 each; the last one is `argmax`).
+    std::vector<ggml_tensor *> step_argmax;
 
     std::vector<std::pair<std::string, ggml_tensor *>> dumps;
 };
@@ -106,8 +119,8 @@ void fill_decode_inputs(const DecodeGraph &            dg,
                         int                            n_tok,
                         const std::vector<int32_t> &   tokens);
 
-// static_kv graphs: tokens, RoPE positions (each stream's n_past), the cache
-// write indices and the masks.
+// static_kv graphs: tokens, RoPE positions (each stream's n_past + step), the
+// cache write indices and the masks of every unrolled step.
 void fill_static_step_inputs(const DecodeGraph &            dg,
                              const HParams &                hp,
                              const std::vector<DecStream> & streams,
