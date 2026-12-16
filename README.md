@@ -161,6 +161,12 @@ cmake -B build -DTRANSCRIBE_BUILD_TOOLS=ON
 cmake --build build
 ```
 
+To install the library and headers to `/usr/local`:
+
+```bash
+sudo make install -C build
+```
+
 ## Models
 
 Pre-built GGUFs for all supported models are hosted on Hugging Face under
