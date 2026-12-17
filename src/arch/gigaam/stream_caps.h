@@ -39,9 +39,7 @@ bool stream_graph_supported(const GigaamHParams & hp, int32_t runtime_version = 
 // a streaming claim (stt.capability.streaming=true, or the graph-version KV
 // the converter writes with stt.capability.streaming=false so that runtimes
 // without this guard keep the file offline) and a supported graph.
-bool stream_capability(const GigaamHParams & hp,
-                       bool                  capability_kv,
-                       int32_t               runtime_version = kMl2StreamGraphVersion);
+bool stream_capability(const GigaamHParams & hp, bool capability_kv, int32_t runtime_version = kMl2StreamGraphVersion);
 
 // Index into hp.stream_future_context_ms of the preset to stream with.
 // `requested` (TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS) wins when it names an

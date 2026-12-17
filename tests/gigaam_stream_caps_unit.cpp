@@ -101,7 +101,7 @@ void clear_log() {
 transcribe_model * load(const char * name) {
     transcribe_model_load_params lp;
     transcribe_model_load_params_init(&lp);
-    lp.backend               = TRANSCRIBE_BACKEND_CPU;
+    lp.backend                 = TRANSCRIBE_BACKEND_CPU;
     transcribe_model *      m  = nullptr;
     const transcribe_status st = transcribe_model_load_file(fixture_path(name).c_str(), &lp, &m);
     if (st != TRANSCRIBE_OK || m == nullptr) {
