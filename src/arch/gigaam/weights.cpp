@@ -607,6 +607,45 @@ transcribe_status read_gigaam_hparams(const gguf_context * gguf, GigaamHParams &
         }
     }
 
+    // Optional streaming extras: the default preset and the Multilingual-v2
+    // graph version the file needs (stream_caps.h). Both only make sense next
+    // to the streaming config, and the default must be one of its presets.
+    {
+        uint32_t       default_ms = 0;
+        uint32_t       version    = 0;
+        const KvResult default_kv = read_uint32_kv(gguf, "stt.gigaam.streaming.default_context_ms", default_ms);
+        const KvResult version_kv = read_uint32_kv(gguf, "stt.gigaam.streaming.ml2_graph_version", version);
+        if (default_kv == KvResult::BadType || version_kv == KvResult::BadType) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "gigaam: stt.gigaam.streaming.default_context_ms and ml2_graph_version must be uint32");
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        if ((default_kv == KvResult::Ok || version_kv == KvResult::Ok) && !hp.has_streaming()) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "gigaam: stt.gigaam.streaming.default_context_ms/ml2_graph_version need the streaming config");
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        if (default_kv == KvResult::Ok) {
+            const auto & futures = hp.stream_future_context_ms;
+            if (std::find(futures.begin(), futures.end(), static_cast<int64_t>(default_ms)) == futures.end()) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                        "gigaam: stt.gigaam.streaming.default_context_ms is %u, not an advertised "
+                        "future_context_ms preset",
+                        default_ms);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            hp.stream_default_context_ms = static_cast<int32_t>(default_ms);
+        }
+        if (version_kv == KvResult::Ok) {
+            if (version == 0 || version > 1000) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                        "gigaam: stt.gigaam.streaming.ml2_graph_version is %u, expected 1..1000", version);
+                return TRANSCRIBE_ERR_GGUF;
+            }
+            hp.stream_ml2_graph_version = static_cast<int32_t>(version);
+        }
+    }
+
     return TRANSCRIBE_OK;
 }
 

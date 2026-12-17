@@ -143,6 +143,7 @@ add_library(transcribe
     arch/gigaam/decoder.cpp
     arch/gigaam/mel.cpp
     arch/gigaam/stream.cpp
+    arch/gigaam/stream_caps.cpp
     arch/granite/model.cpp
     arch/granite/diarize.cpp
     arch/granite/capabilities.cpp

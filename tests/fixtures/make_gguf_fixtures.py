@@ -882,6 +882,14 @@ def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[byte
         _pack_kv_uint32("stt.gigaam.streaming.frame_ms", hp["stream_frame_ms"]),
         _pack_kv_array_int32("stt.gigaam.streaming.future_context_ms", hp["stream_future_context_ms"]),
         _pack_kv_array_int32("stt.gigaam.streaming.left_context", hp["stream_left_context"]),
+    ]
+    # Optional streaming extras (stream_caps.h): the default preset and the
+    # Multilingual-v2 graph version the file needs.
+    if "stream_default_context_ms" in hp:
+        kvs.append(_pack_kv_uint32("stt.gigaam.streaming.default_context_ms", hp["stream_default_context_ms"]))
+    if "stream_ml2_graph_version" in hp:
+        kvs.append(_pack_kv_uint32("stt.gigaam.streaming.ml2_graph_version", hp["stream_ml2_graph_version"]))
+    kvs += [
         _pack_kv_uint32("stt.gigaam.predictor.hidden", hp["pred_hidden"]),
         _pack_kv_uint32("stt.gigaam.predictor.n_layers", hp["pred_n_layers"]),
         _pack_kv_uint32("stt.gigaam.predictor.vocab", hp["vocab"]),
@@ -1063,7 +1071,26 @@ GIGAAM_V4_MUTANTS: list[tuple[str, dict, str | None]] = [
     # weight arrays, more than one would be silently ignored.
     ("pred_zero_layers", {**GIGAAM_V4_HP, "pred_n_layers": 0}, None),
     ("pred_two_layers", {**GIGAAM_V4_HP, "pred_n_layers": 2}, None),
+    # Streaming extras: a default that is not an advertised preset, and a
+    # graph version of 0 (the KV is 1-based; absent means "none written").
+    ("stream_default_not_advertised", {**GIGAAM_V4_HP, "stream_default_context_ms": 480}, None),
+    ("stream_ml2_graph_version_zero", {**GIGAAM_V4_HP, "stream_ml2_graph_version": 0}, None),
 ]
+
+# What scripts/convert-gigaam-v4.py writes for Multilingual-v2 since the
+# streaming guard: the streaming config, stt.capability.streaming=false (so a
+# runtime without the guard keeps it offline), graph version 1 and a 640 ms
+# default. arch_gigaam_multilingual_v2_minimal.gguf is the older shape
+# (capability true, no version KV). transcribe_gigaam_stream_caps_unit pins
+# both, plus a v4 file with its own default preset.
+GIGAAM_ML2_STREAM_HP = {
+    **GIGAAM_V4_HP,
+    "language_codes": ["kk", "hy"],
+    "capability_streaming": False,
+    "stream_ml2_graph_version": 1,
+    "stream_default_context_ms": 640,
+}
+GIGAAM_V4_DEFAULT_CTX_HP = {**GIGAAM_V4_HP, "stream_default_context_ms": 320}
 
 
 def _gigaam_v4_gguf(hp: dict, tokenizer_kv: list[bytes], short_array: str | None = None) -> bytes:
@@ -1075,7 +1102,7 @@ def _gigaam_v4_gguf(hp: dict, tokenizer_kv: list[bytes], short_array: str | None
             _pack_kv_string("stt.variant", "gigaam-v4-toy-rnnt"),
             _pack_kv_bool("stt.capability.translate", False),
             _pack_kv_bool("stt.capability.lang_detect", False),
-            _pack_kv_bool("stt.capability.streaming", True),
+            _pack_kv_bool("stt.capability.streaming", hp.get("capability_streaming", True)),
             _pack_kv_array_string("general.languages", hp.get("language_codes", ["ru", "en"])),
             *tokenizer_kv,
             *_gigaam_v4_hparams_kv(hp, short_array),
@@ -2889,6 +2916,10 @@ def emit_fixtures(out_dir: Path) -> None:
     for suffix, codes in (("minimal", ["kk", "hy"]), ("duplicate", ["kk", "kk"])):
         _write(out_dir / f"arch_gigaam_multilingual_v2_{suffix}.gguf",
                _gigaam_v4_gguf({**GIGAAM_V4_HP, "language_codes": codes}, gigaam_v4_tokenizer_kv))
+    _write(out_dir / "arch_gigaam_multilingual_v2_stream.gguf",
+           _gigaam_v4_gguf(GIGAAM_ML2_STREAM_HP, gigaam_v4_tokenizer_kv))
+    _write(out_dir / "arch_gigaam_v4_default_ctx.gguf",
+           _gigaam_v4_gguf(GIGAAM_V4_DEFAULT_CTX_HP, gigaam_v4_tokenizer_kv))
     for suffix, hp, short_array in GIGAAM_V4_MUTANTS:
         _write(out_dir / f"arch_gigaam_v4_bad_{suffix}.gguf",
                _gigaam_v4_gguf(hp, gigaam_v4_tokenizer_kv, short_array))

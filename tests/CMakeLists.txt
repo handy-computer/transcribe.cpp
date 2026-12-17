@@ -660,6 +660,10 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_frontend_win_gt_fft.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_pred_zero_layers.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_pred_two_layers.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_default_not_advertised.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_ml2_graph_version_zero.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_stream.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_default_ctx.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_qwen3_asr_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_q8_0.gguf
@@ -971,6 +975,32 @@ if(TRANSCRIBE_UV)
     add_test(NAME transcribe_gigaam_smoke
         COMMAND transcribe_gigaam_smoke)
     set_tests_properties(transcribe_gigaam_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+endif()
+
+# -----------------------------------------------------------------------------
+# GigaAM streaming capability guard (Multilingual-v2 graph version) and the
+# GGUF default context preset
+# -----------------------------------------------------------------------------
+
+if(TRANSCRIBE_UV)
+    add_executable(transcribe_gigaam_stream_caps_unit
+        gigaam_stream_caps_unit.cpp)
+
+    target_link_libraries(transcribe_gigaam_stream_caps_unit PRIVATE transcribe ggml)
+
+    target_include_directories(transcribe_gigaam_stream_caps_unit PRIVATE
+        ${CMAKE_SOURCE_DIR}/src)
+
+    target_compile_definitions(transcribe_gigaam_stream_caps_unit PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+
+    transcribe_apply_warnings(transcribe_gigaam_stream_caps_unit)
+    add_dependencies(transcribe_gigaam_stream_caps_unit fixtures)
+
+    add_test(NAME transcribe_gigaam_stream_caps_unit
+        COMMAND transcribe_gigaam_stream_caps_unit)
+    set_tests_properties(transcribe_gigaam_stream_caps_unit PROPERTIES
         SKIP_RETURN_CODE 77)
 endif()
 
