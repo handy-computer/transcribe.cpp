@@ -102,10 +102,11 @@ struct BlockView {
 };
 
 // Per-family conv dispatch policy. direct_pw is shared (detect_direct_pw is
-// the same for every family today). The pre-encode conv0 and depthwise sites
-// have separate direct-op controls because their shapes and backend tradeoffs
-// differ from the block convolutions. Defaults keep the established im2col
-// paths except for direct_pw; families opt into direct pre-encode ops.
+// the same for every family today) and covers the block and pre-encode
+// pointwise convs. The pre-encode conv0 and depthwise sites have separate
+// direct-op controls because their shapes and backend tradeoffs differ from
+// the block convolutions. Defaults keep the established im2col paths except
+// for direct_pw; families opt into direct pre-encode ops.
 struct ConvPolicy {
     bool direct_pw                  = true;
     bool direct_conv0_in_pre_encode = false;
@@ -126,8 +127,8 @@ struct ConvPolicy {
     // strided conv as the reference does. Stage 1 is the same either way.
     bool pre_encode_mask_after_stride = false;
 
-    // Run the pre_encode pointwise convs (conv3, conv6) via conv_2d_f32.
-    // Other variants were validated on the F16 im2col and keep it.
+    // Run the pre_encode pointwise convs (conv3, conv6) on F32 activations.
+    // Other variants were validated on F16 activations and keep them.
     bool pre_encode_f32_pointwise = false;
 };
 
@@ -143,7 +144,7 @@ bool resolve_conv_direct(const char * direct_env, const char * no_direct_env, bo
 // Env overrides: TRANSCRIBE_CONV_NO_DIRECT_PW forces im2col,
 // TRANSCRIBE_CONV_DIRECT_PW forces direct. Vulkan defaults to im2col: on
 // AMD Renoir, im2col + mul_mat measured ~200 ms/encode faster than direct for
-// f32 weights. Metal and CPU prefer direct.
+// f32 weights (block convs). Metal and CPU prefer direct.
 bool detect_direct_pw(const char * backend);
 
 // Scalar knobs for the block forward. All fields required except the
