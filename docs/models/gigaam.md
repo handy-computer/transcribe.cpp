@@ -165,6 +165,28 @@ grows. Audio shorter than one chunk is emitted by `finalize`.
 The streamed transcript matches the reference `GigaAMStreaming` at all
 three presets on the sample audio used for the port's validation.
 
+Which text to show: greedy RNN-T streaming never revises a token, so
+`full_text` (`transcribe_full_text`, Rust `StreamText::full`) only grows and
+is the reference's concatenated per-packet output. `committed_text` is
+derived from it by the commit policy; GigaAM has no native commit rule, so
+`TRANSCRIBE_STREAM_COMMIT_AUTO` uses generic text agreement and
+`committed_text` trails `full_text` by a few feeds. A live caption should
+show `full_text`.
+
+#### Multilingual-v2
+
+A `gigaam-multilingual-v2-e2e-rnnt` GGUF streams through the same API when
+the converter marked it streamable. The chunked encoder then uses the
+model's SwishR/SwishL activations, applies the language FiLM after every
+fourth layer and the late language fusion after the final norm, exactly as
+the offline graph does, and decodes with the checkpoint's
+`max_symbols_per_step` (3). The language comes from `run_params.language`
+at `transcribe_stream_begin` and holds for the whole stream: a code
+(`nl`), `auto` (or no hint) for the model's language-agnostic slot, or a
+`-`-joined mix such as `ru-en` (equal weights; `kz` is an alias of `kk`),
+as the reference's `LanguageEmbedding` parses it. The same hints work for
+offline runs.
+
 ## GigaAM Multilingual-v2 E2E RNN-T
 
 `gigaam-multilingual-v2-e2e-rnnt` is the `e2e` head of
@@ -173,8 +195,9 @@ It transcribes 21 languages into cased, punctuated text, from Russian and
 English to Kazakh, Georgian and Tatar. The encoder is a larger version of
 v4's Zapformer, conditioned on a language embedding. Pass `--language kk`
 to select a language, or leave it out to let the model choose. On FLEURS
-both give the same accuracy. The checkpoint's `raw` head and streaming
-modes are not converted.
+both give the same accuracy. The checkpoint's `raw` head is not
+converted. Streaming (160, 320 and 640 ms) is described under
+[Streaming](#multilingual-v2).
 
 Downloads, WER, speed and the reproduction commands are on the
 [model page](gigaam-multilingual-v2-e2e-rnnt.md). The
