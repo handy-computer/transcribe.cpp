@@ -54,6 +54,35 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
                                      std::vector<int> &         out_tokens,
                                      std::vector<int> &         out_frames);
 
+// Decoder state carried across streaming feeds: the predictor LSTM state and
+// whether the stream has emitted anything yet. `frame_offset` is the absolute
+// index of the first frame in the buffer handed to the next call, so emitted
+// token frames stay relative to the utterance.
+struct RnntDecodeState {
+    std::vector<float> h;                    // [pred_hidden]
+    std::vector<float> c;                    // [pred_hidden]
+    bool               fresh        = true;  // no token emitted yet: zero predictor input
+    // Last token this stream emitted, i.e. the next predictor input. Kept here
+    // rather than read back from out_tokens so a resumed stream does not have
+    // to re-pass the whole token list.
+    int                prev_token   = 0;
+    int                frame_offset = 0;
+};
+
+// Streaming RNN-T greedy decode. Continues `state` over `encoded`
+// ([T_enc * d_model], T-major) and appends the tokens it emits to
+// `out_tokens`, with their utterance-relative frames appended to
+// `out_frames`. Equivalent to one `decode_rnnt_greedy` call over the
+// concatenated buffers when the caller feeds the chunks in order.
+transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+                                     const GigaamHParams &      hp,
+                                     const float *              encoded,
+                                     int                        T_enc,
+                                     int                        max_symbols_per_step,
+                                     RnntDecodeState &          state,
+                                     std::vector<int> &         out_tokens,
+                                     std::vector<int> &         out_frames);
+
 // CTC greedy decode. `encoded` matches the RNN-T layout
 // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
 // per-frame linear projection (logits = W @ frame + b), followed by

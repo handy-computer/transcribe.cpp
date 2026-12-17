@@ -11,6 +11,7 @@
 
 #include "decoder.h"
 #include "mel.h"
+#include "stream.h"
 #include "transcribe-backend.h"
 #include "transcribe-load-common.h"
 #include "transcribe-model.h"
@@ -57,6 +58,11 @@ struct GigaamModel final : public transcribe_model {
     // (CTC variants). Populated at load() time.
     HostDecoderWeights host_decoder;
 
+    // Host copy of lang.embed, row-major [n_slots, language_dim] (row 0 =
+    // auto). Empty for models without language conditioning. The encoder
+    // graphs take the mixed embedding as an input (see language.h).
+    std::vector<float> language_table;
+
     GigaamModel() = default;
     ~GigaamModel() override;
 
@@ -65,6 +71,38 @@ struct GigaamModel final : public transcribe_model {
 
 // Concrete context. One scheduler + compute_ctx lifecycle per context,
 // mirroring parakeet.
+// Streaming state: the chunked Zapformer encoder, the frontend mel buffer
+// (row-major [n_mels, mel_frames]) and the per-layer cache mirrors. The
+// caches are graph inputs/outputs; this struct holds the host copies carried
+// from one feed to the next.
+struct GigaamStreamState {
+    bool          active = false;
+    StreamContext geom{};
+    int64_t       position         = 0;  // frontend frames fed
+    int64_t       samples_received = 0;
+    int64_t       n_feeds          = 0;  // encoder feeds run (debug dump numbering)
+
+    std::vector<float> pcm_tail;         // samples not yet turned into mel frames
+    StreamMelBuffer    mel;              // pending mel frames, band-major
+
+    std::vector<float> fe_cache[4];
+
+    struct LayerCache {
+        std::vector<float> query, value, mean, conv;
+    };
+
+    std::vector<LayerCache> layers;
+
+    // Language embedding for the whole stream ([language_dim]; empty when
+    // the model is not language-conditioned), set by stream_begin from
+    // run_params.language.
+    std::vector<float> language;
+
+    RnntDecodeState  dec;
+    std::vector<int> tokens;
+    std::vector<int> frames;
+};
+
 struct GigaamSession final : public transcribe_session {
     ggml_tensor * encoder_out = nullptr;
 
@@ -72,6 +110,8 @@ struct GigaamSession final : public transcribe_session {
     std::vector<float> pos_buf;  // cos/sin rotary PE bank, host scratch
     std::vector<float> mel_win;  // windowed encode: one window's mel slice
     std::vector<float> enc_host;
+
+    GigaamStreamState stream;
 
     GigaamSession() = default;
     ~GigaamSession() override;

@@ -140,6 +140,78 @@ Downloads, WER, speed and the reproduction commands are on the
 [family doc](../porting/families/gigaam.md#gigaam-v4-e2e-rnnt) has the
 validation results.
 
+### Streaming
+
+A v4 GGUF that carries the checkpoint's `cfg.streaming` block supports
+native streaming through `transcribe_stream_begin`,
+`transcribe_stream_feed` and `transcribe_stream_finalize` (16 kHz mono
+float32 PCM). The converter writes that block; GGUFs converted before it
+existed, and every v3 variant, stay offline.
+
+The encoder follows the reference's stateful stream: audio is processed in
+chunks of the checkpoint's future context (160, 320 or 640 ms; the runtime
+uses the smallest preset by default), each frame attends to the last 32 frames of the
+left context, and the attention, convolution and RNN-T decoder states are
+carried across chunks. Text grows as chunks are decoded. With the default policy
+(`TRANSCRIBE_STREAM_COMMIT_AUTO`), `committed_text` grows only with the
+stable prefix, the part that has stopped changing between feeds. Set
+`TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE` to hold the whole transcript back
+until finalize.
+
+The model caches hold the left context plus one chunk, so they stay the
+same size for any stream length. The transcript is the only state that
+grows. Audio shorter than one chunk is emitted by `finalize`.
+
+The streamed transcript matches the reference `GigaAMStreaming` at all
+three presets on the sample audio used for the port's validation.
+
+Which text to show: greedy RNN-T streaming never revises a token, so
+`full_text` (`transcribe_full_text`, Rust `StreamText::full`) only grows and
+is the reference's concatenated per-packet output. `committed_text` is
+derived from it by the commit policy; GigaAM has no native commit rule, so
+`TRANSCRIBE_STREAM_COMMIT_AUTO` uses generic text agreement and
+`committed_text` trails `full_text` by a few feeds. A live caption should
+show `full_text`.
+
+#### Multilingual-v2
+
+A `gigaam-multilingual-v2-e2e-rnnt` GGUF streams through the same API when
+the converter marked it streamable. The chunked encoder then uses the
+model's SwishR/SwishL activations, applies the language FiLM after every
+fourth layer and the late language fusion after the final norm, exactly as
+the offline graph does, and decodes with the checkpoint's
+`max_symbols_per_step` (3). The language comes from `run_params.language`
+at `transcribe_stream_begin` and holds for the whole stream: a code
+(`nl`), `auto` (or no hint) for the model's language-agnostic slot, or a
+`-`-joined mix such as `ru-en` (equal weights; `kz` is an alias of `kk`),
+as the reference's `LanguageEmbedding` parses it. The same hints work for
+offline runs.
+
+The default preset of a Multilingual-v2 GGUF is 640 ms
+(`stt.gigaam.streaming.default_context_ms`; `TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS`
+selects another). It is the most accurate preset, and on a laptop CPU
+(Ryzen AI 9 365, 6 threads, Q4_K_M) a 640 ms chunk computes in about 60 ms
+(RTF about 0.1 with 100 ms packets in real time), the first text appears
+about 0.5 s after the first recognized word starts and the final text
+about 0.1 s after the last packet.
+
+Tests and tools:
+
+- `transcribe_gigaam_ml2_stream_tiny` (always built) streams a tiny
+  random-weight Multilingual-v2 model (`tests/fixtures/gigaam_ml2_tiny`)
+  and pins tokens, frames and per-packet text at 160, 320 and 640 ms against
+  the reference.
+- `transcribe_gigaam_ml2_stream_real_smoke` (real-model tests, needs
+  `TRANSCRIBE_GIGAAM_MULTILINGUAL_V2_GGUF` = an F32 GGUF) checks the final
+  text on `samples/jfk.wav`; with `TRANSCRIBE_GIGAAM_ML2_STREAM_CASES` it
+  takes a case file from `scripts/gigaam_ml2_stream_cases.py`, written from
+  the output of the PyTorch oracle `scripts/gigaam_ml2_stream_reference.py`,
+  and also pins tokens, frames and the text after every packet.
+- `tools/transcribe-stream-bench` measures per-chunk compute, RTF, first
+  partial and final latency, memory and CPU time of a stream, paced in real
+  time or back to back; `scripts/gigaam_ml2_stream_wer.py` scores its output
+  against ground truth and against the F32 reference.
+
 ## GigaAM Multilingual-v2 E2E RNN-T
 
 `gigaam-multilingual-v2-e2e-rnnt` is the `e2e` head of
@@ -148,8 +220,9 @@ It transcribes 21 languages into cased, punctuated text, from Russian and
 English to Kazakh, Georgian and Tatar. The encoder is a larger version of
 v4's Zapformer, conditioned on a language embedding. Pass `--language kk`
 to select a language, or leave it out to let the model choose. On FLEURS
-both give the same accuracy. The checkpoint's `raw` head and streaming
-modes are not converted.
+both give the same accuracy. The checkpoint's `raw` head is not
+converted. Streaming (160, 320 and 640 ms) is described under
+[Streaming](#multilingual-v2).
 
 Downloads, WER, speed and the reproduction commands are on the
 [model page](gigaam-multilingual-v2-e2e-rnnt.md). The
@@ -198,11 +271,15 @@ All GigaAM-v3 variants support:
 - **Token-level timestamps** at the encoder frame rate (40 ms
   granularity).
 
-What's not supported (consistent across the family): translation, real-time
-streaming, VAD, speaker diarization, languages other than Russian.
-Long-form input is windowed internally rather than through upstream's
-`transcribe_longform` PyAnnote-VAD chunking. See the family doc for the full
-runtime contract.
+What v3 does not support: translation, VAD, speaker diarization, languages
+other than Russian, and streaming. v4 adds English and streaming;
+translation, VAD and diarization are still out of scope. Long-form input is
+windowed internally rather than through upstream's `transcribe_longform`
+PyAnnote-VAD chunking. See the family doc for the full runtime contract.
+
+A `gigaam-v4-e2e-rnnt` GGUF converted with the checkpoint's streaming
+config runs the reference's stateful encoder and decodes each chunk as it
+arrives. See [Streaming](#streaming) below.
 
 `gigaam-multilingual-large-ctc` has the same capabilities and gaps, except
 that it transcribes the five languages listed in

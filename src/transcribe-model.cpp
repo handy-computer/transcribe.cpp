@@ -123,7 +123,7 @@ bool transcribe_model::accepts_language(const char * lang) const {
             return true;
         }
     }
-    return false;
+    return language_predicate_ != nullptr && language_predicate_(*this, lang);
 }
 
 bool transcribe_model::allows_translation_pair(const char * src, const char * dst) const {
