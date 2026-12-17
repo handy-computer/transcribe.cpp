@@ -58,6 +58,11 @@ struct GigaamModel final : public transcribe_model {
     // (CTC variants). Populated at load() time.
     HostDecoderWeights host_decoder;
 
+    // Host copy of lang.embed, row-major [n_slots, language_dim] (row 0 =
+    // auto). Empty for models without language conditioning. The encoder
+    // graphs take the mixed embedding as an input (see language.h).
+    std::vector<float> language_table;
+
     GigaamModel() = default;
     ~GigaamModel() override;
 
@@ -86,6 +91,11 @@ struct GigaamStreamState {
     };
 
     std::vector<LayerCache> layers;
+
+    // Language embedding for the whole stream ([language_dim]; empty when
+    // the model is not language-conditioned), set by stream_begin from
+    // run_params.language.
+    std::vector<float> language;
 
     RnntDecodeState  dec;
     std::vector<int> tokens;

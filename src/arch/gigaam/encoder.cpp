@@ -311,6 +311,39 @@ ggml_tensor * zap_feed_forward(ggml_context * ctx,
     return ggml_add(ctx, ggml_mul_mat(ctx, out_w, zap_activation(ctx, y, swish)), out_b);
 }
 
+// Language FiLM after a layer that carries film weights: x * (1 + gamma) +
+// beta with [gamma | beta] = film_w . language + film_b. Shared by the offline
+// and the streaming graph so both apply the identical op sequence.
+ggml_tensor * zap_film(ggml_context *                ctx,
+                       ggml_tensor *                 x,
+                       const ZapformerLayerWeights & lw,
+                       ggml_tensor *                 language,
+                       int64_t                       dim) {
+    if (lw.film_w == nullptr || language == nullptr) {
+        return x;
+    }
+    ggml_tensor * film  = ggml_add(ctx, ggml_mul_mat(ctx, lw.film_w, language), lw.film_b);
+    ggml_tensor * gamma = ggml_view_1d(ctx, film, dim, 0);
+    ggml_tensor * beta  = ggml_view_1d(ctx, film, dim, dim * film->nb[0]);
+    gamma               = ggml_scale_bias(ctx, gamma, 1.0f, 1.0f);
+    return ggml_add(ctx, ggml_mul(ctx, x, gamma), beta);
+}
+
+// Late language fusion after the final RmsNorm:
+// x + W1 . relu(W0_frame . x + W0_lang . language + b0) + b1.
+ggml_tensor * zap_late_fusion(ggml_context *           ctx,
+                              ggml_tensor *            x,
+                              const ZapformerWeights & zap,
+                              ggml_tensor *            language) {
+    if (language == nullptr) {
+        return x;
+    }
+    ggml_tensor * bias = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_lang_w, language), zap.fusion_in_b);
+    ggml_tensor * y    = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_in_w, x), bias);
+    y                  = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_out_w, ggml_relu(ctx, y)), zap.fusion_out_b);
+    return ggml_add(ctx, x, y);
+}
+
 ggml_tensor * zap_causal_time_pad(ggml_context * ctx, ggml_tensor * x, int64_t pad_top) {
     ggml_tensor * z =
         ggml_fill(ctx, ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0], pad_top, x->ne[2], x->ne[3]), 0.0f);
@@ -599,10 +632,10 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
     const auto &  zap      = w.zapformer;
     ggml_tensor * language = nullptr;
     if (zap.language_embed != nullptr) {
-        eb.zap_language_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
-        ggml_set_name(eb.zap_language_in, "zap.language_slot");
+        eb.zap_language_in = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, zap.language_embed->ne[0]);
+        ggml_set_name(eb.zap_language_in, "zap.language");
         ggml_set_input(eb.zap_language_in);
-        language = ggml_get_rows(ctx, zap.language_embed, eb.zap_language_in);
+        language = eb.zap_language_in;
     }
 
     const bool use_flash = (backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos);
@@ -643,14 +676,8 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
             const auto & lw = sw.layers[l];
             x = build_zapformer_layer(ctx, x, rope_s, lw, shp, use_flash, valid_s, attn_mask_s, attn_f16_s, T_valid_s,
                                       hp.zap_swish);
-            if (lw.film_w != nullptr) {
-                // Apply FiLM to both the next layer input and the stage bypass.
-                ggml_tensor * film  = ggml_add(ctx, ggml_mul_mat(ctx, lw.film_w, language), lw.film_b);
-                ggml_tensor * gamma = ggml_view_1d(ctx, film, shp.dim, 0);
-                ggml_tensor * beta  = ggml_view_1d(ctx, film, shp.dim, shp.dim * film->nb[0]);
-                gamma               = ggml_scale_bias(ctx, gamma, 1.0f, 1.0f);
-                x                   = ggml_add(ctx, ggml_mul(ctx, x, gamma), beta);
-            }
+            // FiLM feeds both the next layer input and the stage bypass.
+            x = zap_film(ctx, x, lw, language, shp.dim);
             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
         }
 
@@ -675,12 +702,7 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
     x = ggml_rms_norm(ctx, x, hp.zap_out_norm_eps * hp.zap_out_norm_eps);
     x = ggml_scale(ctx, x, hp.zap_out_norm_scale);
 
-    if (language != nullptr) {
-        ggml_tensor * bias = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_lang_w, language), zap.fusion_in_b);
-        ggml_tensor * y    = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_in_w, x), bias);
-        y                  = ggml_add(ctx, ggml_mul_mat(ctx, zap.fusion_out_w, ggml_relu(ctx, y)), zap.fusion_out_b);
-        x                  = ggml_add(ctx, x, y);
-    }
+    x = zap_late_fusion(ctx, x, zap, language);
 
     ggml_set_name(x, "rnnt.encoded");
     ggml_set_output(x);
@@ -712,7 +734,8 @@ ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                
                                                   const ZapformerFrontendWeights & fe,
                                                   int64_t                          n_mels,
                                                   int64_t                          chunk,
-                                                  bool                             direct_conv) {
+                                                  bool                             direct_conv,
+                                                  bool                             swish) {
     ZapStreamFrontend sf{};
     if (ctx == nullptr || fe.conv0_w == nullptr || fe.conv1_w == nullptr || fe.conv2_w == nullptr ||
         fe.cn_dw_w == nullptr || fe.out_w == nullptr || n_mels <= 0 || chunk <= 0) {
@@ -783,7 +806,7 @@ ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                
     ggml_tensor * j = ggml_concat(ctx, sf.cache_in[0], x, 1);
     sf.cache_out[0] = tail_rows(j, 2, specs[0].out_name);
     x               = conf::conv_2d_f32(ctx, fe.conv0_w, j, 1, 1, /*p0=*/1, /*p1=*/0, 1, 1);
-    x               = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv0_b));
+    x               = zap_activation(ctx, conf::add_conv_bias(ctx, x, fe.conv0_b), swish);
     x               = ggml_mul(ctx, x, sf.valid_in[0]);
 
     // Conv2/conv3: the left pad row comes from the cache, the right pad is
@@ -791,13 +814,13 @@ ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                
     j               = ggml_concat(ctx, sf.cache_in[1], x, 1);
     sf.cache_out[1] = tail_rows(j, 1, specs[1].out_name);
     x               = zap_conv_2d(ctx, fe.conv1_w, j, 2, 2, 0, 0, direct_conv);
-    x               = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv1_b));
+    x               = zap_activation(ctx, conf::add_conv_bias(ctx, x, fe.conv1_b), swish);
     x               = ggml_mul(ctx, x, sf.valid_in[1]);
 
     j               = ggml_concat(ctx, sf.cache_in[2], x, 1);
     sf.cache_out[2] = tail_rows(j, 1, specs[2].out_name);
     x               = zap_conv_2d(ctx, fe.conv2_w, j, 2, 2, 0, 0, direct_conv);
-    x               = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv2_b));
+    x               = zap_activation(ctx, conf::add_conv_bias(ctx, x, fe.conv2_b), swish);
     x               = ggml_mul(ctx, x, sf.valid_in[2]);
 
     // ConvNeXt: depthwise conv over the joined rows, residual on the
@@ -808,7 +831,7 @@ ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                
     ggml_tensor * y   = conf::conv_2d_dw_direct_f32(ctx, fe.cn_dw_w, j, 1, 1, /*p0=*/1, /*p1=*/0, 1, 1);
     y                 = conf::add_conv_bias(ctx, y, fe.cn_dw_b);
     y                 = zap_conv_2d(ctx, fe.cn_pw1_w, y, 1, 1, 0, 0, direct_conv);
-    y                 = ggml_silu(ctx, conf::add_conv_bias(ctx, y, fe.cn_pw1_b));
+    y                 = zap_activation(ctx, conf::add_conv_bias(ctx, y, fe.cn_pw1_b), swish, /*left=*/true);
     y                 = zap_conv_2d(ctx, fe.cn_pw2_w, y, 1, 1, 0, 0, direct_conv);
     y                 = conf::add_conv_bias(ctx, y, fe.cn_pw2_b);
     x                 = ggml_add(ctx, res, y);
@@ -1101,6 +1124,7 @@ ggml_tensor * build_zapformer_stream_conv(ggml_context *                ctx,
                                           ggml_tensor *                 conv_cache,
                                           const ZapformerLayerWeights & lw,
                                           int                           kernel,
+                                          bool                          swish,
                                           ggml_tensor **                mean_out,
                                           ggml_tensor **                conv_out) {
     const int64_t D         = x->ne[0];
@@ -1149,7 +1173,7 @@ ggml_tensor * build_zapformer_stream_conv(ggml_context *                ctx,
 
     y = ggml_add(ctx, y, mean);
     y = ggml_mul(ctx, y, ggml_sigmoid(ctx, gate));
-    y = ggml_silu(ctx, y);
+    y = zap_activation(ctx, y, swish);
 
     *mean_out = stream_tail(ctx, history, cache_len, "zap.stream.mean.next");
     *conv_out = radius > 0 ? stream_tail(ctx, joined, radius, "zap.stream.conv.next") : nullptr;
@@ -1169,11 +1193,12 @@ ggml_tensor * build_zapformer_stream_layer(ggml_context *                ctx,
                                            ggml_tensor *                 value_in,
                                            ggml_tensor *                 mean_in,
                                            ggml_tensor *                 conv_in,
+                                           bool                          swish,
                                            ZapStreamLayerIO *            io) {
     ggml_tensor * residual = x;
     ggml_tensor * qk       = x;
 
-    x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b));
+    x = ggml_add(ctx, x, zap_feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b, swish));
 
     ggml_tensor * history_q = ggml_concat(ctx, query_in, qk, 1);
     ggml_tensor * history_v = ggml_concat(ctx, value_in, x, 1);
@@ -1188,9 +1213,9 @@ ggml_tensor * build_zapformer_stream_layer(ggml_context *                ctx,
 
     if (shp.conv_kernel > 0) {
         x = ggml_add(ctx, x,
-                     build_zapformer_stream_conv(ctx, x, valid, attn_mask, mean_in, conv_in, lw, shp.conv_kernel,
+                     build_zapformer_stream_conv(ctx, x, valid, attn_mask, mean_in, conv_in, lw, shp.conv_kernel, swish,
                                                  &io->mean_out, &io->conv_out));
-        x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b));
+        x = ggml_add(ctx, x, zap_feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b, swish));
     }
 
     ggml_tensor * blended = ggml_add(ctx, residual, ggml_scale(ctx, ggml_sub(ctx, x, residual), 0.25f));
@@ -1211,7 +1236,8 @@ ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
         return se;
     }
 
-    se.frontend = build_zapformer_stream_frontend(ctx, w.zapformer.frontend, hp.fe_num_mels, chunk, direct_conv);
+    se.frontend =
+        build_zapformer_stream_frontend(ctx, w.zapformer.frontend, hp.fe_num_mels, chunk, direct_conv, hp.zap_swish);
     if (se.frontend.out == nullptr) {
         return ZapStreamEncoder{};
     }
@@ -1221,6 +1247,15 @@ ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
     se.valid_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, chunk);
     ggml_set_name(se.valid_in, "zap.stream.valid");
     ggml_set_input(se.valid_in);
+
+    // The language embedding is computed once per stream (stream_begin) and
+    // conditions every feed, as GigaAMStreaming.reset_state does.
+    const auto & zap = w.zapformer;
+    if (zap.language_embed != nullptr) {
+        se.language_in = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, zap.language_embed->ne[0]);
+        ggml_set_name(se.language_in, "zap.stream.language");
+        ggml_set_input(se.language_in);
+    }
 
     for (size_t s = 0; s < hp.zap_stages.size(); ++s) {
         const auto &  shp        = hp.zap_stages[s];
@@ -1284,9 +1319,15 @@ ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
                 lio.conv_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, D_layer, radius, 1);
                 ggml_set_input(lio.conv_in);
             }
-            x      = build_zapformer_stream_layer(ctx, x, se.stages[s].rope, se.stages[s].attn_mask, se.stages[s].valid,
-                                                  sw.layers[l], shp, cache_len, cache_len, lio.query_in, lio.value_in,
-                                                  lio.mean_in, lio.conv_in, &lio);
+            x = build_zapformer_stream_layer(ctx, x, se.stages[s].rope, se.stages[s].attn_mask, se.stages[s].valid,
+                                             sw.layers[l], shp, cache_len, cache_len, lio.query_in, lio.value_in,
+                                             lio.mean_in, lio.conv_in, hp.zap_swish, &lio);
+            if (x == nullptr) {
+                return ZapStreamEncoder{};
+            }
+            // FiLM after the layer (global layer index), before the bypass,
+            // as _forward_chunk applies language_film.
+            x      = zap_film(ctx, x, sw.layers[l], se.language_in, shp.dim);
             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
             se.layers.push_back(lio);
         }
@@ -1299,6 +1340,8 @@ ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
 
     x = ggml_rms_norm(ctx, x, hp.zap_out_norm_eps * hp.zap_out_norm_eps);
     x = ggml_scale(ctx, x, hp.zap_out_norm_scale);
+    // GigaAMStreaming applies the late fusion to every packet's encoder output.
+    x = zap_late_fusion(ctx, x, zap, se.language_in);
 
     ggml_set_name(x, "zap.stream.encoded");
     ggml_set_output(x);

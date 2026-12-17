@@ -74,7 +74,10 @@ struct EncoderBuild {
     // divisible by max downsampling factor).
     ggml_tensor * zap_valid_mask_in = nullptr;  // [1, T_pad, 1] f32: 1 real / 0 pad
     ggml_tensor * zap_attn_mask_in  = nullptr;  // [T_pad, 1, 1, 1] f32: 0 real / -INF pad
-    ggml_tensor * zap_language_in   = nullptr;  // [1] i32: row in the language embedding table
+    // [language_dim] f32: the language embedding (a row of lang.embed, or a
+    // normalized mix of rows; see language_vector in model.cpp). Null when
+    // the model is not language-conditioned.
+    ggml_tensor * zap_language_in   = nullptr;
     int           zap_T_orig        = 0;
     // Zapformer RoPE as one block-diagonal rotation per position, ne=[qdim,
     // qdim, T_pad] f32 (a ggml_mul_mat src0); filled host-side by
@@ -125,11 +128,14 @@ struct ZapStreamFrontend {
 
 struct ZapformerFrontendWeights;
 
+// `swish` selects the Multilingual-v2 activations (SwishR after the three
+// convs, SwishL in the ConvNeXt block) instead of SiLU.
 ZapStreamFrontend build_zapformer_stream_frontend(ggml_context *                   ctx,
                                                   const ZapformerFrontendWeights & fe,
                                                   int64_t                          n_mels,
                                                   int64_t                          chunk,
-                                                  bool                             direct_conv);
+                                                  bool                             direct_conv,
+                                                  bool                             swish = false);
 
 // Per-layer streaming caches. `query`/`value` hold the last left/ds frames of
 // the attention history, `mean` the same slice of the conv input, `conv` the
@@ -164,9 +170,17 @@ struct ZapStreamStageIO {
 // be zero in the mel input too, because the conv mean would spread a NaN.
 // Caches must be zeroed before the first feed: the band mask's all-masked
 // fallback keeps a padded query finite, which assumes finite cached values.
+//
+// Multilingual-v2 graphs (hp.zap_swish, language conditioning) use the same
+// activations as the offline graph (SwishR / SwishL instead of SiLU), apply
+// FiLM after every layer that carries film weights (before the stage bypass)
+// and the late language fusion after the final RmsNorm. `language_in` is the
+// [language_dim] embedding, constant for the whole stream; null for models
+// without language conditioning.
 struct ZapStreamEncoder {
     ZapStreamFrontend             frontend;
-    ggml_tensor *                 valid_in = nullptr;
+    ggml_tensor *                 valid_in    = nullptr;
+    ggml_tensor *                 language_in = nullptr;
     std::vector<ZapStreamStageIO> stages;
     std::vector<ZapStreamLayerIO> layers;         // in encoder layer order
     ggml_tensor *                 out = nullptr;  // [d_model, chunk, 1]

@@ -11,6 +11,7 @@
 #include "ggml.h"
 #include "gguf.h"
 #include "gigaam.h"
+#include "language.h"
 #include "transcribe-arch.h"
 #include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
@@ -35,6 +36,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace transcribe::gigaam {
@@ -95,6 +97,29 @@ constexpr const char k_default_variant[] = "gigaam-v3-e2e-rnnt";
 // hardcode the upstream 25 s limit.
 constexpr int64_t k_safe_audio_ms = 25000;
 
+// Generic language gate hook: mixed hints ("ru-en") and the "kz" alias are
+// valid for a language-conditioned model but cannot be listed as aliases.
+bool accepts_language_hint(const transcribe_model & model, const char * lang) {
+    const auto &       gm = static_cast<const GigaamModel &>(model);
+    std::vector<float> weights;
+    return !gm.hparams.language_codes.empty() && language_slot_weights(gm.hparams.language_codes, lang, weights);
+}
+
+// The language embedding for a run or a stream: empty for a model without
+// language conditioning, else the mix language.h describes (null = auto).
+transcribe_status resolve_language(const GigaamModel & gm, const char * lang, std::vector<float> & out) {
+    out.clear();
+    if (gm.hparams.language_codes.empty() || gm.language_table.empty()) {
+        return TRANSCRIBE_OK;
+    }
+    std::vector<float> weights;
+    if (!language_slot_weights(gm.hparams.language_codes, lang, weights)) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+    }
+    language_embedding_mix(gm.language_table, gm.hparams.language_dim, weights, out);
+    return TRANSCRIBE_OK;
+}
+
 transcribe_status load_header(Loader &                             loader,
                               const transcribe_model_load_params * params,
                               transcribe_model **                  out_model) {
@@ -126,6 +151,7 @@ transcribe_status load_header(Loader &                             loader,
         // "auto" selects the default embedding slot, the same one a null hint
         // does. The model conditions on it; it does not identify a language.
         m->set_language_aliases({ "auto" });
+        m->set_language_predicate(accepts_language_hint);
         m->caps.supports_language_detect = false;
     }
 
@@ -180,6 +206,12 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
     // filterbank are baked into the GGUF by the converter; mel.init
     // copies them out of backend memory rather than recomputing.
     m->mel.init(m->hparams, m->weights);
+
+    // Host copy of the language embedding table (F32, checked by the loader).
+    if (const ggml_tensor * embed = m->weights.zapformer.language_embed; embed != nullptr) {
+        m->language_table.resize(static_cast<size_t>(ggml_nelements(embed)));
+        ggml_backend_tensor_get(embed, m->language_table.data(), 0, m->language_table.size() * sizeof(float));
+    }
 
     return TRANSCRIBE_OK;
 }
@@ -369,15 +401,15 @@ class HostKeepWarm {
 // copy the pre-transpose encoder output (T-major [T_enc * D]) to `out`.
 // Rebuilds the graph each call; the scheduler is reused, so its allocator
 // grows to the largest slice of the run and no further.
-transcribe_status encode_mel_slice(GigaamSession *      gc,
-                                   GigaamModel *        gm,
-                                   const float *        mel,
-                                   int                  n_frames,
-                                   int32_t              language_slot,
-                                   bool                 dumps,
-                                   std::vector<float> & out,
-                                   int &                T_enc,
-                                   int &                D) {
+transcribe_status encode_mel_slice(GigaamSession *            gc,
+                                   GigaamModel *              gm,
+                                   const float *              mel,
+                                   int                        n_frames,
+                                   const std::vector<float> & language,
+                                   bool                       dumps,
+                                   std::vector<float> &       out,
+                                   int &                      T_enc,
+                                   int &                      D) {
     if (auto st = reset_compute_ctx(gc); st != TRANSCRIBE_OK) {
         return st;
     }
@@ -393,7 +425,10 @@ transcribe_status encode_mel_slice(GigaamSession *      gc,
 
     ggml_backend_tensor_set(eb.mel_in, mel, 0, static_cast<size_t>(n_frames) * gm->hparams.fe_num_mels * sizeof(float));
     if (eb.zap_language_in != nullptr) {
-        ggml_backend_tensor_set(eb.zap_language_in, &language_slot, 0, sizeof(language_slot));
+        if (language.size() != static_cast<size_t>(ggml_nelements(eb.zap_language_in))) {
+            return TRANSCRIBE_ERR_INVALID_ARG;
+        }
+        ggml_backend_tensor_set(eb.zap_language_in, language.data(), 0, language.size() * sizeof(float));
     }
     if (dumps) {
         transcribe::debug::dump_tensor("enc.mel.in", eb.mel_in, "encoder.mel");
@@ -584,15 +619,10 @@ transcribe_status run(transcribe_session *          session,
         return TRANSCRIBE_ERR_ABORTED;
     }
 
-    int32_t      language_slot = 0;
-    const auto & codes         = gm->hparams.language_codes;
-    if (!codes.empty() && params != nullptr && params->language != nullptr &&
-        std::strcmp(params->language, "auto") != 0) {
-        const auto it = std::find(codes.begin(), codes.end(), params->language);
-        if (it == codes.end()) {
-            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
-        }
-        language_slot = static_cast<int32_t>(it - codes.begin()) + 1;
+    std::vector<float> language;
+    if (auto st = resolve_language(*gm, params != nullptr ? params->language : nullptr, language);
+        st != TRANSCRIBE_OK) {
+        return st;
     }
 
     transcribe::debug::init();
@@ -644,8 +674,8 @@ transcribe_status run(transcribe_session *          session,
     const WindowPlan wp       = plan_windows(T_total, ws_align);
     if (wp.n_windows() <= 1) {
         int T_enc = 0;
-        if (auto st = encode_mel_slice(gc, gm, gc->mel_buf.data(), mel_n_frames, language_slot, /*dumps=*/true,
-                                       gc->enc_host, T_enc, D);
+        if (auto st = encode_mel_slice(gc, gm, gc->mel_buf.data(), mel_n_frames, language, /*dumps=*/true, gc->enc_host,
+                                       T_enc, D);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -690,8 +720,7 @@ transcribe_status run(transcribe_session *          session,
         }
 
         int T_win = 0;
-        if (auto st =
-                encode_mel_slice(gc, gm, gc->mel_win.data(), m_len, language_slot, /*dumps=*/false, win_out, T_win, D);
+        if (auto st = encode_mel_slice(gc, gm, gc->mel_win.data(), m_len, language, /*dumps=*/false, win_out, T_win, D);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -1112,6 +1141,12 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
         valid[i] = 1.0f;
     }
     ggml_backend_tensor_set(se.valid_in, valid.data(), 0, valid.size() * sizeof(float));
+    if (se.language_in != nullptr) {
+        if (st.language.size() != static_cast<size_t>(ggml_nelements(se.language_in))) {
+            return TRANSCRIBE_ERR_INVALID_ARG;
+        }
+        ggml_backend_tensor_set(se.language_in, st.language.data(), 0, st.language.size() * sizeof(float));
+    }
 
     for (size_t s = 0; s < se.stages.size(); ++s) {
         const auto &       shp         = gm->hparams.zap_stages[s];
@@ -1176,8 +1211,10 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
     // rows so token frames match the audio (the reference truncates to
     // encoded_len before decoding).
     const int decode_frames = std::max(1, std::min(chunk, valid_frames));
+    // The checkpoint's max_symbols_per_step (stt.gigaam.rnnt.max_symbols:
+    // 10 for v3/v4, 3 for Multilingual-v2), as the offline decode uses.
     if (auto status = decode_rnnt_stream(gm->host_decoder, gm->hparams, encoded.data(), decode_frames,
-                                         /*max_symbols=*/10, st.dec, st.tokens, st.frames);
+                                         gm->hparams.rnnt_max_symbols, st.dec, st.tokens, st.frames);
         status != TRANSCRIBE_OK) {
         return status;
     }
@@ -1186,6 +1223,15 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
     return TRANSCRIBE_OK;
 }
 
+// Publish the transcript so far. Greedy RNN-T streaming is append-only: a
+// token, once emitted, is never revised, so full_text only ever grows (it is
+// the concatenation of GigaAMStreaming's per-packet deltas, minus the
+// leading word-boundary space). committed_text / tentative_text are derived
+// from full_text by the dispatcher's commit policy (transcribe-asr.cpp):
+// GigaAM has no native commit rule, so COMMIT_AUTO falls back to generic text
+// agreement and committed_text lags full_text by a few feeds. A UI that wants
+// the newest text with no lag (Handy's live overlay) should show full_text;
+// committed_text is for consumers that must never see a retraction.
 void stream_publish(GigaamSession * gc, GigaamModel * gm) {
     auto &      st   = gc->stream;
     std::string text = gm->tok.decode(st.tokens.data(), static_cast<int>(st.tokens.size()));
@@ -1234,8 +1280,8 @@ transcribe_status stream_drain(GigaamSession * gc, GigaamModel * gm, bool final,
     return TRANSCRIBE_OK;
 }
 
-transcribe_status stream_validate(const transcribe_session * session,
-                                  const transcribe_run_params * /*run_params*/,
+transcribe_status stream_validate(const transcribe_session *    session,
+                                  const transcribe_run_params * run_params,
                                   const transcribe_stream_params * /*stream_params*/) {
     const auto * gc = static_cast<const GigaamSession *>(session);
     const auto * gm = gc != nullptr ? static_cast<const GigaamModel *>(gc->model) : nullptr;
@@ -1243,11 +1289,18 @@ transcribe_status stream_validate(const transcribe_session * session,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
     StreamContext geom{};
-    return stream_context(gm->hparams, geom);
+    if (auto status = stream_context(gm->hparams, geom); status != TRANSCRIBE_OK) {
+        return status;
+    }
+    std::vector<float> language;
+    return resolve_language(*gm, run_params != nullptr ? run_params->language : nullptr, language);
 }
 
-transcribe_status stream_begin(transcribe_session * session,
-                               const transcribe_run_params * /*run_params*/,
+// The language hint (run_params.language) is resolved once here and
+// conditions the whole stream, as GigaAMStreaming.reset_state computes the
+// embedding once; a new language needs a new stream.
+transcribe_status stream_begin(transcribe_session *          session,
+                               const transcribe_run_params * run_params,
                                const transcribe_stream_params * /*stream_params*/) {
     auto * gc = static_cast<GigaamSession *>(session);
     auto * gm = gc != nullptr ? static_cast<GigaamModel *>(gc->model) : nullptr;
@@ -1258,7 +1311,13 @@ transcribe_status stream_begin(transcribe_session * session,
     if (auto status = stream_context(gm->hparams, geom); status != TRANSCRIBE_OK) {
         return status;
     }
-    gc->stream = GigaamStreamState{};
+    std::vector<float> language;
+    if (auto status = resolve_language(*gm, run_params != nullptr ? run_params->language : nullptr, language);
+        status != TRANSCRIBE_OK) {
+        return status;
+    }
+    gc->stream          = GigaamStreamState{};
+    gc->stream.language = std::move(language);
     gc->stream.mel.reset(gm->hparams.fe_num_mels);
     gc->stream.geom               = geom;
     gc->stream.active             = true;
@@ -1369,6 +1428,7 @@ void stream_reset(transcribe_session * session) {
     st.dec = RnntDecodeState{};
     st.tokens.clear();
     st.frames.clear();
+    st.language.clear();
 }
 
 }  // namespace
