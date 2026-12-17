@@ -1157,6 +1157,25 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     set_tests_properties(transcribe_gigaam_stream_real_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
 
+    # Real-model GigaAM-Multilingual-v2 streaming parity (F32 GGUF).
+    add_executable(transcribe_gigaam_ml2_stream_real_smoke
+        gigaam_ml2_stream_real_smoke.cpp)
+
+    target_link_libraries(transcribe_gigaam_ml2_stream_real_smoke
+        PRIVATE transcribe transcribe-common-example)
+
+    target_compile_definitions(transcribe_gigaam_ml2_stream_real_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+
+    target_compile_options(transcribe_gigaam_ml2_stream_real_smoke PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+
+    transcribe_apply_warnings(transcribe_gigaam_ml2_stream_real_smoke)
+
+    add_test(NAME transcribe_gigaam_ml2_stream_real_smoke
+        COMMAND transcribe_gigaam_ml2_stream_real_smoke)
+    set_tests_properties(transcribe_gigaam_ml2_stream_real_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
     # Real-model GigaAM workspace-retention regression.
     add_executable(transcribe_gigaam_workspace_release_smoke
         gigaam_workspace_release_smoke.cpp)
@@ -1909,6 +1928,23 @@ target_include_directories(transcribe_gigaam_stream_encoder_unit PRIVATE
 transcribe_apply_warnings(transcribe_gigaam_stream_encoder_unit)
 
 add_test(NAME transcribe_gigaam_stream_encoder_unit COMMAND transcribe_gigaam_stream_encoder_unit)
+
+# -----------------------------------------------------------------------------
+# GigaAM-Multilingual-v2 streaming encoder: swish, FiLM, late fusion and the
+# ds=2 middle stage conv, against the offline graph and a host reference
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_gigaam_stream_ml2_encoder_unit
+    gigaam_stream_ml2_encoder_unit.cpp)
+
+target_link_libraries(transcribe_gigaam_stream_ml2_encoder_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_gigaam_stream_ml2_encoder_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_gigaam_stream_ml2_encoder_unit)
+
+add_test(NAME transcribe_gigaam_stream_ml2_encoder_unit COMMAND transcribe_gigaam_stream_ml2_encoder_unit)
 
 # -----------------------------------------------------------------------------
 # Tokenizer decode-only mode unit test
