@@ -18,11 +18,12 @@
 
 namespace transcribe::gigaam {
 
-// Multilingual-v2 streaming graph version this runtime implements. 0: the
-// chunked encoder has no swish, FiLM or late fusion, so Multilingual-v2
-// GGUFs stay offline. Raise it once build_zapformer_stream_encoder runs the
-// Multilingual-v2 graph.
-inline constexpr int32_t kMl2StreamGraphVersion = 0;
+// Multilingual-v2 streaming graph version this runtime implements. 0 would
+// mean the chunked encoder lacks swish, FiLM or late fusion (Multilingual-v2
+// GGUFs then stay offline). 1: build_zapformer_stream_encoder runs the
+// Multilingual-v2 graph (SwishR/SwishL, FiLM, late fusion, the ds=2 conv
+// stage) with the language embedding from run_params.language.
+inline constexpr int32_t kMl2StreamGraphVersion = 1;
 
 // True for GGUFs whose streaming needs the Multilingual-v2 graph: language
 // conditioning or swish activations.
