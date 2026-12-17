@@ -12,6 +12,7 @@
 #include "gguf.h"
 #include "gigaam.h"
 #include "language.h"
+#include "stream_caps.h"
 #include "transcribe-arch.h"
 #include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
@@ -146,6 +147,9 @@ transcribe_status load_header(Loader &                             loader,
     if (auto st = read_gigaam_hparams(loader.gguf(), m->hparams); st != TRANSCRIBE_OK) {
         return st;
     }
+    // A Multilingual-v2 GGUF streams only when this runtime implements its
+    // streaming graph; a v4 GGUF keeps stt.capability.streaming as is.
+    m->caps.supports_streaming = stream_capability(m->hparams, m->caps.supports_streaming);
     if (!m->hparams.language_codes.empty()) {
         m->set_languages(m->hparams.language_codes);
         // "auto" selects the default embedding slot, the same one a null hint
@@ -1004,27 +1008,18 @@ transcribe_status stream_context(const GigaamHParams & hp, StreamContext & out) 
         hp.stream_left_context.size() != hp.stream_future_context_ms.size()) {
         return TRANSCRIBE_ERR_UNSUPPORTED_VARIANT;
     }
-    // #310 specifies the smallest advertised context by default. (The
-    // reference's own default is the largest; the port trades latency for
-    // that.) A debug knob selects another advertised preset.
-    size_t       best      = 0;
-    const char * requested = transcribe::env::str("TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS");
-    for (size_t i = 1; i < hp.stream_future_context_ms.size(); ++i) {
-        if (hp.stream_future_context_ms[i] < hp.stream_future_context_ms[best]) {
-            best = i;
-        }
+    // Never run a Multilingual-v2 GGUF through a graph without its swish,
+    // FiLM and fusion (stream_caps.h): the output would be silently wrong.
+    if (!stream_graph_supported(hp)) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_VARIANT;
     }
-    if (requested != nullptr && requested[0] != '\0') {
-        const long want = std::strtol(requested, nullptr, 10);
-        for (size_t i = 0; i < hp.stream_future_context_ms.size(); ++i) {
-            if (hp.stream_future_context_ms[i] == want) {
-                best = i;
-                break;
-            }
-        }
-    }
-    out.chunk = hp.stream_future_context_ms[best] / hp.stream_frame_ms;
-    out.left  = hp.stream_left_context[best];
+    // #310 specifies the smallest advertised context by default (the
+    // reference's own default is the largest); a GGUF may name its own
+    // default (default_context_ms), and a debug knob selects another
+    // advertised preset.
+    const size_t best = stream_context_index(hp, transcribe::env::str("TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS"));
+    out.chunk         = hp.stream_future_context_ms[best] / hp.stream_frame_ms;
+    out.left          = hp.stream_left_context[best];
     return (out.chunk > 0 && out.left > 0) ? TRANSCRIBE_OK : TRANSCRIBE_ERR_GGUF;
 }
 

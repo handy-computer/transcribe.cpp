@@ -100,6 +100,12 @@ struct GigaamHParams {
     int32_t              stream_frame_ms = 40;
     std::vector<int32_t> stream_future_context_ms;
     std::vector<int32_t> stream_left_context;
+    // Optional: the preset (one of stream_future_context_ms) to stream with
+    // when TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS is unset. 0 = smallest preset.
+    int32_t              stream_default_context_ms = 0;
+    // Optional: the Multilingual-v2 streaming graph version the file needs
+    // (see stream_caps.h). 0 = KV absent.
+    int32_t              stream_ml2_graph_version  = 0;
 
     bool has_streaming() const { return !stream_future_context_ms.empty(); }
 

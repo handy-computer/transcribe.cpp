@@ -266,6 +266,52 @@ def streaming_contexts(cfg: dict, enc_cfg: dict, pre_cfg: dict) -> tuple[int, li
     return frame_ms, futures, lefts
 
 
+# Multilingual-v2 streams through the same chunked Zapformer graph as v4 plus
+# swish activations, FiLM and late language fusion. The runtime implements
+# that graph in versions (kMl2StreamGraphVersion in
+# src/arch/gigaam/stream_caps.h); a file names the version it needs and the
+# runtime reports streaming only when it has it. Bump this when the graph
+# changes in a way older runtimes would run wrongly.
+ML2_STREAM_GRAPH_VERSION = 1
+# Default streaming preset for Multilingual-v2 when
+# TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS is unset: the most accurate one
+# (multilingual streaming WER 7.00 / 6.21 / 5.58 at 160 / 320 / 640 ms).
+ML2_STREAM_DEFAULT_CONTEXT_MS = 640
+
+
+def streaming_metadata(lang_cfg: dict | None, stream_frame_ms: int, stream_futures: list[int],
+                       stream_lefts: list[int]) -> tuple[bool, list[tuple[str, str, object]]]:
+    """Return (stt.capability.streaming, [(key, kind, value), ...]) for the
+    stt.gigaam.streaming.* KVs. kind is "u32" or "i32[]".
+
+    GigaAM-v4: the capability follows the streaming config, as before.
+    Multilingual-v2 (language-conditioned): the streaming config is written
+    together with the graph version the file needs and a default preset, but
+    stt.capability.streaming stays false. A runtime that knows the version
+    KV turns streaming on when its graph supports it; a runtime that does not
+    (whose streaming graph has no swish, FiLM or fusion) keeps the file
+    offline instead of returning wrong text.
+    """
+    if not stream_futures:
+        return False, []
+    kvs: list[tuple[str, str, object]] = [
+        ("stt.gigaam.streaming.frame_ms", "u32", stream_frame_ms),
+        ("stt.gigaam.streaming.future_context_ms", "i32[]", list(stream_futures)),
+        ("stt.gigaam.streaming.left_context", "i32[]", list(stream_lefts)),
+    ]
+    if not lang_cfg:
+        return True, kvs
+    if ML2_STREAM_DEFAULT_CONTEXT_MS not in stream_futures:
+        raise ValueError(
+            f"the Multilingual-v2 default streaming context {ML2_STREAM_DEFAULT_CONTEXT_MS} ms is not one of "
+            f"the checkpoint's presets {stream_futures}")
+    kvs += [
+        ("stt.gigaam.streaming.default_context_ms", "u32", ML2_STREAM_DEFAULT_CONTEXT_MS),
+        ("stt.gigaam.streaming.ml2_graph_version", "u32", ML2_STREAM_GRAPH_VERSION),
+    ]
+    return False, kvs
+
+
 def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     cfg_path = model_dir / "config.json"
     st_path = model_dir / "model.safetensors"
@@ -282,6 +328,7 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     if lang_cfg and head != "e2e":
         raise ValueError("only the Multilingual-v2 e2e head is supported")
     stream_frame_ms, stream_futures, stream_lefts = streaming_contexts(cfg, enc_cfg, pre_cfg)
+    stream_capability, stream_kvs = streaming_metadata(lang_cfg, stream_frame_ms, stream_futures, stream_lefts)
 
     tok_path = model_dir / dec_cfg["model_path"]
     tok = extract_sp_tokenizer(tok_path)
@@ -389,7 +436,7 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_string("stt.variant", variant)
     writer.add_bool("stt.capability.translate", False)
     writer.add_bool("stt.capability.lang_detect", False)
-    writer.add_bool("stt.capability.streaming", bool(stream_futures))
+    writer.add_bool("stt.capability.streaming", stream_capability)
     writer.add_string("stt.gigaam.head_kind", "rnnt")
 
     # Tokenizer
@@ -432,12 +479,13 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_float32("stt.gigaam.encoder.out_norm.scale", out_norm_scale)
     writer.add_float32("stt.gigaam.encoder.out_norm.eps", out_norm_eps)
     writer.add_float32("stt.gigaam.encoder.rope_base", 10000.0)
-    if stream_futures:
-        # The streaming graph reads these; the capability flag above is set
-        # from their presence.
-        writer.add_uint32("stt.gigaam.streaming.frame_ms", stream_frame_ms)
-        writer.add_array("stt.gigaam.streaming.future_context_ms", stream_futures)
-        writer.add_array("stt.gigaam.streaming.left_context", stream_lefts)
+    # The streaming graph reads these; see streaming_metadata for the
+    # capability flag above.
+    for key, kind, value in stream_kvs:
+        if kind == "u32":
+            writer.add_uint32(key, value)
+        else:
+            writer.add_array(key, value)
 
     # RNN-T predictor + joint
     writer.add_uint32("stt.gigaam.predictor.hidden", pred_hidden)

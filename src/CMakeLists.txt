@@ -144,6 +144,7 @@ add_library(transcribe
     arch/gigaam/mel.cpp
     arch/gigaam/stream.cpp
     arch/gigaam/language.cpp
+    arch/gigaam/stream_caps.cpp
     arch/granite/model.cpp
     arch/granite/diarize.cpp
     arch/granite/capabilities.cpp
