@@ -80,9 +80,10 @@ struct GigaamStreamState {
     StreamContext geom{};
     int64_t       position         = 0;  // frontend frames fed
     int64_t       samples_received = 0;
+    int64_t       n_feeds          = 0;  // encoder feeds run (debug dump numbering)
 
-    std::vector<float> pcm_tail;  // samples not yet turned into mel frames
-    StreamMelBuffer    mel;       // pending mel frames, band-major
+    std::vector<float> pcm_tail;         // samples not yet turned into mel frames
+    StreamMelBuffer    mel;              // pending mel frames, band-major
 
     std::vector<float> fe_cache[4];
 

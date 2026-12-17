@@ -1092,6 +1092,61 @@ void stream_fill_valid(ggml_tensor * mask, int64_t n_valid) {
     ggml_backend_tensor_set(mask, v.data(), 0, v.size() * sizeof(float));
 }
 
+// Debug: with TRANSCRIBE_GIGAAM_STREAM_DUMP_DIR set to an existing directory,
+// every feed writes its frontend output, per-layer norm / FiLM outputs, the
+// out_norm output and the fused encoder output as raw little-endian F32
+// (<dir>/chunk<N>.<name>.f32, frame-major [T, dim]), named after the
+// reference hooks (encoder_embed.output, layerNN.norm, language_film.NN,
+// out_norm, language_fusion) for chunk-by-chunk comparison.
+const char * stream_dump_dir() {
+    const char * dir = transcribe::env::str("TRANSCRIBE_GIGAAM_STREAM_DUMP_DIR");
+    return dir != nullptr && dir[0] != '\0' ? dir : nullptr;
+}
+
+void stream_dump_tensor(const char * dir, int64_t feed, const char * name, ggml_tensor * t) {
+    if (t == nullptr) {
+        return;
+    }
+    std::vector<float> v(static_cast<size_t>(ggml_nelements(t)));
+    ggml_backend_tensor_get(t, v.data(), 0, v.size() * sizeof(float));
+    char path[1024];
+    std::snprintf(path, sizeof(path), "%s/chunk%lld.%s.f32", dir, static_cast<long long>(feed), name);
+    if (FILE * f = std::fopen(path, "wb"); f != nullptr) {
+        std::fwrite(v.data(), sizeof(float), v.size(), f);
+        std::fclose(f);
+    }
+}
+
+void stream_mark_dumps(const ZapStreamEncoder & se) {
+    ggml_set_output(se.frontend.out);
+    for (ggml_tensor * t : se.layer_norm_taps) {
+        ggml_set_output(t);
+    }
+    for (ggml_tensor * t : se.film_taps) {
+        if (t != nullptr) {
+            ggml_set_output(t);
+        }
+    }
+    if (se.out_norm_tap != nullptr) {
+        ggml_set_output(se.out_norm_tap);
+    }
+}
+
+void stream_write_dumps(const char * dir, int64_t feed, const ZapStreamEncoder & se) {
+    char name[64];
+    stream_dump_tensor(dir, feed, "encoder_embed.output", se.frontend.out);
+    for (size_t l = 0; l < se.layer_norm_taps.size(); ++l) {
+        std::snprintf(name, sizeof(name), "layer%02zu.norm", l);
+        stream_dump_tensor(dir, feed, name, se.layer_norm_taps[l]);
+        if (l < se.film_taps.size() && se.film_taps[l] != nullptr) {
+            std::snprintf(name, sizeof(name), "language_film.%02zu", l);
+            stream_dump_tensor(dir, feed, name, se.film_taps[l]);
+        }
+    }
+    stream_dump_tensor(dir, feed, "out_norm", se.out_norm_tap);
+    stream_dump_tensor(dir, feed, "language_fusion", se.out);
+}
+
 transcribe_status stream_run_chunk(GigaamSession * gc,
                                    GigaamModel *   gm,
                                    const float *   mel_chunk,
@@ -1111,6 +1166,10 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
     if (graph == nullptr) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam stream: graph allocation failed");
         return TRANSCRIBE_ERR_OOM;
+    }
+    const char * dump_dir = stream_dump_dir();
+    if (dump_dir != nullptr) {
+        stream_mark_dumps(se);
     }
     ggml_build_forward_expand(graph, se.out);
     for (ggml_tensor * c : se.frontend.cache_out) {
@@ -1187,6 +1246,10 @@ transcribe_status stream_run_chunk(GigaamSession * gc,
         return TRANSCRIBE_ERR_BACKEND;
     }
     gc->encoder_out = se.out;
+    if (dump_dir != nullptr) {
+        stream_write_dumps(dump_dir, st.n_feeds, se);
+    }
+    ++st.n_feeds;
 
     std::vector<float> encoded(static_cast<size_t>(ggml_nelements(se.out)));
     ggml_backend_tensor_get(se.out, encoded.data(), 0, encoded.size() * sizeof(float));
@@ -1418,6 +1481,7 @@ void stream_reset(transcribe_session * session) {
     st.geom             = {};
     st.position         = 0;
     st.samples_received = 0;
+    st.n_feeds          = 0;
     st.pcm_tail.clear();
     st.mel.start  = 0;
     st.mel.frames = 0;

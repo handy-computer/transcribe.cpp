@@ -1325,9 +1325,11 @@ ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
             if (x == nullptr) {
                 return ZapStreamEncoder{};
             }
+            se.layer_norm_taps.push_back(x);
             // FiLM after the layer (global layer index), before the bypass,
             // as _forward_chunk applies language_film.
-            x      = zap_film(ctx, x, sw.layers[l], se.language_in, shp.dim);
+            x = zap_film(ctx, x, sw.layers[l], se.language_in, shp.dim);
+            se.film_taps.push_back(sw.layers[l].film_w != nullptr && se.language_in != nullptr ? x : nullptr);
             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
             se.layers.push_back(lio);
         }
@@ -1338,10 +1340,11 @@ ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
         }
     }
 
-    x = ggml_rms_norm(ctx, x, hp.zap_out_norm_eps * hp.zap_out_norm_eps);
-    x = ggml_scale(ctx, x, hp.zap_out_norm_scale);
+    x               = ggml_rms_norm(ctx, x, hp.zap_out_norm_eps * hp.zap_out_norm_eps);
+    x               = ggml_scale(ctx, x, hp.zap_out_norm_scale);
+    se.out_norm_tap = x;
     // GigaAMStreaming applies the late fusion to every packet's encoder output.
-    x = zap_late_fusion(ctx, x, zap, se.language_in);
+    x               = zap_late_fusion(ctx, x, zap, se.language_in);
 
     ggml_set_name(x, "zap.stream.encoded");
     ggml_set_output(x);

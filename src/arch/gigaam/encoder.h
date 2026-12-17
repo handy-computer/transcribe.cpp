@@ -184,6 +184,14 @@ struct ZapStreamEncoder {
     std::vector<ZapStreamStageIO> stages;
     std::vector<ZapStreamLayerIO> layers;         // in encoder layer order
     ggml_tensor *                 out = nullptr;  // [d_model, chunk, 1]
+    // Debug taps (not graph outputs unless the caller marks them): each
+    // layer's RmsNorm output before FiLM ([dim, T_s]), the FiLM output of
+    // conditioned layers (null otherwise) and the out_norm output before the
+    // late fusion. Mirror the reference hooks layer.norm, language_film and
+    // encoder.out_norm.
+    std::vector<ggml_tensor *>    layer_norm_taps;
+    std::vector<ggml_tensor *>    film_taps;
+    ggml_tensor *                 out_norm_tap = nullptr;
 };
 
 ZapStreamEncoder build_zapformer_stream_encoder(ggml_context *        ctx,
