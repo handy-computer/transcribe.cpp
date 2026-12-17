@@ -16,6 +16,7 @@
 // scripts/gigaam_ml2_stream_cases.py from the reference outputs, for more
 // clips. It also pins the text after every packet: lines
 //   C <tab> wav path <tab> context ms <tab> language <tab> final text
+//   T <tab> token ids <tab> encoder frames      (comma-separated, optional)
 //   P <tab> packet index <tab> text published so far
 // with \t, \n and \\ escaped.
 //
@@ -63,6 +64,9 @@ struct Case {
     std::string              language;
     std::string              text;
     std::vector<std::string> packets;  // optional: text after each packet
+    bool                     has_tokens = false;
+    std::string              tokens;   // optional: e2e token ids, comma-separated
+    std::string              frames;   // optional: their encoder frames
 };
 
 // GigaAMStreaming e2e text on samples/jfk.wav, 100 ms packets.
@@ -131,7 +135,11 @@ bool load_cases(const char * path, std::vector<Case> & cases) {
         }
         const auto f = split_tabs(line);
         if (f[0] == "C" && f.size() == 5) {
-            cases.push_back({ f[1], f[2], f[3], f[4], {} });
+            cases.push_back({ f[1], f[2], f[3], f[4], {}, false, {}, {} });
+        } else if (f[0] == "T" && f.size() == 3 && !cases.empty()) {
+            cases.back().has_tokens = true;
+            cases.back().tokens     = f[1];
+            cases.back().frames     = f[2];
         } else if (f[0] == "P" && f.size() == 3 && !cases.empty()) {
             const size_t idx = static_cast<size_t>(std::strtoul(f[1].c_str(), nullptr, 10));
             auto &       p   = cases.back().packets;
@@ -206,10 +214,29 @@ void run_case(transcribe_model * model, const Case & c, const std::vector<float>
         ++g_failures;
     }
     check_packet(packet);  // the reference's flush() is the last packet
+    bool token_mismatch = false;
+    if (c.has_tokens) {
+        std::string tokens, frames;
+        const int   n = transcribe_n_tokens(session);
+        for (int i = 0; i < n; ++i) {
+            transcribe_token tk;
+            transcribe_token_init(&tk);
+            transcribe_get_token(session, i, &tk);
+            tokens += (i ? "," : "") + std::to_string(tk.id);
+            frames += (i ? "," : "") + std::to_string(tk.t0_ms / 40);  // 40 ms encoder frames
+        }
+        if (tokens != c.tokens || frames != c.frames) {
+            std::fprintf(stderr, "FAIL %s tokens/frames:\n  got:  [%s] [%s]\n  want: [%s] [%s]\n", tag.c_str(),
+                         tokens.c_str(), frames.c_str(), c.tokens.c_str(), c.frames.c_str());
+            token_mismatch = true;
+        }
+    }
     const char *      text = transcribe_full_text(session);
     const std::string got  = text != nullptr ? text : "";
     transcribe_session_free(session);
-    if (got != c.text) {
+    if (token_mismatch) {
+        ++g_failures;
+    } else if (got != c.text) {
         std::fprintf(stderr, "FAIL %s:\n  got:  %s\n  want: %s\n", tag.c_str(), got.c_str(), c.text.c_str());
         ++g_failures;
     } else if (packet_mismatch > 0) {
@@ -231,7 +258,7 @@ int main() {
     std::vector<Case> cases;
     const std::string jfk = std::string(TRANSCRIBE_TEST_SAMPLES_DIR) + "/jfk.wav";
     for (const auto & row : kJfk) {
-        cases.push_back({ jfk, row[0], row[1], row[2], {} });
+        cases.push_back({ jfk, row[0], row[1], row[2], {}, false, {}, {} });
     }
     if (const char * extra = std::getenv("TRANSCRIBE_GIGAAM_ML2_STREAM_CASES"); extra != nullptr && extra[0] != '\0') {
         std::vector<Case> more;

@@ -3,7 +3,8 @@
 
 Reads the GigaAMStreaming reference outputs (one `<clip>/stream_<ctx>_<lang>.json`
 per run, as written by the ML-v2 streaming oracle) and the matching
-`<clip>.wav` files, and writes one `C` line per run plus one `P` line per
+`<clip>.wav` files, and writes one `C` line per run, a `T` line with the e2e
+token ids and their encoder frames (comma-separated), and one `P` line per
 100 ms packet with the e2e ("formatted") text published so far (the
 concatenated deltas). Standard library only.
 
@@ -49,7 +50,9 @@ def main() -> int:
         if ref.get("packet_samples") != 1600:
             print(f"skip {run}: packets are not 100 ms", file=sys.stderr)
             continue
-        lines.append(f"C\t{esc(str(wav))}\t{ctx}\t{esc(lang)}\t{esc(ref['heads']['formatted']['text'])}")
+        e2e = ref["heads"]["formatted"]
+        lines.append(f"C\t{esc(str(wav))}\t{ctx}\t{esc(lang)}\t{esc(e2e['text'])}")
+        lines.append(f"T\t{','.join(map(str, e2e['tokens']))}\t{','.join(map(str, e2e['frames']))}")
         published = ""
         for i, packet in enumerate(ref["packets"]):
             published += packet["formatted"]["text"]

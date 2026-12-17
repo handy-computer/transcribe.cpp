@@ -1977,6 +1977,29 @@ transcribe_apply_warnings(transcribe_gigaam_stream_ml2_encoder_unit)
 add_test(NAME transcribe_gigaam_stream_ml2_encoder_unit COMMAND transcribe_gigaam_stream_ml2_encoder_unit)
 
 # -----------------------------------------------------------------------------
+# GigaAM-Multilingual-v2 streaming end to end on a tiny random-weight model:
+# tokens, frames and per-packet text equal the reference GigaAMStreaming at
+# 160 / 320 / 640 ms (fixture: tests/fixtures/gigaam_ml2_tiny, see README.md)
+# -----------------------------------------------------------------------------
+
+if(TARGET transcribe-common-example)
+    add_executable(transcribe_gigaam_ml2_stream_tiny
+        gigaam_ml2_stream_tiny.cpp)
+
+    target_link_libraries(transcribe_gigaam_ml2_stream_tiny
+        PRIVATE transcribe transcribe-common-example)
+
+    target_compile_definitions(transcribe_gigaam_ml2_stream_tiny PRIVATE
+        "TRANSCRIBE_GIGAAM_ML2_TINY_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gigaam_ml2_tiny\"")
+
+    target_compile_options(transcribe_gigaam_ml2_stream_tiny PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+
+    transcribe_apply_warnings(transcribe_gigaam_ml2_stream_tiny)
+
+    add_test(NAME transcribe_gigaam_ml2_stream_tiny COMMAND transcribe_gigaam_ml2_stream_tiny)
+endif()
+
+# -----------------------------------------------------------------------------
 # Tokenizer decode-only mode unit test
 # -----------------------------------------------------------------------------
 #
