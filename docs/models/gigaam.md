@@ -187,6 +187,31 @@ at `transcribe_stream_begin` and holds for the whole stream: a code
 as the reference's `LanguageEmbedding` parses it. The same hints work for
 offline runs.
 
+The default preset of a Multilingual-v2 GGUF is 640 ms
+(`stt.gigaam.streaming.default_context_ms`; `TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS`
+selects another). It is the most accurate preset, and on a laptop CPU
+(Ryzen AI 9 365, 6 threads, Q4_K_M) a 640 ms chunk computes in about 60 ms
+(RTF about 0.1 with 100 ms packets in real time), the first text appears
+about 0.5 s after the first recognized word starts and the final text
+about 0.1 s after the last packet.
+
+Tests and tools:
+
+- `transcribe_gigaam_ml2_stream_tiny` (always built) streams a tiny
+  random-weight Multilingual-v2 model (`tests/fixtures/gigaam_ml2_tiny`)
+  and pins tokens, frames and per-packet text at 160, 320 and 640 ms against
+  the reference.
+- `transcribe_gigaam_ml2_stream_real_smoke` (real-model tests, needs
+  `TRANSCRIBE_GIGAAM_MULTILINGUAL_V2_GGUF` = an F32 GGUF) checks the final
+  text on `samples/jfk.wav`; with `TRANSCRIBE_GIGAAM_ML2_STREAM_CASES` it
+  takes a case file from `scripts/gigaam_ml2_stream_cases.py`, written from
+  the output of the PyTorch oracle `scripts/gigaam_ml2_stream_reference.py`,
+  and also pins tokens, frames and the text after every packet.
+- `tools/transcribe-stream-bench` measures per-chunk compute, RTF, first
+  partial and final latency, memory and CPU time of a stream, paced in real
+  time or back to back; `scripts/gigaam_ml2_stream_wer.py` scores its output
+  against ground truth and against the F32 reference.
+
 ## GigaAM Multilingual-v2 E2E RNN-T
 
 `gigaam-multilingual-v2-e2e-rnnt` is the `e2e` head of

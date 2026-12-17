@@ -90,8 +90,10 @@ void usage(const char * argv0) {
 bool parse_args(int argc, char ** argv, args_t & a) {
     for (int i = 1; i < argc; ++i) {
         const std::string k    = argv[i];
-        auto              next = [&]() -> const char * { return i + 1 < argc ? argv[++i] : nullptr; };
-        const char *      v    = nullptr;
+        auto              next = [&]() -> const char * {
+            return i + 1 < argc ? argv[++i] : nullptr;
+        };
+        const char * v = nullptr;
         if (k == "-m" || k == "--model") {
             if ((v = next()) == nullptr) {
                 return false;
@@ -240,7 +242,9 @@ std::string num(double x) {
 }
 
 // One stream over `pcm`; returns a JSON object (no trailing newline).
-std::string run_stream(transcribe_model * model, const args_t & a, const std::string & wav,
+std::string run_stream(transcribe_model *         model,
+                       const args_t &             a,
+                       const std::string &        wav,
                        const std::vector<float> & pcm) {
     transcribe_session_params sp;
     transcribe_session_params_init(&sp);
@@ -263,17 +267,17 @@ std::string run_stream(transcribe_model * model, const args_t & a, const std::st
     }
     const double begin_ms = ms_since(begin_t0);
 
-    const size_t        packet = static_cast<size_t>(16 * a.packet_ms);  // 16 kHz
+    const size_t        packet   = static_cast<size_t>(16 * a.packet_ms);  // 16 kHz
     const double        audio_ms = static_cast<double>(pcm.size()) / 16.0;
     std::vector<double> chunk_ms;
-    double              busy_ms        = 0.0;
-    double              virt_clock     = 0.0;  // simulated wall clock (fast pacing)
-    double              first_partial  = NAN;
-    int64_t             last_committed = 0;
-    int                 n_feeds        = 0;
+    double              busy_ms         = 0.0;
+    double              virt_clock      = 0.0;  // simulated wall clock (fast pacing)
+    double              first_partial   = NAN;
+    int64_t             last_committed  = 0;
+    int                 n_feeds         = 0;
     int                 chunk_frames_ms = 0;  // inferred committed step
-    const auto          t0             = clock_type::now();
-    const double        cpu0           = cpu_time_ms();
+    const auto          t0              = clock_type::now();
+    const double        cpu0            = cpu_time_ms();
 
     for (size_t pos = 0; pos < pcm.size(); pos += packet) {
         const size_t take      = std::min(packet, pcm.size() - pos);
@@ -301,7 +305,8 @@ std::string run_stream(transcribe_model * model, const args_t & a, const std::st
             if (chunk_frames_ms == 0 || step < chunk_frames_ms) {
                 chunk_frames_ms = static_cast<int>(step);
             }
-            const int n_chunks = chunk_frames_ms > 0 ? static_cast<int>(std::max<int64_t>(1, step / chunk_frames_ms)) : 1;
+            const int n_chunks =
+                chunk_frames_ms > 0 ? static_cast<int>(std::max<int64_t>(1, step / chunk_frames_ms)) : 1;
             for (int c = 0; c < n_chunks; ++c) {
                 chunk_ms.push_back(dur / n_chunks);
             }
@@ -323,11 +328,11 @@ std::string run_stream(transcribe_model * model, const args_t & a, const std::st
             std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(release - now));
         }
     }
-    const auto   z0 = clock_type::now();
-    const auto   fs = transcribe_stream_finalize(session, &fin);
+    const auto   z0          = clock_type::now();
+    const auto   fs          = transcribe_stream_finalize(session, &fin);
     const double finalize_ms = ms_since(z0);
     busy_ms += finalize_ms;
-    virt_clock         = std::max(virt_clock, release) + finalize_ms;
+    virt_clock            = std::max(virt_clock, release) + finalize_ms;
     const double final_ms = a.realtime ? ms_since(t0) - release : virt_clock - release;
     if (std::isnan(first_partial)) {
         const char * t = transcribe_full_text(session);
@@ -342,7 +347,7 @@ std::string run_stream(transcribe_model * model, const args_t & a, const std::st
     const char *      text_p = transcribe_full_text(session);
     const std::string text   = text_p != nullptr ? text_p : "";
     std::string       tokens, frames;
-    const int         n    = transcribe_n_tokens(session);
+    const int         n              = transcribe_n_tokens(session);
     double            first_token_ms = NAN;
     for (int i = 0; i < n; ++i) {
         transcribe_token tk;
@@ -421,10 +426,10 @@ int main(int argc, char ** argv) {
     const mem_t                  before = read_mem();
     transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
-    mp.backend                = TRANSCRIBE_BACKEND_CPU;
-    mp.no_mmap                = a.no_mmap;
-    transcribe_model * model  = nullptr;
-    const auto         l0     = clock_type::now();
+    mp.backend               = TRANSCRIBE_BACKEND_CPU;
+    mp.no_mmap               = a.no_mmap;
+    transcribe_model * model = nullptr;
+    const auto         l0    = clock_type::now();
     if (const transcribe_status st = transcribe_model_load_file(a.model.c_str(), &mp, &model); st != TRANSCRIBE_OK) {
         std::fprintf(stderr, "load failed: %s\n", transcribe_status_string(st));
         return 1;
@@ -456,7 +461,8 @@ int main(int argc, char ** argv) {
             const size_t want = static_cast<size_t>(a.loop_to_sec * 16000.0);
             const size_t base = pcm.size();
             while (pcm.size() < want) {
-                pcm.insert(pcm.end(), pcm.begin(), pcm.begin() + static_cast<ptrdiff_t>(std::min(base, want - pcm.size())));
+                pcm.insert(pcm.end(), pcm.begin(),
+                           pcm.begin() + static_cast<ptrdiff_t>(std::min(base, want - pcm.size())));
             }
         }
         const std::string line = run_stream(model, a, wav, pcm);

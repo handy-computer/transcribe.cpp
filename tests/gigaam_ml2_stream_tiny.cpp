@@ -151,7 +151,7 @@ int run_case(transcribe_model * model, const Case & c, const std::vector<float> 
             ++failures;
             return;
         }
-        const char *      t   = transcribe_full_text(session);
+        const char *      t    = transcribe_full_text(session);
         const std::string full = t != nullptr ? t : "";
         const std::string got  = final ? full : finished_words(full);
         if (got != c.packets[idx]) {
@@ -232,9 +232,9 @@ int main() {
     }
     transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
-    mp.backend                 = TRANSCRIBE_BACKEND_CPU;
-    transcribe_model * model   = nullptr;
-    const std::string  gguf    = dir + "/gigaam-ml2-tiny-e2e-F32.gguf";
+    mp.backend               = TRANSCRIBE_BACKEND_CPU;
+    transcribe_model * model = nullptr;
+    const std::string  gguf  = dir + "/gigaam-ml2-tiny-e2e-F32.gguf";
     if (const transcribe_status st = transcribe_model_load_file(gguf.c_str(), &mp, &model); st != TRANSCRIBE_OK) {
         std::fprintf(stderr, "gigaam_ml2_stream_tiny: load %s: %s\n", gguf.c_str(), transcribe_status_string(st));
         return EXIT_FAILURE;

@@ -5,7 +5,7 @@ against ground truth and against the F32 reference stream.
 Inputs:
   --runs        one or more JSONL files from tools/transcribe-stream-bench
                 (a {"model": ...} line, then one object per WAV);
-  --truth       JSON {clip: reference text} (clip = WAV stem); clips without
+  --truth       JSON {clip: text or {"text": ...}} (clip = WAV stem); clips without
                 one are scored against the F32 reference only;
   --oracle      directory of the reference outputs
                 (<clip>/stream_<ctx>_<lang>.json, scripts/gigaam_ml2_stream_reference.py);
@@ -64,7 +64,8 @@ def main() -> int:
 
     truth = {}
     if args.truth:
-        truth = {k: v for k, v in json.loads(args.truth.read_text(encoding="utf-8")).items() if not k.startswith("_")}
+        raw = json.loads(args.truth.read_text(encoding="utf-8"))
+        truth = {k: (v["text"] if isinstance(v, dict) else v) for k, v in raw.items() if not k.startswith("_")}
 
     # (quant, ctx, lang) -> clip -> text
     runs: dict[tuple[str, int, str], dict[str, str]] = defaultdict(dict)
@@ -84,10 +85,9 @@ def main() -> int:
 
     # F32 reference rows from the oracle.
     if args.oracle:
-        keys = {(ctx, lang) for (_, ctx, lang) in runs}
-        clips = {c for texts in runs.values() for c in texts}
-        for ctx, lang in keys:
-            for clip in clips:
+        wanted = {(ctx, lang, c) for (_, ctx, lang), texts in runs.items() for c in texts}
+        for ctx, lang, clip in sorted(wanted):
+            if True:
                 ref = args.oracle / clip / f"stream_{ctx}_{lang}.json"
                 if ref.is_file():
                     data = json.loads(ref.read_text(encoding="utf-8"))
