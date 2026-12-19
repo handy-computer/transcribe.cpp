@@ -1307,6 +1307,17 @@ struct transcribe_run_params {
     const char *         prefix;
 
     enum transcribe_transcript_style transcript_style;
+
+    // Optional lookahead for CPU mel prefetch (implemented by cohere_v2): the
+    // next utterance's PCM, if any. A family with a CPU mel frontend may
+    // compute the next mel on a worker while this run's GPU work is in flight;
+    // the following transcribe_run for the same PCM (same pointer and length)
+    // consumes it. This is a prefetch hint, not a batch: it does not change
+    // the decode batch or this run's result. Callers must keep the PCM buffer
+    // alive until the next transcribe_run / session free. Other families ignore
+    // it. next_n_samples <= 0 disables.
+    const float * next_pcm;
+    int32_t       next_n_samples;
 };
 
 TRANSCRIBE_API void transcribe_run_params_init(struct transcribe_run_params * params);

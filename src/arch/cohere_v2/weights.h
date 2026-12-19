@@ -199,6 +199,7 @@ struct DecBlock {
     // Load-time packs (see EncBlock).
     ggml_tensor * self_qkv_w   = nullptr;  // [D, (H + 2 Hkv) hd] = q || k || v
     ggml_tensor * ff_gu_w      = nullptr;  // [D, 2 dff] = gate || up
+    ggml_tensor * cross_kv_w   = nullptr;  // [D, 2 qd] = cross k || cross v
 };
 
 struct BoundaryBlock {
