@@ -1461,7 +1461,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                int &                      last_token_io,
                                                int                        frame_offset,
                                                int                        n_threads,
-                                               std::vector<TdtToken> &    out_tokens) {
+                                               std::vector<TdtToken> &    out_tokens,
+                                               const transcribe::PhraseBoost * boost,
+                                               int *                      boost_state_io) {
     if (enc_out == nullptr || T_enc_new <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1542,6 +1544,12 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
 
     bool predictor_dirty = true;
 
+    // Vocabulary biasing. The automaton state is committed back to the
+    // caller only on return, like `state`, so an error leaves it as it was.
+    int                boost_state = (boost != nullptr && boost_state_io != nullptr) ? *boost_state_io :
+                                                                                       transcribe::PhraseBoost::root;
+    std::vector<float> boosted;
+
     while (step < T_enc_new && iter < max_iters) {
         ++iter;
 
@@ -1562,7 +1570,7 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
         }
 
         const float * token_logits = logits.data();
-        const int     pred_token   = argmax_range(token_logits, n_token_cls);
+        const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
 
         const bool is_blank = (pred_token == blank_id);
         if (is_blank) {
@@ -1577,6 +1585,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
             tok.duration_frames = 1;
             out_tokens.push_back(tok);
 
+            if (boost != nullptr && !boost->empty()) {
+                boost_state = boost->next(boost_state, pred_token);
+            }
             last_token = pred_token;
             std::swap(state, next_state);
             predictor_dirty = true;
@@ -1598,6 +1609,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
     // non-blank state (the predictor's "current" since the last emit).
     state_io      = std::move(state);
     last_token_io = last_token;
+    if (boost != nullptr && boost_state_io != nullptr) {
+        *boost_state_io = boost_state;
+    }
     return TRANSCRIBE_OK;
 }
 
