@@ -40,14 +40,6 @@
 #    endif
 #endif
 
-#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
-#    include <arm_neon.h>
-
-#    include <atomic>
-#    include <condition_variable>
-#    include <mutex>
-#endif
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -118,7 +110,25 @@ bool read_tensor_to_f32(const ggml_tensor * t, std::vector<float> & out) {
     return true;
 }
 
-// Make the joint network's weights resident as fp32 ggml tensors on the
+bool use_q8_decoder_weights(int inner_dim) {
+    if ((inner_dim % 32) != 0 || transcribe::debug::enabled()) {
+        return false;
+    }
+    const char * env = std::getenv("TRANSCRIBE_PARAKEET_FAST_DECODER");
+    return env == nullptr || env[0] != '0';
+}
+
+void upload_matrix_tensor(ggml_tensor * dst, const float * src, int cols, int rows) {
+    if (dst->type == GGML_TYPE_Q8_0) {
+        std::vector<uint8_t> q(ggml_nbytes(dst));
+        ggml_quantize_chunk(GGML_TYPE_Q8_0, src, q.data(), 0, rows, cols, nullptr);
+        ggml_backend_tensor_set(dst, q.data(), 0, q.size());
+    } else {
+        ggml_backend_tensor_set(dst, src, 0, static_cast<size_t>(cols) * static_cast<size_t>(rows) * sizeof(float));
+    }
+}
+
+// Make the joint network's weights resident as ggml tensors on the
 // model: enc / pred / out projections. Built once at load. out_w is
 // dequantized from the model tensor src_out_w; the rest come from the
 // host mirrors, freed here once uploaded. On failure frees partial state
@@ -167,30 +177,32 @@ bool build_joint_weight(HostJoint & j, const ggml_tensor * src_out_w) {
         return fail();
     }
 
-    j.g_enc_w  = ggml_new_tensor_2d(j.w_ctx, GGML_TYPE_F32, j.d_enc, joint_h);
-    j.g_enc_b  = ggml_new_tensor_1d(j.w_ctx, GGML_TYPE_F32, joint_h);
-    j.g_pred_w = ggml_new_tensor_2d(j.w_ctx, GGML_TYPE_F32, j.pred_hidden, joint_h);
-    j.g_pred_b = ggml_new_tensor_1d(j.w_ctx, GGML_TYPE_F32, joint_h);
-    j.gw_w     = ggml_new_tensor_2d(j.w_ctx, GGML_TYPE_F32, joint_h, joint_n);
-    j.gw_b     = ggml_new_tensor_1d(j.w_ctx, GGML_TYPE_F32, joint_n);
+    const ggml_type pred_w_type = use_q8_decoder_weights(j.pred_hidden) ? GGML_TYPE_Q8_0 : GGML_TYPE_F32;
+    const ggml_type out_w_type  = use_q8_decoder_weights(joint_h) ? GGML_TYPE_Q8_0 : GGML_TYPE_F32;
+    j.g_enc_w                   = ggml_new_tensor_2d(j.w_ctx, GGML_TYPE_F32, j.d_enc, joint_h);
+    j.g_enc_b                   = ggml_new_tensor_1d(j.w_ctx, GGML_TYPE_F32, joint_h);
+    j.g_pred_w                  = ggml_new_tensor_2d(j.w_ctx, pred_w_type, j.pred_hidden, joint_h);
+    j.g_pred_b                  = ggml_new_tensor_1d(j.w_ctx, GGML_TYPE_F32, joint_h);
+    j.gw_w                      = ggml_new_tensor_2d(j.w_ctx, out_w_type, joint_h, joint_n);
+    j.gw_b                      = ggml_new_tensor_1d(j.w_ctx, GGML_TYPE_F32, joint_n);
 
     j.w_buf = ggml_backend_alloc_ctx_tensors(j.w_ctx, j.w_backend);
     if (j.w_buf == nullptr) {
         return fail();
     }
 
-    // out_w: dequantize the model tensor to fp32 once.
+    // out_w: dequantize once (and pack to Q8_0 for n=1 GEMV when enabled).
     {
         std::vector<float> tmp;
         if (!read_tensor_to_f32(src_out_w, tmp)) {
             return fail();
         }
-        ggml_backend_tensor_set(j.gw_w, tmp.data(), 0, tmp.size() * sizeof(float));
+        upload_matrix_tensor(j.gw_w, tmp.data(), joint_h, joint_n);
     }
     // The rest come from the host mirrors.
     ggml_backend_tensor_set(j.g_enc_w, j.enc_w.data(), 0, j.enc_w.size() * sizeof(float));
     ggml_backend_tensor_set(j.g_enc_b, j.enc_b.data(), 0, j.enc_b.size() * sizeof(float));
-    ggml_backend_tensor_set(j.g_pred_w, j.pred_w.data(), 0, j.pred_w.size() * sizeof(float));
+    upload_matrix_tensor(j.g_pred_w, j.pred_w.data(), j.pred_hidden, joint_h);
     ggml_backend_tensor_set(j.g_pred_b, j.pred_b.data(), 0, j.pred_b.size() * sizeof(float));
     ggml_backend_tensor_set(j.gw_b, j.out_b.data(), 0, j.out_b.size() * sizeof(float));
 
@@ -205,11 +217,10 @@ bool build_joint_weight(HostJoint & j, const ggml_tensor * src_out_w) {
     return true;
 }
 
-// Make the predictor LSTM weights resident as fp32 ggml tensors for the
-// per-call PredGraph. Built once at load. ne is [pred_hidden, 4*pred_hidden]
-// for Wx/Wh (row-major [4*H, H] host bytes as a mul_mat operand) and
-// [4*pred_hidden] for the bias. On failure frees partial state and returns
-// false (lstm_ready stays false → hard decode error).
+// Make the predictor LSTM weights resident as ggml tensors for the
+// per-call PredGraph. Built once at load. Packs [Wx | Wh] row-wise into
+// g_Wxh [2*H, 4*H] (Q8_0 for n=1 GEMV when enabled, else F32). On failure
+// frees partial state and returns false (lstm_ready stays false → hard decode error).
 bool build_pred_weights(HostPredictor & p) {
     const int H      = p.pred_hidden;
     const int four_H = 4 * H;
@@ -232,9 +243,8 @@ bool build_pred_weights(HostPredictor & p) {
             p.lstm_w_backend = nullptr;
         }
         for (auto & lh : p.lstm) {
-            lh.g_Wx = nullptr;
-            lh.g_Wh = nullptr;
-            lh.g_b  = nullptr;
+            lh.g_Wxh = nullptr;
+            lh.g_b   = nullptr;
         }
         p.lstm_ready = false;
         return false;
@@ -248,7 +258,7 @@ bool build_pred_weights(HostPredictor & p) {
     }
 
     ggml_init_params ip{};
-    ip.mem_size   = ggml_tensor_overhead() * static_cast<size_t>(L * 3 + 1);
+    ip.mem_size   = ggml_tensor_overhead() * static_cast<size_t>(L * 2 + 1);
     ip.mem_buffer = nullptr;
     ip.no_alloc   = true;
     p.lstm_w_ctx  = ggml_init(ip);
@@ -256,10 +266,10 @@ bool build_pred_weights(HostPredictor & p) {
         return fail();
     }
 
+    const ggml_type w_type = use_q8_decoder_weights(2 * H) ? GGML_TYPE_Q8_0 : GGML_TYPE_F32;
     for (int l = 0; l < L; ++l) {
         auto & lh = p.lstm[l];
-        lh.g_Wx   = ggml_new_tensor_2d(p.lstm_w_ctx, GGML_TYPE_F32, H, four_H);
-        lh.g_Wh   = ggml_new_tensor_2d(p.lstm_w_ctx, GGML_TYPE_F32, H, four_H);
+        lh.g_Wxh  = ggml_new_tensor_2d(p.lstm_w_ctx, w_type, 2 * H, four_H);
         lh.g_b    = ggml_new_tensor_1d(p.lstm_w_ctx, GGML_TYPE_F32, four_H);
     }
 
@@ -268,10 +278,15 @@ bool build_pred_weights(HostPredictor & p) {
         return fail();
     }
 
+    std::vector<float> wxh(static_cast<size_t>(four_H) * static_cast<size_t>(2 * H));
     for (int l = 0; l < L; ++l) {
         auto & lh = p.lstm[l];
-        ggml_backend_tensor_set(lh.g_Wx, lh.Wx.data(), 0, lh.Wx.size() * sizeof(float));
-        ggml_backend_tensor_set(lh.g_Wh, lh.Wh.data(), 0, lh.Wh.size() * sizeof(float));
+        for (int r = 0; r < four_H; ++r) {
+            float * dst = wxh.data() + static_cast<size_t>(r) * static_cast<size_t>(2 * H);
+            std::memcpy(dst, lh.Wx.data() + static_cast<size_t>(r) * H, static_cast<size_t>(H) * sizeof(float));
+            std::memcpy(dst + H, lh.Wh.data() + static_cast<size_t>(r) * H, static_cast<size_t>(H) * sizeof(float));
+        }
+        upload_matrix_tensor(lh.g_Wxh, wxh.data(), 2 * H, four_H);
         ggml_backend_tensor_set(lh.g_b, lh.b.data(), 0, lh.b.size() * sizeof(float));
         // Host mirrors now resident in ggml — release them.
         std::vector<float>().swap(lh.Wx);
@@ -302,9 +317,8 @@ struct JointGraph {
     ggml_backend_t        backend = nullptr;  // BORROWED (PredGraph's); NOT freed here
     ggml_backend_buffer_t buf     = nullptr;
     ggml_cgraph *         graph   = nullptr;
-    ggml_tensor *         pred_in = nullptr;  // [pred_hidden] fp32 input (decoder out)
-    ggml_tensor *         enc_in  = nullptr;  // [joint_h] fp32 input (enc_proj frame)
-    ggml_tensor *         logits  = nullptr;  // [joint_n] fp32 output
+    ggml_tensor *         act_in  = nullptr;  // [joint_h] activated (enc_proj + pred_proj)
+    ggml_tensor *         logits  = nullptr;  // [joint_n] out_w @ act_in
     bool                  ready   = false;
 
     JointGraph() = default;
@@ -323,14 +337,9 @@ struct JointGraph {
     JointGraph & operator=(const JointGraph &) = delete;
 };
 
-// Build the full joint graph on the shared `backend` (PredGraph's pool).
-// Returns false if the resident weights are absent or any ggml step
-// fails (→ hard decode error).
+// Build the single-matmul joint output graph on the shared `backend`.
 bool build_joint_graph(JointGraph & g, const HostJoint & j, ggml_backend_t backend) {
-    if (backend == nullptr) {
-        return false;
-    }
-    if (!j.w_ready || j.gw_w == nullptr || j.gw_b == nullptr || j.g_pred_w == nullptr || j.g_pred_b == nullptr) {
+    if (backend == nullptr || !j.w_ready || j.gw_w == nullptr || j.gw_b == nullptr) {
         return false;
     }
 
@@ -345,16 +354,15 @@ bool build_joint_graph(JointGraph & g, const HostJoint & j, ggml_backend_t backe
             ggml_free(g.ctx);
             g.ctx = nullptr;
         }
-        g.pred_in = nullptr;
-        g.enc_in  = nullptr;
-        g.logits  = nullptr;
-        g.graph   = nullptr;
-        g.ready   = false;
+        g.act_in = nullptr;
+        g.logits = nullptr;
+        g.graph  = nullptr;
+        g.ready  = false;
         return false;
     };
 
     ggml_init_params ip{};
-    ip.mem_size   = ggml_tensor_overhead() * 16 + ggml_graph_overhead();
+    ip.mem_size   = ggml_tensor_overhead() * 8 + ggml_graph_overhead();
     ip.mem_buffer = nullptr;
     ip.no_alloc   = true;
     g.ctx         = ggml_init(ip);
@@ -362,27 +370,9 @@ bool build_joint_graph(JointGraph & g, const HostJoint & j, ggml_backend_t backe
         return fail();
     }
 
-    g.pred_in = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, j.pred_hidden);
-    ggml_set_input(g.pred_in);
-    g.enc_in = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, j.joint_h);
-    ggml_set_input(g.enc_in);
-
-    // pred_proj = pred_w @ pred_in + pred_b   [joint_h]
-    ggml_tensor * pred_proj = ggml_add(g.ctx, ggml_mul_mat(g.ctx, j.g_pred_w, g.pred_in), j.g_pred_b);
-    // summed = enc_proj + pred_proj           [joint_h]
-    ggml_tensor * summed    = ggml_add(g.ctx, g.enc_in, pred_proj);
-    // activation — loader allow-list guarantees exactly one of relu/sigmoid/tanh.
-    ggml_tensor * activated;
-    if (j.activation == "relu") {
-        activated = ggml_relu(g.ctx, summed);
-    } else if (j.activation == "sigmoid") {
-        activated = ggml_sigmoid(g.ctx, summed);
-    } else {  // "tanh"
-        activated = ggml_tanh(g.ctx, summed);
-    }
-    // logits = out_w @ activated + out_b      [joint_n]
-    ggml_tensor * mm = ggml_mul_mat(g.ctx, j.gw_w, activated);
-    g.logits         = ggml_add(g.ctx, mm, j.gw_b);
+    g.act_in = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, j.joint_h);
+    ggml_set_input(g.act_in);
+    g.logits = ggml_mul_mat(g.ctx, j.gw_w, g.act_in);
     ggml_set_output(g.logits);
 
     g.buf = ggml_backend_alloc_ctx_tensors(g.ctx, g.backend);
@@ -430,16 +420,17 @@ struct PredGraph {
     ggml_context *             ctx     = nullptr;
     ggml_backend_t             backend = nullptr;
     ggml_backend_buffer_t      buf     = nullptr;
-    ggml_cgraph *              graph   = nullptr;
     ggml_threadpool_t          tp      = nullptr;
-    ggml_tensor *              x       = nullptr;  // [H] input embedding
-    std::vector<ggml_tensor *> ph;                 // [H] prev hidden per layer (input)
-    std::vector<ggml_tensor *> pc;                 // [H] prev cell   per layer (input)
-    std::vector<ggml_tensor *> nh;                 // [H] new  hidden per layer (output)
-    std::vector<ggml_tensor *> nc;                 // [H] new  cell   per layer (output)
-    int                        H     = 0;
-    int                        L     = 0;
-    bool                       ready = false;
+    std::vector<ggml_tensor *> xh;                   // [2*H] [in | prev_h] per layer
+    std::vector<ggml_tensor *> gates;                // [4*H] Wxh @ xh per layer
+    std::vector<ggml_cgraph *> l_graph;              // 1-node mul_mat graph per layer
+    ggml_tensor *              proj_in   = nullptr;  // [H] final hidden state
+    ggml_tensor *              pred_proj = nullptr;  // [joint_h] pred_w @ proj_in
+    ggml_cgraph *              proj_g    = nullptr;  // 1-node mul_mat graph for pred_proj
+    int                        H         = 0;
+    int                        joint_h   = 0;
+    int                        L         = 0;
+    bool                       ready     = false;
 
     PredGraph() = default;
 
@@ -460,11 +451,11 @@ struct PredGraph {
     PredGraph & operator=(const PredGraph &) = delete;
 };
 
-// Build the per-call LSTM graph around the resident p.lstm[*].g_Wx/g_Wh/g_b.
-// Returns false if the resident weights are absent or any ggml step fails
-// (→ hard decode error). n_threads is the resolved (>0) thread count.
-bool build_pred_graph(PredGraph & g, const HostPredictor & p, int n_threads) {
-    if (!p.lstm_ready) {
+// Build per-layer 1-node mul_mat graphs around p.lstm[*].g_Wxh and j.g_pred_w.
+// Elementwise LSTM gates run on the host between dispatches to avoid ~25
+// per-op threadpool barriers per token step.
+bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint & j, int n_threads) {
+    if (!p.lstm_ready || !j.w_ready || j.g_pred_w == nullptr || j.g_pred_b == nullptr) {
         return false;
     }
     const int H = p.pred_hidden;
@@ -488,18 +479,19 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, int n_threads) {
             safe_backend_free(g.backend);
             g.backend = nullptr;
         }
-        g.x     = nullptr;
-        g.graph = nullptr;
-        g.ready = false;
-        g.ph.clear();
-        g.pc.clear();
-        g.nh.clear();
-        g.nc.clear();
+        g.proj_in   = nullptr;
+        g.pred_proj = nullptr;
+        g.proj_g    = nullptr;
+        g.ready     = false;
+        g.xh.clear();
+        g.gates.clear();
+        g.l_graph.clear();
         return false;
     };
 
-    g.H = H;
-    g.L = L;
+    g.H       = H;
+    g.joint_h = j.joint_h;
+    g.L       = L;
 
     g.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     if (g.backend == nullptr) {
@@ -512,11 +504,6 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, int n_threads) {
             set_n_threads(g.backend, std::max(1, n_threads));
         }
     }
-    // Persistent threadpool so the per-step graph_compute reuses workers instead
-    // of spawning a transient pool each call. ggml's default hybrid-polling
-    // (poll=50) keeps the workers hot between the sub-millisecond per-step
-    // dispatches; poll=0 (park-immediately) was measured to regress pred to
-    // 70-110 ms because parked workers are slow to reschedule.
     {
         auto tp_new = (pfn_threadpool_new) cpu_backend_proc(g.backend, "ggml_threadpool_new");
         auto tp_set = (pfn_set_threadpool) cpu_backend_proc(g.backend, "ggml_backend_cpu_set_threadpool");
@@ -527,13 +514,11 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, int n_threads) {
                 tp_set(g.backend, g.tp);
             }
         }
-        // If unresolved (non-CPU exotic backend), g.tp stays null and each
-        // graph_compute spawns a transient pool — correct, just less tuned.
     }
 
     ggml_init_params ip{};
-    // ~17 op nodes/layer + (1 + 2L) input tensors; generous headroom.
-    ip.mem_size   = ggml_tensor_overhead() * static_cast<size_t>(32 * L + 16) + ggml_graph_overhead();
+    ip.mem_size =
+        ggml_tensor_overhead() * static_cast<size_t>(4 * L + 8) + ggml_graph_overhead() * static_cast<size_t>(L + 2);
     ip.mem_buffer = nullptr;
     ip.no_alloc   = true;
     g.ctx         = ggml_init(ip);
@@ -541,52 +526,31 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, int n_threads) {
         return fail();
     }
 
-    g.x = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, H);
-    ggml_set_input(g.x);
-    g.ph.assign(static_cast<size_t>(L), nullptr);
-    g.pc.assign(static_cast<size_t>(L), nullptr);
-    g.nh.assign(static_cast<size_t>(L), nullptr);
-    g.nc.assign(static_cast<size_t>(L), nullptr);
+    g.xh.resize(static_cast<size_t>(L));
+    g.gates.resize(static_cast<size_t>(L));
+    g.l_graph.resize(static_cast<size_t>(L));
     for (int l = 0; l < L; ++l) {
-        g.ph[l] = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, H);
-        ggml_set_input(g.ph[l]);
-        g.pc[l] = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, H);
-        ggml_set_input(g.pc[l]);
+        g.xh[l] = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, 2 * H);
+        ggml_set_input(g.xh[l]);
+        g.gates[l] = ggml_mul_mat(g.ctx, p.lstm[static_cast<size_t>(l)].g_Wxh, g.xh[l]);
+        ggml_set_output(g.gates[l]);
     }
-
-    // gates = Wx@x + Wh@h_prev + b; split [i,f,g,o]; c' = f*c + i*g; h' = o*tanh(c').
-    // Gate order [i, f, g, o] (PyTorch standard).
-    ggml_tensor * in = g.x;
-    for (int l = 0; l < L; ++l) {
-        const auto &  lh = p.lstm[static_cast<size_t>(l)];
-        ggml_tensor * gates =
-            ggml_add(g.ctx, ggml_add(g.ctx, ggml_mul_mat(g.ctx, lh.g_Wx, in), ggml_mul_mat(g.ctx, lh.g_Wh, g.ph[l])),
-                     lh.g_b);  // [4H]
-        auto part = [&](int k) {
-            return ggml_view_1d(g.ctx, gates, H,
-                                static_cast<size_t>(k) * static_cast<size_t>(H) * ggml_element_size(gates));
-        };
-        ggml_tensor * i_ = ggml_sigmoid(g.ctx, part(0));
-        ggml_tensor * f_ = ggml_sigmoid(g.ctx, part(1));
-        ggml_tensor * gg = ggml_tanh(g.ctx, part(2));
-        ggml_tensor * o_ = ggml_sigmoid(g.ctx, part(3));
-        g.nc[l]          = ggml_add(g.ctx, ggml_mul(g.ctx, f_, g.pc[l]), ggml_mul(g.ctx, i_, gg));
-        ggml_set_output(g.nc[l]);
-        g.nh[l] = ggml_mul(g.ctx, o_, ggml_tanh(g.ctx, g.nc[l]));
-        ggml_set_output(g.nh[l]);
-        in = g.nh[l];
-    }
+    g.proj_in = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, H);
+    ggml_set_input(g.proj_in);
+    g.pred_proj = ggml_mul_mat(g.ctx, j.g_pred_w, g.proj_in);
+    ggml_set_output(g.pred_proj);
 
     g.buf = ggml_backend_alloc_ctx_tensors(g.ctx, g.backend);
     if (g.buf == nullptr) {
         return fail();
     }
 
-    g.graph = ggml_new_graph(g.ctx);
     for (int l = 0; l < L; ++l) {
-        ggml_build_forward_expand(g.graph, g.nh[l]);
-        ggml_build_forward_expand(g.graph, g.nc[l]);
+        g.l_graph[l] = ggml_new_graph(g.ctx);
+        ggml_build_forward_expand(g.l_graph[l], g.gates[l]);
     }
+    g.proj_g = ggml_new_graph(g.ctx);
+    ggml_build_forward_expand(g.proj_g, g.pred_proj);
     g.ready = true;
     return true;
 }
@@ -622,378 +586,6 @@ HostPredictor::~HostPredictor() {
 static int resolve_decode_threads(int n_threads) {
     return n_threads > 0 ? n_threads : transcribe::default_n_threads();
 }
-
-#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
-
-namespace {
-
-bool fast_decoder_enabled() {
-    const char * v = std::getenv("TRANSCRIBE_PARAKEET_FAST_DECODER");
-    return v == nullptr || v[0] == '\0' || v[0] != '0';
-}
-
-inline float fast_sigmoid(float x) {
-    return 1.0f / (1.0f + std::exp(-x));
-}
-
-// Persistent spin-burst threadpool: workers park on cv between utterances
-// (zero idle CPU) and spin-wait on an atomic epoch during a decode burst so
-// per-step barriers take ~1 us instead of OS wakeup latency.
-struct FastSpinPool {
-    int                      n_threads = 1;
-    std::vector<std::thread> workers;
-    std::mutex               mtx;
-    std::condition_variable  cv;
-    std::atomic<bool>        burst_active{ false };
-    std::atomic<bool>        stop{ false };
-    std::atomic<uint64_t>    epoch{ 0 };
-    std::atomic<int>         done{ 0 };
-    int                      active_threads = 1;
-    void (*fn_ptr)(void *, int)             = nullptr;
-    void * fn_ctx                           = nullptr;
-
-    explicit FastSpinPool(int nt) : n_threads(std::max(1, nt)) {
-        const int nw = n_threads - 1;
-        workers.reserve(static_cast<size_t>(nw));
-        for (int w = 0; w < nw; ++w) {
-            const int tid = w + 1;
-            workers.emplace_back([this, tid]() {
-                uint64_t my_epoch = 0;
-                while (true) {
-                    if (!burst_active.load(std::memory_order_acquire)) {
-                        std::unique_lock<std::mutex> lk(mtx);
-                        cv.wait(lk, [this]() {
-                            return stop.load(std::memory_order_relaxed) || burst_active.load(std::memory_order_acquire);
-                        });
-                        if (stop.load(std::memory_order_relaxed)) {
-                            return;
-                        }
-                        continue;
-                    }
-                    const uint64_t cur = epoch.load(std::memory_order_acquire);
-                    if (cur != my_epoch) {
-                        my_epoch = cur;
-                        if (tid < active_threads) {
-                            fn_ptr(fn_ctx, tid);
-                        }
-                        done.fetch_add(1, std::memory_order_release);
-                    } else {
-                        __asm__ volatile("yield");
-                    }
-                }
-            });
-        }
-    }
-
-    ~FastSpinPool() {
-        {
-            std::lock_guard<std::mutex> lk(mtx);
-            stop.store(true, std::memory_order_release);
-            burst_active.store(false, std::memory_order_release);
-        }
-        cv.notify_all();
-        for (auto & t : workers) {
-            if (t.joinable()) {
-                t.join();
-            }
-        }
-    }
-
-    void begin_burst(int active_nt) {
-        active_threads = std::max(1, std::min(active_nt, n_threads));
-        if (active_threads <= 1 || workers.empty()) {
-            return;
-        }
-        {
-            std::lock_guard<std::mutex> lk(mtx);
-            burst_active.store(true, std::memory_order_release);
-        }
-        cv.notify_all();
-    }
-
-    void end_burst() {
-        if (!burst_active.load(std::memory_order_relaxed)) {
-            return;
-        }
-        std::lock_guard<std::mutex> lk(mtx);
-        burst_active.store(false, std::memory_order_release);
-    }
-
-    template <typename Fn> void run(Fn && fn) {
-        if (active_threads <= 1 || workers.empty()) {
-            fn(0);
-            return;
-        }
-        fn_ctx = static_cast<void *>(&fn);
-        fn_ptr = [](void * ctx, int tid) {
-            (*static_cast<Fn *>(ctx))(tid);
-        };
-        done.store(0, std::memory_order_relaxed);
-        epoch.fetch_add(1, std::memory_order_release);
-        fn(0);
-        const int nw = static_cast<int>(workers.size());
-        while (done.load(std::memory_order_acquire) < nw) {
-            __asm__ volatile("yield");
-        }
-    }
-};
-
-inline float quantize_f32_to_i8(const float * x, int n, int8_t * q) {
-    float32x4_t vmax = vdupq_n_f32(0.0f);
-    for (int i = 0; i < n; i += 4) {
-        vmax = vmaxq_f32(vmax, vabsq_f32(vld1q_f32(x + i)));
-    }
-    const float amax = vmaxvq_f32(vmax);
-    if (amax <= 1e-12f) {
-        std::memset(q, 0, static_cast<size_t>(n));
-        return 0.0f;
-    }
-    const float       inv  = 127.0f / amax;
-    const float32x4_t vinv = vdupq_n_f32(inv);
-    for (int i = 0; i < n; i += 16) {
-        int32x4_t a  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i), vinv));
-        int32x4_t b  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i + 4), vinv));
-        int32x4_t c  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i + 8), vinv));
-        int32x4_t d  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i + 12), vinv));
-        int16x8_t ab = vcombine_s16(vqmovn_s32(a), vqmovn_s32(b));
-        int16x8_t cd = vcombine_s16(vqmovn_s32(c), vqmovn_s32(d));
-        vst1q_s8(q + i, vcombine_s8(vqmovn_s16(ab), vqmovn_s16(cd)));
-    }
-    return amax / 127.0f;
-}
-
-inline void dot4_i8(const int8_t * w4, const int8_t * x, int K, int32_t out[4]) {
-    const int8_t * r0 = w4;
-    const int8_t * r1 = w4 + K;
-    const int8_t * r2 = w4 + 2 * K;
-    const int8_t * r3 = w4 + 3 * K;
-    int32x4_t      a0 = vdupq_n_s32(0);
-    int32x4_t      a1 = vdupq_n_s32(0);
-    int32x4_t      a2 = vdupq_n_s32(0);
-    int32x4_t      a3 = vdupq_n_s32(0);
-    for (int k = 0; k < K; k += 16) {
-        int8x16_t vx = vld1q_s8(x + k);
-        a0           = vdotq_s32(a0, vld1q_s8(r0 + k), vx);
-        a1           = vdotq_s32(a1, vld1q_s8(r1 + k), vx);
-        a2           = vdotq_s32(a2, vld1q_s8(r2 + k), vx);
-        a3           = vdotq_s32(a3, vld1q_s8(r3 + k), vx);
-    }
-    out[0] = vaddvq_s32(a0);
-    out[1] = vaddvq_s32(a1);
-    out[2] = vaddvq_s32(a2);
-    out[3] = vaddvq_s32(a3);
-}
-
-inline void quantize_row_i8(const float * src, int K, int8_t * dst, float & scale_out) {
-    float amax = 0.0f;
-    for (int k = 0; k < K; ++k) {
-        const float a = std::fabs(src[k]);
-        if (a > amax) {
-            amax = a;
-        }
-    }
-    if (amax <= 1e-12f) {
-        std::memset(dst, 0, static_cast<size_t>(K));
-        scale_out = 0.0f;
-        return;
-    }
-    const float inv = 127.0f / amax;
-    for (int k = 0; k < K; ++k) {
-        const int v = static_cast<int>(std::lrintf(src[k] * inv));
-        dst[k]      = static_cast<int8_t>(std::max(-127, std::min(127, v)));
-    }
-    scale_out = amax / 127.0f;
-}
-
-}  // namespace
-
-struct FastTransducerWeights {
-    bool                          ready       = false;
-    bool                          use_emb_lut = false;
-    int                           H           = 0;
-    int                           pred_vocab  = 0;
-    int                           joint_h     = 0;
-    int                           joint_n     = 0;
-    // When use_emb_lut is true (pred_vocab <= 2048, ~10 MB):
-    // precomputed [pred_vocab + 1, H, 4] gate-interleaved Wx0 @ embed + b0,
-    // paired with int8 Wh0 [H, 4, H].
-    std::vector<float>            wx0_emb_lut;
-    std::vector<int8_t>           wh0_i8;
-    std::vector<float>            wh0_sw;
-    // When use_emb_lut is false (larger vocabs, e.g. 8K):
-    // concatenated int8 [Wx0 | Wh0] [H, 4, 2*H] (~3.2 MB) + interleaved b0.
-    std::vector<int8_t>           w0_cat_i8;
-    std::vector<float>            w0_cat_sw;
-    std::vector<float>            b0_interleaved;
-    // Layer-1 [Wx1 | Wh1] quantized int8, gate-interleaved [H, 4, 2*H] + scale + bias.
-    std::vector<int8_t>           w1_cat_i8;
-    std::vector<float>            w1_cat_sw;
-    std::vector<float>            b1_interleaved;
-    // joint.pred quantized int8 [joint_h, H] + scale + bias.
-    std::vector<int8_t>           jp_i8;
-    std::vector<float>            jp_sw;
-    std::vector<float>            jp_b;
-    std::mutex                    pool_mtx;
-    std::unique_ptr<FastSpinPool> pool;
-};
-
-namespace {
-
-void build_fast_transducer_weights(HostDecoderWeights & out) {
-    if ((out.head_kind != HostHeadKind::RNNT && out.head_kind != HostHeadKind::TDT) || out.predictor.lstm.size() != 2 ||
-        !out.predictor.lstm_ready || !out.joint.w_ready || out.joint.activation != "relu") {
-        return;
-    }
-    const int H          = out.predictor.pred_hidden;
-    const int pred_vocab = out.predictor.pred_vocab;
-    const int joint_h    = out.joint.joint_h;
-    const int joint_n    = out.joint.joint_n;
-    if (H <= 0 || (H % 16) != 0 || joint_h <= 0 || (joint_h % 4) != 0) {
-        return;
-    }
-    if (out.head_kind == HostHeadKind::TDT && joint_n < pred_vocab + static_cast<int>(out.tdt_durations.size())) {
-        return;
-    }
-
-    const auto * wx0 = static_cast<const float *>(out.predictor.lstm[0].g_Wx->data);
-    const auto * wh0 = static_cast<const float *>(out.predictor.lstm[0].g_Wh->data);
-    const auto * b0  = static_cast<const float *>(out.predictor.lstm[0].g_b->data);
-    const auto * wx1 = static_cast<const float *>(out.predictor.lstm[1].g_Wx->data);
-    const auto * wh1 = static_cast<const float *>(out.predictor.lstm[1].g_Wh->data);
-    const auto * b1  = static_cast<const float *>(out.predictor.lstm[1].g_b->data);
-    const auto * jpw = static_cast<const float *>(out.joint.g_pred_w->data);
-    const auto * jpb = static_cast<const float *>(out.joint.g_pred_b->data);
-    if (!wx0 || !wh0 || !b0 || !wx1 || !wh1 || !b1 || !jpw || !jpb) {
-        return;
-    }
-
-    auto      fw    = std::make_unique<FastTransducerWeights>();
-    const int G     = 4 * H;
-    fw->H           = H;
-    fw->pred_vocab  = pred_vocab;
-    fw->joint_h     = joint_h;
-    fw->joint_n     = joint_n;
-    // Cap LUT memory (~10 MB at vocab=1025, H=640). Larger vocabs (e.g. 8K)
-    // use concatenated int8 [Wx0 | Wh0] (~3.2 MB regardless of vocab size).
-    fw->use_emb_lut = (pred_vocab <= 2048);
-
-    if (fw->use_emb_lut) {
-        std::vector<float> tmp_lut(static_cast<size_t>(pred_vocab) * static_cast<size_t>(G));
-        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, pred_vocab, G, H, 1.0f, out.predictor.embed_w.data(), H,
-                    wx0, H, 0.0f, tmp_lut.data(), G);
-        fw->wx0_emb_lut.resize(static_cast<size_t>(pred_vocab + 1) * static_cast<size_t>(G));
-        for (int t = 0; t < pred_vocab; ++t) {
-            const float * src = tmp_lut.data() + static_cast<size_t>(t) * static_cast<size_t>(G);
-            float *       dst = fw->wx0_emb_lut.data() + static_cast<size_t>(t) * static_cast<size_t>(G);
-            for (int j = 0; j < H; ++j) {
-                dst[4 * j + 0] = src[j + 0 * H] + b0[j + 0 * H];
-                dst[4 * j + 1] = src[j + 1 * H] + b0[j + 1 * H];
-                dst[4 * j + 2] = src[j + 2 * H] + b0[j + 2 * H];
-                dst[4 * j + 3] = src[j + 3 * H] + b0[j + 3 * H];
-            }
-        }
-        // Row `pred_vocab` is the start-of-sequence (last_token < 0) zero-embedding row (= b0).
-        float * dst = fw->wx0_emb_lut.data() + static_cast<size_t>(pred_vocab) * static_cast<size_t>(G);
-        for (int j = 0; j < H; ++j) {
-            dst[4 * j + 0] = b0[j + 0 * H];
-            dst[4 * j + 1] = b0[j + 1 * H];
-            dst[4 * j + 2] = b0[j + 2 * H];
-            dst[4 * j + 3] = b0[j + 3 * H];
-        }
-
-        fw->wh0_i8.resize(static_cast<size_t>(G) * static_cast<size_t>(H));
-        fw->wh0_sw.resize(static_cast<size_t>(G));
-        for (int j = 0; j < H; ++j) {
-            for (int g = 0; g < 4; ++g) {
-                const int dst_r = 4 * j + g;
-                const int src_r = g * H + j;
-                quantize_row_i8(wh0 + static_cast<size_t>(src_r) * static_cast<size_t>(H), H,
-                                fw->wh0_i8.data() + static_cast<size_t>(dst_r) * static_cast<size_t>(H),
-                                fw->wh0_sw[static_cast<size_t>(dst_r)]);
-            }
-        }
-    } else {
-        const int K0 = 2 * H;
-        fw->w0_cat_i8.resize(static_cast<size_t>(G) * static_cast<size_t>(K0));
-        fw->w0_cat_sw.resize(static_cast<size_t>(G));
-        fw->b0_interleaved.resize(static_cast<size_t>(G));
-        std::vector<float> cat_row(static_cast<size_t>(K0));
-        for (int j = 0; j < H; ++j) {
-            for (int g = 0; g < 4; ++g) {
-                const int dst_r = 4 * j + g;
-                const int src_r = g * H + j;
-                std::memcpy(cat_row.data(), wx0 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
-                            static_cast<size_t>(H) * sizeof(float));
-                std::memcpy(cat_row.data() + H, wh0 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
-                            static_cast<size_t>(H) * sizeof(float));
-                quantize_row_i8(cat_row.data(), K0,
-                                fw->w0_cat_i8.data() + static_cast<size_t>(dst_r) * static_cast<size_t>(K0),
-                                fw->w0_cat_sw[static_cast<size_t>(dst_r)]);
-                fw->b0_interleaved[static_cast<size_t>(dst_r)] = b0[src_r];
-            }
-        }
-    }
-
-    // Layer-1 [Wx1 | Wh1] concatenated in gate-interleaved layout [H, 4, 2*H].
-    const int K1 = 2 * H;
-    fw->w1_cat_i8.resize(static_cast<size_t>(G) * static_cast<size_t>(K1));
-    fw->w1_cat_sw.resize(static_cast<size_t>(G));
-    fw->b1_interleaved.resize(static_cast<size_t>(G));
-    std::vector<float> cat_row(static_cast<size_t>(K1));
-    for (int j = 0; j < H; ++j) {
-        for (int g = 0; g < 4; ++g) {
-            const int dst_r = 4 * j + g;
-            const int src_r = g * H + j;
-            std::memcpy(cat_row.data(), wx1 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
-                        static_cast<size_t>(H) * sizeof(float));
-            std::memcpy(cat_row.data() + H, wh1 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
-                        static_cast<size_t>(H) * sizeof(float));
-            quantize_row_i8(cat_row.data(), K1,
-                            fw->w1_cat_i8.data() + static_cast<size_t>(dst_r) * static_cast<size_t>(K1),
-                            fw->w1_cat_sw[static_cast<size_t>(dst_r)]);
-            fw->b1_interleaved[static_cast<size_t>(dst_r)] = b1[src_r];
-        }
-    }
-
-    // joint.pred [joint_h, H].
-    fw->jp_i8.resize(static_cast<size_t>(joint_h) * static_cast<size_t>(H));
-    fw->jp_sw.resize(static_cast<size_t>(joint_h));
-    fw->jp_b.assign(jpb, jpb + joint_h);
-    for (int r = 0; r < joint_h; ++r) {
-        quantize_row_i8(jpw + static_cast<size_t>(r) * static_cast<size_t>(H), H,
-                        fw->jp_i8.data() + static_cast<size_t>(r) * static_cast<size_t>(H),
-                        fw->jp_sw[static_cast<size_t>(r)]);
-    }
-
-    const int hw        = static_cast<int>(std::thread::hardware_concurrency());
-    const int nt        = std::max(1, std::min(6, hw > 0 ? hw : 4));
-    fw->pool            = std::make_unique<FastSpinPool>(nt);
-    fw->ready           = true;
-    out.fast_transducer = std::move(fw);
-}
-
-}  // namespace
-
-#else
-
-struct FastTransducerWeights {
-    bool ready = false;
-};
-
-namespace {
-
-inline bool fast_decoder_enabled() {
-    return false;
-}
-
-void build_fast_transducer_weights(HostDecoderWeights &) {}
-
-}  // namespace
-
-#endif
-
-HostDecoderWeights::HostDecoderWeights()  = default;
-HostDecoderWeights::~HostDecoderWeights() = default;
 
 transcribe_status build_host_decoder_weights(const ParakeetModel & model, HostDecoderWeights & out) {
     const ParakeetHParams & hp = model.hparams;
@@ -1154,8 +746,6 @@ transcribe_status build_host_decoder_weights(const ParakeetModel & model, HostDe
     out.n_vocab                  = hp.pred_vocab - 1;  // raw SP vocab size
     out.blank_id                 = hp.pred_vocab - 1;  // blank lives at vocab_size
 
-    build_fast_transducer_weights(out);
-
     return TRANSCRIBE_OK;
 }
 
@@ -1185,17 +775,17 @@ namespace {
 // Caller guarantees g.ready and that new_state is sized to (L, H). Returns
 // nullptr if the graph compute fails.
 const float * predictor_step_ggml(const HostPredictor & predictor,
+                                  const HostJoint &     joint,
                                   PredGraph &           g,
                                   int                   last_token,
                                   const LstmState &     prev_state,
                                   LstmState &           new_state,
-                                  std::vector<float> &  scratch_x) {
+                                  std::vector<float> &  scratch_x,
+                                  std::vector<float> &  pred_proj_out) {
     const int H = predictor.pred_hidden;
     if (static_cast<int>(scratch_x.size()) < H) {
         scratch_x.resize(static_cast<size_t>(H));
     }
-
-    // Embed lookup (or start-state zeros).
     if (last_token < 0) {
         std::fill_n(scratch_x.data(), H, 0.0f);
     } else {
@@ -1203,54 +793,79 @@ const float * predictor_step_ggml(const HostPredictor & predictor,
         std::memcpy(scratch_x.data(), predictor.embed_w.data() + row_off, static_cast<size_t>(H) * sizeof(float));
     }
 
-    const size_t hb = static_cast<size_t>(H) * sizeof(float);
-    ggml_backend_tensor_set(g.x, scratch_x.data(), 0, hb);
+    const float * in = scratch_x.data();
     for (int l = 0; l < g.L; ++l) {
-        ggml_backend_tensor_set(g.ph[l], prev_state.h[static_cast<size_t>(l)].data(), 0, hb);
-        ggml_backend_tensor_set(g.pc[l], prev_state.c[static_cast<size_t>(l)].data(), 0, hb);
+        float * xh = static_cast<float *>(g.xh[l]->data);
+        std::memcpy(xh, in, static_cast<size_t>(H) * sizeof(float));
+        std::memcpy(xh + H, prev_state.h[static_cast<size_t>(l)].data(), static_cast<size_t>(H) * sizeof(float));
+        if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.l_graph[l]); gs != GGML_STATUS_SUCCESS) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: predictor compute failed (%d)",
+                    static_cast<int>(gs));
+            return nullptr;
+        }
+        const float * gt = static_cast<const float *>(g.gates[l]->data);
+        const float * b  = static_cast<const float *>(predictor.lstm[static_cast<size_t>(l)].g_b->data);
+        const float * pc = prev_state.c[static_cast<size_t>(l)].data();
+        float *       nh = new_state.h[static_cast<size_t>(l)].data();
+        float *       nc = new_state.c[static_cast<size_t>(l)].data();
+        for (int j = 0; j < H; ++j) {
+            const float gi = 1.0f / (1.0f + std::exp(-(gt[j] + b[j])));
+            const float gf = 1.0f / (1.0f + std::exp(-(gt[H + j] + b[H + j])));
+            const float gg = std::tanh(gt[2 * H + j] + b[2 * H + j]);
+            const float go = 1.0f / (1.0f + std::exp(-(gt[3 * H + j] + b[3 * H + j])));
+            const float cn = gf * pc[j] + gi * gg;
+            nc[j]          = cn;
+            nh[j]          = go * std::tanh(cn);
+        }
+        in = nh;
     }
 
-    if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.graph); gs != GGML_STATUS_SUCCESS) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: predictor compute failed (%d)", static_cast<int>(gs));
+    std::memcpy(g.proj_in->data, in, static_cast<size_t>(H) * sizeof(float));
+    if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.proj_g); gs != GGML_STATUS_SUCCESS) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: pred_proj compute failed (%d)", static_cast<int>(gs));
         return nullptr;
     }
-
-    for (int l = 0; l < g.L; ++l) {
-        ggml_backend_tensor_get(g.nh[l], new_state.h[static_cast<size_t>(l)].data(), 0, hb);
-        ggml_backend_tensor_get(g.nc[l], new_state.c[static_cast<size_t>(l)].data(), 0, hb);
+    pred_proj_out.resize(static_cast<size_t>(g.joint_h));
+    const float * pp = static_cast<const float *>(g.pred_proj->data);
+    const float * pb = static_cast<const float *>(joint.g_pred_b->data);
+    for (int k = 0; k < g.joint_h; ++k) {
+        pred_proj_out[static_cast<size_t>(k)] = pp[k] + pb[k];
     }
-    return new_state.h.back().data();
+    return pred_proj_out.data();
 }
 
-// Run the joint network for one decode step.
-//
-// `enc_proj` is the precomputed encoder projection for this frame
-// (enc_w @ enc_frame + enc_b, joint_h floats); the caller batches all
-// T_enc projections via one GEMM (precompute_enc_proj_ggml) before the
-// loop. The graph computes:
-//   pred_proj = pred_w @ pred_state + pred_b     [joint_h]
-//   summed    = enc_proj + pred_proj             [joint_h]
-//   activated = activation(summed)               [joint_h]
-//   logits    = out_w @ activated   + out_b      [joint_n]
-// Activation is one of {relu, sigmoid, tanh} (loader allow-list). Returns
-// false if the graph compute fails.
 bool joint_step(const HostJoint &    j,
                 const JointGraph &   g,
                 const float *        enc_proj,
-                const float *        pred_state,
+                const float *        pred_proj,
                 std::vector<float> & out_logits) {
     if (static_cast<int>(out_logits.size()) < j.joint_n) {
         out_logits.resize(static_cast<size_t>(j.joint_n));
     }
 
-    // Full joint on the shared decoder pool, one graph, one dispatch.
-    ggml_backend_tensor_set(g.pred_in, pred_state, 0, static_cast<size_t>(j.pred_hidden) * sizeof(float));
-    ggml_backend_tensor_set(g.enc_in, enc_proj, 0, static_cast<size_t>(j.joint_h) * sizeof(float));
+    float * act = static_cast<float *>(g.act_in->data);
+    if (j.activation == "relu") {
+        for (int k = 0; k < j.joint_h; ++k) {
+            act[k] = std::max(0.0f, enc_proj[k] + pred_proj[k]);
+        }
+    } else if (j.activation == "sigmoid") {
+        for (int k = 0; k < j.joint_h; ++k) {
+            act[k] = 1.0f / (1.0f + std::exp(-(enc_proj[k] + pred_proj[k])));
+        }
+    } else {  // "tanh"
+        for (int k = 0; k < j.joint_h; ++k) {
+            act[k] = std::tanh(enc_proj[k] + pred_proj[k]);
+        }
+    }
     if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.graph); gs != GGML_STATUS_SUCCESS) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: joint compute failed (%d)", static_cast<int>(gs));
         return false;
     }
-    ggml_backend_tensor_get(g.logits, out_logits.data(), 0, static_cast<size_t>(j.joint_n) * sizeof(float));
+    const float * mm = static_cast<const float *>(g.logits->data);
+    const float * ob = static_cast<const float *>(j.gw_b->data);
+    for (int k = 0; k < j.joint_n; ++k) {
+        out_logits[static_cast<size_t>(k)] = mm[k] + ob[k];
+    }
 
     // log_softmax over the full joint output matches NeMo's CPU-inference
     // representation of joint_after_projection. It is a uniform per-row
@@ -1424,350 +1039,6 @@ float token_confidence(const float * token_logits, int n_token_classes, std::vec
 // Greedy decode driver
 // ---------------------------------------------------------------------------
 
-#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
-
-namespace {
-
-// Fast ARM64 NEON + BLAS transducer greedy decode shared by TDT, RNN-T, and
-// streaming RNN-T. Replaces per-step ggml CPU graph launches with:
-//   - single BLAS sgemm for all T_enc encoder projections,
-//   - gate-interleaved int8 NEON dotprod LSTM predictor + joint.pred on a
-//     persistent spin-burst threadpool (with Wx0@embed LUT for small vocabs),
-//   - fused NEON ReLU + BLAS sgemv for joint.out.
-transcribe_status decode_transducer_greedy_fast(const HostDecoderWeights &      w,
-                                                const float *                   enc_out,
-                                                int                             T_enc,
-                                                int                             d_enc,
-                                                int                             n_threads,
-                                                bool                            is_tdt,
-                                                std::vector<TdtToken> &         out_tokens,
-                                                const transcribe::PhraseBoost * boost,
-                                                LstmState *                     state_io      = nullptr,
-                                                int *                           last_token_io = nullptr,
-                                                int                             frame_offset  = 0) {
-    auto &    fw          = *w.fast_transducer;
-    const int H           = fw.H;
-    const int K2          = 2 * H;
-    const int joint_h     = fw.joint_h;
-    const int joint_n     = fw.joint_n;
-    const int pred_vocab  = fw.pred_vocab;
-    const int n_token_cls = w.predictor.pred_vocab;
-    const int n_dur       = is_tdt ? static_cast<int>(w.tdt_durations.size()) : 0;
-    const int blank_id    = w.blank_id;
-
-    const auto * enc_w = static_cast<const float *>(w.joint.g_enc_w->data);
-    const auto * enc_b = static_cast<const float *>(w.joint.g_enc_b->data);
-    const auto * jo_w  = static_cast<const float *>(w.joint.gw_w->data);
-    const auto * jo_b  = static_cast<const float *>(w.joint.gw_b->data);
-
-    // 1. Precompute encoder projections for all T_enc frames in one BLAS GEMM.
-    const int64_t      t_enc_proj_start = ggml_time_us();
-    std::vector<float> enc_proj_all(static_cast<size_t>(T_enc) * static_cast<size_t>(joint_h));
-    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T_enc, joint_h, d_enc, 1.0f, enc_out, d_enc, enc_w, d_enc,
-                0.0f, enc_proj_all.data(), joint_h);
-    for (int t = 0; t < T_enc; ++t) {
-        float * row = enc_proj_all.data() + static_cast<size_t>(t) * static_cast<size_t>(joint_h);
-        for (int j = 0; j < joint_h; j += 4) {
-            vst1q_f32(row + j, vaddq_f32(vld1q_f32(row + j), vld1q_f32(enc_b + j)));
-        }
-    }
-    const int64_t t_enc_proj_us = ggml_time_us() - t_enc_proj_start;
-
-    // 2. Initialize or validate carried LSTM state.
-    std::vector<float> h0(static_cast<size_t>(H), 0.0f);
-    std::vector<float> c0(static_cast<size_t>(H), 0.0f);
-    std::vector<float> h1(static_cast<size_t>(H), 0.0f);
-    std::vector<float> c1(static_cast<size_t>(H), 0.0f);
-    int                last_token = -1;
-    if (state_io != nullptr) {
-        if (state_io->h.size() == 2 && state_io->c.size() == 2 && static_cast<int>(state_io->h[0].size()) == H &&
-            static_cast<int>(state_io->c[0].size()) == H && static_cast<int>(state_io->h[1].size()) == H &&
-            static_cast<int>(state_io->c[1].size()) == H) {
-            h0         = state_io->h[0];
-            c0         = state_io->c[0];
-            h1         = state_io->h[1];
-            c1         = state_io->c[1];
-            last_token = (last_token_io != nullptr) ? *last_token_io : -1;
-        } else {
-            state_io->reset(2, H);
-            if (last_token_io != nullptr) {
-                *last_token_io = -1;
-            }
-        }
-    }
-
-    std::vector<float>  nh0(static_cast<size_t>(H));
-    std::vector<float>  nc0(static_cast<size_t>(H));
-    std::vector<float>  nh1(static_cast<size_t>(H));
-    std::vector<float>  nc1(static_cast<size_t>(H));
-    std::vector<float>  x0_cat(fw.use_emb_lut ? 0 : static_cast<size_t>(K2));
-    std::vector<float>  x1_cat(static_cast<size_t>(K2));
-    std::vector<int8_t> q0(static_cast<size_t>(fw.use_emb_lut ? H : K2));
-    std::vector<int8_t> q1(static_cast<size_t>(K2));
-    std::vector<int8_t> qout(static_cast<size_t>(H));
-    std::vector<float>  pred_proj(static_cast<size_t>(joint_h));
-    std::vector<float>  h_joint(static_cast<size_t>(joint_h));
-    std::vector<float>  logits(static_cast<size_t>(joint_n));
-    std::vector<float>  scratch_probs;
-    std::vector<float>  boosted;
-
-    const int nt = std::max(1, std::min(resolve_decode_threads(n_threads), fw.pool->n_threads));
-
-    auto run_pred_step = [&](int tok) {
-        // Layer 0.
-        if (fw.use_emb_lut) {
-            const int     lut_row = (tok >= 0 && tok < pred_vocab) ? tok : pred_vocab;
-            const float * base0   = fw.wx0_emb_lut.data() + static_cast<size_t>(lut_row) * static_cast<size_t>(4 * H);
-            const float   sx0     = quantize_f32_to_i8(h0.data(), H, q0.data());
-            fw.pool->run([&](int tid) {
-                const int j0 = (tid * H) / nt;
-                const int j1 = ((tid + 1) * H) / nt;
-                for (int j = j0; j < j1; ++j) {
-                    const int base = 4 * j;
-                    int32_t   acc[4];
-                    dot4_i8(fw.wh0_i8.data() + static_cast<size_t>(base) * static_cast<size_t>(H), q0.data(), H, acc);
-                    const float gi = base0[base + 0] + static_cast<float>(acc[0]) * (fw.wh0_sw[base + 0] * sx0);
-                    const float gf = base0[base + 1] + static_cast<float>(acc[1]) * (fw.wh0_sw[base + 1] * sx0);
-                    const float gg = base0[base + 2] + static_cast<float>(acc[2]) * (fw.wh0_sw[base + 2] * sx0);
-                    const float go = base0[base + 3] + static_cast<float>(acc[3]) * (fw.wh0_sw[base + 3] * sx0);
-                    const float cn = fast_sigmoid(gf) * c0[j] + fast_sigmoid(gi) * std::tanh(gg);
-                    nc0[j]         = cn;
-                    nh0[j]         = fast_sigmoid(go) * std::tanh(cn);
-                }
-            });
-        } else {
-            if (tok >= 0 && tok < pred_vocab) {
-                const size_t row_off = static_cast<size_t>(tok) * static_cast<size_t>(H);
-                std::memcpy(x0_cat.data(), w.predictor.embed_w.data() + row_off,
-                            static_cast<size_t>(H) * sizeof(float));
-            } else {
-                std::fill_n(x0_cat.data(), H, 0.0f);
-            }
-            std::memcpy(x0_cat.data() + H, h0.data(), static_cast<size_t>(H) * sizeof(float));
-            const float sx0 = quantize_f32_to_i8(x0_cat.data(), K2, q0.data());
-            fw.pool->run([&](int tid) {
-                const int j0 = (tid * H) / nt;
-                const int j1 = ((tid + 1) * H) / nt;
-                for (int j = j0; j < j1; ++j) {
-                    const int base = 4 * j;
-                    int32_t   acc[4];
-                    dot4_i8(fw.w0_cat_i8.data() + static_cast<size_t>(base) * static_cast<size_t>(K2), q0.data(), K2,
-                            acc);
-                    const float gi =
-                        fw.b0_interleaved[base + 0] + static_cast<float>(acc[0]) * (fw.w0_cat_sw[base + 0] * sx0);
-                    const float gf =
-                        fw.b0_interleaved[base + 1] + static_cast<float>(acc[1]) * (fw.w0_cat_sw[base + 1] * sx0);
-                    const float gg =
-                        fw.b0_interleaved[base + 2] + static_cast<float>(acc[2]) * (fw.w0_cat_sw[base + 2] * sx0);
-                    const float go =
-                        fw.b0_interleaved[base + 3] + static_cast<float>(acc[3]) * (fw.w0_cat_sw[base + 3] * sx0);
-                    const float cn = fast_sigmoid(gf) * c0[j] + fast_sigmoid(gi) * std::tanh(gg);
-                    nc0[j]         = cn;
-                    nh0[j]         = fast_sigmoid(go) * std::tanh(cn);
-                }
-            });
-        }
-
-        // Layer 1: concatenate [nh0 | h1], quantize once, run in 1 parallel barrier.
-        std::memcpy(x1_cat.data(), nh0.data(), static_cast<size_t>(H) * sizeof(float));
-        std::memcpy(x1_cat.data() + H, h1.data(), static_cast<size_t>(H) * sizeof(float));
-        const float sx1 = quantize_f32_to_i8(x1_cat.data(), K2, q1.data());
-        fw.pool->run([&](int tid) {
-            const int j0 = (tid * H) / nt;
-            const int j1 = ((tid + 1) * H) / nt;
-            for (int j = j0; j < j1; ++j) {
-                const int base = 4 * j;
-                int32_t   acc[4];
-                dot4_i8(fw.w1_cat_i8.data() + static_cast<size_t>(base) * static_cast<size_t>(K2), q1.data(), K2, acc);
-                const float gi =
-                    fw.b1_interleaved[base + 0] + static_cast<float>(acc[0]) * (fw.w1_cat_sw[base + 0] * sx1);
-                const float gf =
-                    fw.b1_interleaved[base + 1] + static_cast<float>(acc[1]) * (fw.w1_cat_sw[base + 1] * sx1);
-                const float gg =
-                    fw.b1_interleaved[base + 2] + static_cast<float>(acc[2]) * (fw.w1_cat_sw[base + 2] * sx1);
-                const float go =
-                    fw.b1_interleaved[base + 3] + static_cast<float>(acc[3]) * (fw.w1_cat_sw[base + 3] * sx1);
-                const float cn = fast_sigmoid(gf) * c1[j] + fast_sigmoid(gi) * std::tanh(gg);
-                nc1[j]         = cn;
-                nh1[j]         = fast_sigmoid(go) * std::tanh(cn);
-            }
-        });
-
-        // joint.pred: quantize nh1, compute pred_proj [joint_h] in 1 parallel barrier.
-        const float sxp = quantize_f32_to_i8(nh1.data(), H, qout.data());
-        fw.pool->run([&](int tid) {
-            const int r0 = ((tid * (joint_h / 4)) / nt) * 4;
-            const int r1 = (((tid + 1) * (joint_h / 4)) / nt) * 4;
-            for (int r = r0; r < r1; r += 4) {
-                int32_t acc[4];
-                dot4_i8(fw.jp_i8.data() + static_cast<size_t>(r) * static_cast<size_t>(H), qout.data(), H, acc);
-                pred_proj[r + 0] = fw.jp_b[r + 0] + static_cast<float>(acc[0]) * (fw.jp_sw[r + 0] * sxp);
-                pred_proj[r + 1] = fw.jp_b[r + 1] + static_cast<float>(acc[1]) * (fw.jp_sw[r + 1] * sxp);
-                pred_proj[r + 2] = fw.jp_b[r + 2] + static_cast<float>(acc[2]) * (fw.jp_sw[r + 2] * sxp);
-                pred_proj[r + 3] = fw.jp_b[r + 3] + static_cast<float>(acc[3]) * (fw.jp_sw[r + 3] * sxp);
-            }
-        });
-    };
-
-    int        step            = 0;
-    int        new_symbols     = 0;
-    const int  max_iters       = 16 * T_enc + 1024;
-    int        iter            = 0;
-    bool       predictor_dirty = true;
-    int        boost_state     = transcribe::PhraseBoost::root;
-    const bool global_budget   = is_tdt && w.tdt_global_symbol_budget;
-    int64_t    steps_remaining = static_cast<int64_t>(w.tdt_max_symbols) * T_enc;
-    int64_t    t_pred_us = 0, t_joint_us = 0, t_conf_us = 0;
-
-    std::lock_guard<std::mutex> pool_lock(fw.pool_mtx);
-    fw.pool->begin_burst(nt);
-
-    struct BurstGuard {
-        FastSpinPool * p;
-
-        ~BurstGuard() { p->end_burst(); }
-    } burst_guard{ fw.pool.get() };
-
-    const float32x4_t vzero = vdupq_n_f32(0.0f);
-
-    while (step < T_enc && iter < max_iters && (!global_budget || steps_remaining > 0)) {
-        ++iter;
-        if (predictor_dirty) {
-            const int64_t t0 = ggml_time_us();
-            run_pred_step(last_token);
-            t_pred_us += ggml_time_us() - t0;
-            predictor_dirty = false;
-        }
-
-        const int64_t t1 = ggml_time_us();
-        const float * ep = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
-        for (int j = 0; j < joint_h; j += 4) {
-            vst1q_f32(h_joint.data() + j,
-                      vmaxq_f32(vaddq_f32(vld1q_f32(ep + j), vld1q_f32(pred_proj.data() + j)), vzero));
-        }
-        std::memcpy(logits.data(), jo_b, static_cast<size_t>(joint_n) * sizeof(float));
-        cblas_sgemv(CblasRowMajor, CblasNoTrans, joint_n, joint_h, 1.0f, jo_w, joint_h, h_joint.data(), 1, 1.0f,
-                    logits.data(), 1);
-        t_joint_us += ggml_time_us() - t1;
-
-        const float * token_logits = logits.data();
-        const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
-        const bool    is_blank     = (pred_token == blank_id);
-
-        if (is_tdt) {
-            const float * duration_logits = logits.data() + n_token_cls;
-            const int     decision        = argmax_range(duration_logits, n_dur);
-            const int     duration        = w.tdt_durations[static_cast<size_t>(decision)];
-
-            if (!is_blank) {
-                const int64_t tc0 = ggml_time_us();
-                const float   p   = token_confidence(token_logits, n_token_cls, scratch_probs);
-                t_conf_us += ggml_time_us() - tc0;
-                TdtToken tok;
-                tok.id              = pred_token;
-                tok.p               = p;
-                tok.step_at_emit    = frame_offset + step;
-                tok.duration_frames = duration;
-                out_tokens.push_back(tok);
-
-                last_token = pred_token;
-                h0.swap(nh0);
-                c0.swap(nc0);
-                h1.swap(nh1);
-                c1.swap(nc1);
-                predictor_dirty = true;
-                if (boost != nullptr) {
-                    boost_state = boost->next(boost_state, pred_token);
-                }
-            }
-
-            if (global_budget) {
-                step += (is_blank && duration == 0) ? 1 : duration;
-                --steps_remaining;
-                continue;
-            }
-
-            step += duration;
-            new_symbols += 1;
-            if (duration != 0) {
-                new_symbols = 0;
-            } else if (w.tdt_max_symbols > 0 && new_symbols >= w.tdt_max_symbols) {
-                step += 1;
-                new_symbols = 0;
-            } else if (is_blank && w.tdt_max_symbols > 0) {
-                const int skip = w.tdt_max_symbols - new_symbols;
-                if (skip > 0 && iter + skip < max_iters) {
-                    iter += skip;
-                    step += 1;
-                    new_symbols = 0;
-                }
-            }
-        } else {
-            if (is_blank) {
-                step += 1;
-                new_symbols = 0;
-            } else {
-                const int64_t tc0 = ggml_time_us();
-                const float   p   = token_confidence(token_logits, n_token_cls, scratch_probs);
-                t_conf_us += ggml_time_us() - tc0;
-                TdtToken tok;
-                tok.id              = pred_token;
-                tok.p               = p;
-                tok.step_at_emit    = frame_offset + step;
-                tok.duration_frames = 1;
-                out_tokens.push_back(tok);
-
-                last_token = pred_token;
-                h0.swap(nh0);
-                c0.swap(nc0);
-                h1.swap(nh1);
-                c1.swap(nc1);
-                predictor_dirty = true;
-                if (boost != nullptr) {
-                    boost_state = boost->next(boost_state, pred_token);
-                }
-
-                new_symbols += 1;
-                if (w.tdt_max_symbols > 0 && new_symbols >= w.tdt_max_symbols) {
-                    step += 1;
-                    new_symbols = 0;
-                }
-            }
-        }
-    }
-
-    if (state_io == nullptr) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG,
-                "decoder (%s-fast): %d iters, %d tokens, T_enc=%d  "
-                "enc_proj=%.1f ms  pred=%.1f ms  joint=%.1f ms  conf=%.1f ms  "
-                "total=%.1f ms  per_iter=%.0f us",
-                is_tdt ? "tdt" : "rnnt", iter, static_cast<int>(out_tokens.size()), T_enc, t_enc_proj_us / 1000.0,
-                t_pred_us / 1000.0, t_joint_us / 1000.0, t_conf_us / 1000.0,
-                (t_enc_proj_us + t_pred_us + t_joint_us + t_conf_us) / 1000.0,
-                static_cast<double>(t_pred_us + t_joint_us) / std::max(iter, 1));
-    }
-
-    if (iter >= max_iters && !global_budget) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                "parakeet decoder (%s-fast): hit iteration cap (%d) — pathological logits or loop bug",
-                is_tdt ? "tdt" : "rnnt", max_iters);
-        return TRANSCRIBE_ERR_BACKEND;
-    }
-
-    if (state_io != nullptr) {
-        state_io->h = { std::move(h0), std::move(h1) };
-        state_io->c = { std::move(c0), std::move(c1) };
-        if (last_token_io != nullptr) {
-            *last_token_io = last_token;
-        }
-    }
-    return TRANSCRIBE_OK;
-}
-
-}  // namespace
-
-#endif
-
 transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     const float *                   enc_out,
                                     int                             T_enc,
@@ -1786,13 +1057,6 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
-#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
-    if (w.fast_transducer != nullptr && w.fast_transducer->ready && fast_decoder_enabled() &&
-        !transcribe::debug::enabled()) {
-        return decode_transducer_greedy_fast(w, enc_out, T_enc, d_enc, n_threads, /*is_tdt=*/true, out_tokens, boost);
-    }
-#endif
-
     const int nt          = resolve_decode_threads(n_threads);
     const int n_layers    = static_cast<int>(w.predictor.lstm.size());
     const int H           = w.predictor.pred_hidden;
@@ -1807,7 +1071,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
     // hard decode error.
     PredGraph  pg;
     JointGraph jg;
-    build_pred_graph(pg, w.predictor, nt);
+    build_pred_graph(pg, w.predictor, w.joint, nt);
     if (pg.ready) {
         build_joint_graph(jg, w.joint, pg.backend);
     }
@@ -1839,6 +1103,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
 
     // Per-call scratch reused across every decode step.
     std::vector<float> scratch_x;
+    std::vector<float> scratch_pred_proj;
     std::vector<float> scratch_probs;
     std::vector<float> logits;
 
@@ -1873,13 +1138,14 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         const int64_t t0 = ggml_time_us();
         const float * decoder_out;
         if (predictor_dirty) {
-            decoder_out = predictor_step_ggml(w.predictor, pg, last_token, state, next_state, scratch_x);
+            decoder_out = predictor_step_ggml(w.predictor, w.joint, pg, last_token, state, next_state, scratch_x,
+                                              scratch_pred_proj);
             if (decoder_out == nullptr) {
                 return TRANSCRIBE_ERR_BACKEND;
             }
             predictor_dirty = false;
         } else {
-            decoder_out = next_state.h.back().data();
+            decoder_out = scratch_pred_proj.data();
         }
         const int64_t t1 = ggml_time_us();
 
@@ -2035,13 +1301,6 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
-#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
-    if (w.fast_transducer != nullptr && w.fast_transducer->ready && fast_decoder_enabled() &&
-        !transcribe::debug::enabled()) {
-        return decode_transducer_greedy_fast(w, enc_out, T_enc, d_enc, n_threads, /*is_tdt=*/false, out_tokens, boost);
-    }
-#endif
-
     const int nt          = resolve_decode_threads(n_threads);
     const int n_layers    = static_cast<int>(w.predictor.lstm.size());
     const int H           = w.predictor.pred_hidden;
@@ -2051,7 +1310,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
     // Per-call decode graphs (see decode_tdt_greedy for the lifecycle).
     PredGraph  pg;
     JointGraph jg;
-    build_pred_graph(pg, w.predictor, nt);
+    build_pred_graph(pg, w.predictor, w.joint, nt);
     if (pg.ready) {
         build_joint_graph(jg, w.joint, pg.backend);
     }
@@ -2076,6 +1335,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
     const int64_t t_enc_proj_us = ggml_time_us() - t_enc_proj_start;
 
     std::vector<float> scratch_x;
+    std::vector<float> scratch_pred_proj;
     std::vector<float> scratch_probs;
     std::vector<float> logits;
 
@@ -2101,13 +1361,14 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         const int64_t t0 = ggml_time_us();
         const float * decoder_out;
         if (predictor_dirty) {
-            decoder_out = predictor_step_ggml(w.predictor, pg, last_token, state, next_state, scratch_x);
+            decoder_out = predictor_step_ggml(w.predictor, w.joint, pg, last_token, state, next_state, scratch_x,
+                                              scratch_pred_proj);
             if (decoder_out == nullptr) {
                 return TRANSCRIBE_ERR_BACKEND;
             }
             predictor_dirty = false;
         } else {
-            decoder_out = next_state.h.back().data();
+            decoder_out = scratch_pred_proj.data();
         }
         const int64_t t1 = ggml_time_us();
 
@@ -2223,14 +1484,6 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
-#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
-    if (w.fast_transducer != nullptr && w.fast_transducer->ready && fast_decoder_enabled() &&
-        !transcribe::debug::enabled()) {
-        return decode_transducer_greedy_fast(w, enc_out, T_enc_new, d_enc, n_threads, /*is_tdt=*/false, out_tokens,
-                                             /*boost=*/nullptr, &state_io, &last_token_io, frame_offset);
-    }
-#endif
-
     const int nt          = resolve_decode_threads(n_threads);
     const int n_layers    = static_cast<int>(w.predictor.lstm.size());
     const int H           = w.predictor.pred_hidden;
@@ -2240,7 +1493,7 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
     // Per-call decode graphs (see decode_tdt_greedy for the lifecycle).
     PredGraph  pg;
     JointGraph jg;
-    build_pred_graph(pg, w.predictor, nt);
+    build_pred_graph(pg, w.predictor, w.joint, nt);
     if (pg.ready) {
         build_joint_graph(jg, w.joint, pg.backend);
     }
@@ -2278,6 +1531,7 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
     next_state.reset(n_layers, H);
 
     std::vector<float> scratch_x;
+    std::vector<float> scratch_pred_proj;
     std::vector<float> scratch_probs;
     std::vector<float> logits;
 
@@ -2295,13 +1549,14 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
 
         const float * decoder_out;
         if (predictor_dirty) {
-            decoder_out = predictor_step_ggml(w.predictor, pg, last_token, state, next_state, scratch_x);
+            decoder_out = predictor_step_ggml(w.predictor, w.joint, pg, last_token, state, next_state, scratch_x,
+                                              scratch_pred_proj);
             if (decoder_out == nullptr) {
                 return TRANSCRIBE_ERR_BACKEND;
             }
             predictor_dirty = false;
         } else {
-            decoder_out = next_state.h.back().data();
+            decoder_out = scratch_pred_proj.data();
         }
 
         const float * enc_proj = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);

@@ -33,14 +33,12 @@
 #include "transcribe.h"
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
 namespace transcribe::parakeet {
 
 struct ParakeetModel;
-struct FastTransducerWeights;
 struct ParakeetHParams;
 
 // ---------------------------------------------------------------------------
@@ -67,12 +65,11 @@ struct HostLstmLayer {
     std::vector<float> Wh;  // [4*pred_hidden, pred_hidden] (freed after load)
     std::vector<float> b;   // [4*pred_hidden]              (freed after load)
 
-    // Resident fp32 ggml mirrors consumed by the predictor graph.
-    // Row-major [4*H, H] host bytes map to ggml ne [H, 4*H] (the mul_mat
-    // operand); bias is [4*H]. Borrowed into lstm_w_ctx, freed by dtor.
-    ggml_tensor * g_Wx = nullptr;
-    ggml_tensor * g_Wh = nullptr;
-    ggml_tensor * g_b  = nullptr;
+    // Resident ggml mirrors consumed by the predictor graph.
+    // g_Wxh packs [Wx | Wh] per row ([2*H, 4*H]) so one mul_mat runs both
+    // input and hidden projections; bias is [4*H]. Owned by lstm_w_ctx.
+    ggml_tensor * g_Wxh = nullptr;
+    ggml_tensor * g_b   = nullptr;
 };
 
 struct HostPredictor {
@@ -174,14 +171,6 @@ struct HostDecoderWeights {
     bool                 tdt_global_symbol_budget = false;
     int                  blank_id                 = 0;  // unified: TDT/RNNT == pred_vocab - 1; CTC == ctc_head.blank_id
     int                  n_vocab                  = 0;  // raw SP vocab size (excludes blank)
-    std::unique_ptr<FastTransducerWeights> fast_transducer;
-
-    HostDecoderWeights();
-    ~HostDecoderWeights();
-    HostDecoderWeights(const HostDecoderWeights &)             = delete;
-    HostDecoderWeights & operator=(const HostDecoderWeights &) = delete;
-    HostDecoderWeights(HostDecoderWeights &&)                  = delete;
-    HostDecoderWeights & operator=(HostDecoderWeights &&)      = delete;
 };
 
 // Build host mirrors from a loaded ParakeetModel. Reads tensor bytes
