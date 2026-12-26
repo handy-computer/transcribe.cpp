@@ -40,6 +40,14 @@
 #    endif
 #endif
 
+#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
+#    include <arm_neon.h>
+
+#    include <atomic>
+#    include <condition_variable>
+#    include <mutex>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -615,6 +623,378 @@ static int resolve_decode_threads(int n_threads) {
     return n_threads > 0 ? n_threads : transcribe::default_n_threads();
 }
 
+#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
+
+namespace {
+
+bool fast_decoder_enabled() {
+    const char * v = std::getenv("TRANSCRIBE_PARAKEET_FAST_DECODER");
+    return v == nullptr || v[0] == '\0' || v[0] != '0';
+}
+
+inline float fast_sigmoid(float x) {
+    return 1.0f / (1.0f + std::exp(-x));
+}
+
+// Persistent spin-burst threadpool: workers park on cv between utterances
+// (zero idle CPU) and spin-wait on an atomic epoch during a decode burst so
+// per-step barriers take ~1 us instead of OS wakeup latency.
+struct FastSpinPool {
+    int                      n_threads = 1;
+    std::vector<std::thread> workers;
+    std::mutex               mtx;
+    std::condition_variable  cv;
+    std::atomic<bool>        burst_active{ false };
+    std::atomic<bool>        stop{ false };
+    std::atomic<uint64_t>    epoch{ 0 };
+    std::atomic<int>         done{ 0 };
+    int                      active_threads = 1;
+    void (*fn_ptr)(void *, int)             = nullptr;
+    void * fn_ctx                           = nullptr;
+
+    explicit FastSpinPool(int nt) : n_threads(std::max(1, nt)) {
+        const int nw = n_threads - 1;
+        workers.reserve(static_cast<size_t>(nw));
+        for (int w = 0; w < nw; ++w) {
+            const int tid = w + 1;
+            workers.emplace_back([this, tid]() {
+                uint64_t my_epoch = 0;
+                while (true) {
+                    if (!burst_active.load(std::memory_order_acquire)) {
+                        std::unique_lock<std::mutex> lk(mtx);
+                        cv.wait(lk, [this]() {
+                            return stop.load(std::memory_order_relaxed) || burst_active.load(std::memory_order_acquire);
+                        });
+                        if (stop.load(std::memory_order_relaxed)) {
+                            return;
+                        }
+                        continue;
+                    }
+                    const uint64_t cur = epoch.load(std::memory_order_acquire);
+                    if (cur != my_epoch) {
+                        my_epoch = cur;
+                        if (tid < active_threads) {
+                            fn_ptr(fn_ctx, tid);
+                        }
+                        done.fetch_add(1, std::memory_order_release);
+                    } else {
+                        __asm__ volatile("yield");
+                    }
+                }
+            });
+        }
+    }
+
+    ~FastSpinPool() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            stop.store(true, std::memory_order_release);
+            burst_active.store(false, std::memory_order_release);
+        }
+        cv.notify_all();
+        for (auto & t : workers) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+    }
+
+    void begin_burst(int active_nt) {
+        active_threads = std::max(1, std::min(active_nt, n_threads));
+        if (active_threads <= 1 || workers.empty()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            burst_active.store(true, std::memory_order_release);
+        }
+        cv.notify_all();
+    }
+
+    void end_burst() {
+        if (!burst_active.load(std::memory_order_relaxed)) {
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mtx);
+        burst_active.store(false, std::memory_order_release);
+    }
+
+    template <typename Fn> void run(Fn && fn) {
+        if (active_threads <= 1 || workers.empty()) {
+            fn(0);
+            return;
+        }
+        fn_ctx = static_cast<void *>(&fn);
+        fn_ptr = [](void * ctx, int tid) {
+            (*static_cast<Fn *>(ctx))(tid);
+        };
+        done.store(0, std::memory_order_relaxed);
+        epoch.fetch_add(1, std::memory_order_release);
+        fn(0);
+        const int nw = static_cast<int>(workers.size());
+        while (done.load(std::memory_order_acquire) < nw) {
+            __asm__ volatile("yield");
+        }
+    }
+};
+
+inline float quantize_f32_to_i8(const float * x, int n, int8_t * q) {
+    float32x4_t vmax = vdupq_n_f32(0.0f);
+    for (int i = 0; i < n; i += 4) {
+        vmax = vmaxq_f32(vmax, vabsq_f32(vld1q_f32(x + i)));
+    }
+    const float amax = vmaxvq_f32(vmax);
+    if (amax <= 1e-12f) {
+        std::memset(q, 0, static_cast<size_t>(n));
+        return 0.0f;
+    }
+    const float       inv  = 127.0f / amax;
+    const float32x4_t vinv = vdupq_n_f32(inv);
+    for (int i = 0; i < n; i += 16) {
+        int32x4_t a  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i), vinv));
+        int32x4_t b  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i + 4), vinv));
+        int32x4_t c  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i + 8), vinv));
+        int32x4_t d  = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i + 12), vinv));
+        int16x8_t ab = vcombine_s16(vqmovn_s32(a), vqmovn_s32(b));
+        int16x8_t cd = vcombine_s16(vqmovn_s32(c), vqmovn_s32(d));
+        vst1q_s8(q + i, vcombine_s8(vqmovn_s16(ab), vqmovn_s16(cd)));
+    }
+    return amax / 127.0f;
+}
+
+inline void dot4_i8(const int8_t * w4, const int8_t * x, int K, int32_t out[4]) {
+    const int8_t * r0 = w4;
+    const int8_t * r1 = w4 + K;
+    const int8_t * r2 = w4 + 2 * K;
+    const int8_t * r3 = w4 + 3 * K;
+    int32x4_t      a0 = vdupq_n_s32(0);
+    int32x4_t      a1 = vdupq_n_s32(0);
+    int32x4_t      a2 = vdupq_n_s32(0);
+    int32x4_t      a3 = vdupq_n_s32(0);
+    for (int k = 0; k < K; k += 16) {
+        int8x16_t vx = vld1q_s8(x + k);
+        a0           = vdotq_s32(a0, vld1q_s8(r0 + k), vx);
+        a1           = vdotq_s32(a1, vld1q_s8(r1 + k), vx);
+        a2           = vdotq_s32(a2, vld1q_s8(r2 + k), vx);
+        a3           = vdotq_s32(a3, vld1q_s8(r3 + k), vx);
+    }
+    out[0] = vaddvq_s32(a0);
+    out[1] = vaddvq_s32(a1);
+    out[2] = vaddvq_s32(a2);
+    out[3] = vaddvq_s32(a3);
+}
+
+inline void quantize_row_i8(const float * src, int K, int8_t * dst, float & scale_out) {
+    float amax = 0.0f;
+    for (int k = 0; k < K; ++k) {
+        const float a = std::fabs(src[k]);
+        if (a > amax) {
+            amax = a;
+        }
+    }
+    if (amax <= 1e-12f) {
+        std::memset(dst, 0, static_cast<size_t>(K));
+        scale_out = 0.0f;
+        return;
+    }
+    const float inv = 127.0f / amax;
+    for (int k = 0; k < K; ++k) {
+        const int v = static_cast<int>(std::lrintf(src[k] * inv));
+        dst[k]      = static_cast<int8_t>(std::max(-127, std::min(127, v)));
+    }
+    scale_out = amax / 127.0f;
+}
+
+}  // namespace
+
+struct FastTransducerWeights {
+    bool                          ready       = false;
+    bool                          use_emb_lut = false;
+    int                           H           = 0;
+    int                           pred_vocab  = 0;
+    int                           joint_h     = 0;
+    int                           joint_n     = 0;
+    // When use_emb_lut is true (pred_vocab <= 2048, ~10 MB):
+    // precomputed [pred_vocab + 1, H, 4] gate-interleaved Wx0 @ embed + b0,
+    // paired with int8 Wh0 [H, 4, H].
+    std::vector<float>            wx0_emb_lut;
+    std::vector<int8_t>           wh0_i8;
+    std::vector<float>            wh0_sw;
+    // When use_emb_lut is false (larger vocabs, e.g. 8K):
+    // concatenated int8 [Wx0 | Wh0] [H, 4, 2*H] (~3.2 MB) + interleaved b0.
+    std::vector<int8_t>           w0_cat_i8;
+    std::vector<float>            w0_cat_sw;
+    std::vector<float>            b0_interleaved;
+    // Layer-1 [Wx1 | Wh1] quantized int8, gate-interleaved [H, 4, 2*H] + scale + bias.
+    std::vector<int8_t>           w1_cat_i8;
+    std::vector<float>            w1_cat_sw;
+    std::vector<float>            b1_interleaved;
+    // joint.pred quantized int8 [joint_h, H] + scale + bias.
+    std::vector<int8_t>           jp_i8;
+    std::vector<float>            jp_sw;
+    std::vector<float>            jp_b;
+    std::mutex                    pool_mtx;
+    std::unique_ptr<FastSpinPool> pool;
+};
+
+namespace {
+
+void build_fast_transducer_weights(HostDecoderWeights & out) {
+    if ((out.head_kind != HostHeadKind::RNNT && out.head_kind != HostHeadKind::TDT) || out.predictor.lstm.size() != 2 ||
+        !out.predictor.lstm_ready || !out.joint.w_ready || out.joint.activation != "relu") {
+        return;
+    }
+    const int H          = out.predictor.pred_hidden;
+    const int pred_vocab = out.predictor.pred_vocab;
+    const int joint_h    = out.joint.joint_h;
+    const int joint_n    = out.joint.joint_n;
+    if (H <= 0 || (H % 16) != 0 || joint_h <= 0 || (joint_h % 4) != 0) {
+        return;
+    }
+    if (out.head_kind == HostHeadKind::TDT && joint_n < pred_vocab + static_cast<int>(out.tdt_durations.size())) {
+        return;
+    }
+
+    const auto * wx0 = static_cast<const float *>(out.predictor.lstm[0].g_Wx->data);
+    const auto * wh0 = static_cast<const float *>(out.predictor.lstm[0].g_Wh->data);
+    const auto * b0  = static_cast<const float *>(out.predictor.lstm[0].g_b->data);
+    const auto * wx1 = static_cast<const float *>(out.predictor.lstm[1].g_Wx->data);
+    const auto * wh1 = static_cast<const float *>(out.predictor.lstm[1].g_Wh->data);
+    const auto * b1  = static_cast<const float *>(out.predictor.lstm[1].g_b->data);
+    const auto * jpw = static_cast<const float *>(out.joint.g_pred_w->data);
+    const auto * jpb = static_cast<const float *>(out.joint.g_pred_b->data);
+    if (!wx0 || !wh0 || !b0 || !wx1 || !wh1 || !b1 || !jpw || !jpb) {
+        return;
+    }
+
+    auto      fw    = std::make_unique<FastTransducerWeights>();
+    const int G     = 4 * H;
+    fw->H           = H;
+    fw->pred_vocab  = pred_vocab;
+    fw->joint_h     = joint_h;
+    fw->joint_n     = joint_n;
+    // Cap LUT memory (~10 MB at vocab=1025, H=640). Larger vocabs (e.g. 8K)
+    // use concatenated int8 [Wx0 | Wh0] (~3.2 MB regardless of vocab size).
+    fw->use_emb_lut = (pred_vocab <= 2048);
+
+    if (fw->use_emb_lut) {
+        std::vector<float> tmp_lut(static_cast<size_t>(pred_vocab) * static_cast<size_t>(G));
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, pred_vocab, G, H, 1.0f, out.predictor.embed_w.data(), H,
+                    wx0, H, 0.0f, tmp_lut.data(), G);
+        fw->wx0_emb_lut.resize(static_cast<size_t>(pred_vocab + 1) * static_cast<size_t>(G));
+        for (int t = 0; t < pred_vocab; ++t) {
+            const float * src = tmp_lut.data() + static_cast<size_t>(t) * static_cast<size_t>(G);
+            float *       dst = fw->wx0_emb_lut.data() + static_cast<size_t>(t) * static_cast<size_t>(G);
+            for (int j = 0; j < H; ++j) {
+                dst[4 * j + 0] = src[j + 0 * H] + b0[j + 0 * H];
+                dst[4 * j + 1] = src[j + 1 * H] + b0[j + 1 * H];
+                dst[4 * j + 2] = src[j + 2 * H] + b0[j + 2 * H];
+                dst[4 * j + 3] = src[j + 3 * H] + b0[j + 3 * H];
+            }
+        }
+        // Row `pred_vocab` is the start-of-sequence (last_token < 0) zero-embedding row (= b0).
+        float * dst = fw->wx0_emb_lut.data() + static_cast<size_t>(pred_vocab) * static_cast<size_t>(G);
+        for (int j = 0; j < H; ++j) {
+            dst[4 * j + 0] = b0[j + 0 * H];
+            dst[4 * j + 1] = b0[j + 1 * H];
+            dst[4 * j + 2] = b0[j + 2 * H];
+            dst[4 * j + 3] = b0[j + 3 * H];
+        }
+
+        fw->wh0_i8.resize(static_cast<size_t>(G) * static_cast<size_t>(H));
+        fw->wh0_sw.resize(static_cast<size_t>(G));
+        for (int j = 0; j < H; ++j) {
+            for (int g = 0; g < 4; ++g) {
+                const int dst_r = 4 * j + g;
+                const int src_r = g * H + j;
+                quantize_row_i8(wh0 + static_cast<size_t>(src_r) * static_cast<size_t>(H), H,
+                                fw->wh0_i8.data() + static_cast<size_t>(dst_r) * static_cast<size_t>(H),
+                                fw->wh0_sw[static_cast<size_t>(dst_r)]);
+            }
+        }
+    } else {
+        const int K0 = 2 * H;
+        fw->w0_cat_i8.resize(static_cast<size_t>(G) * static_cast<size_t>(K0));
+        fw->w0_cat_sw.resize(static_cast<size_t>(G));
+        fw->b0_interleaved.resize(static_cast<size_t>(G));
+        std::vector<float> cat_row(static_cast<size_t>(K0));
+        for (int j = 0; j < H; ++j) {
+            for (int g = 0; g < 4; ++g) {
+                const int dst_r = 4 * j + g;
+                const int src_r = g * H + j;
+                std::memcpy(cat_row.data(), wx0 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
+                            static_cast<size_t>(H) * sizeof(float));
+                std::memcpy(cat_row.data() + H, wh0 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
+                            static_cast<size_t>(H) * sizeof(float));
+                quantize_row_i8(cat_row.data(), K0,
+                                fw->w0_cat_i8.data() + static_cast<size_t>(dst_r) * static_cast<size_t>(K0),
+                                fw->w0_cat_sw[static_cast<size_t>(dst_r)]);
+                fw->b0_interleaved[static_cast<size_t>(dst_r)] = b0[src_r];
+            }
+        }
+    }
+
+    // Layer-1 [Wx1 | Wh1] concatenated in gate-interleaved layout [H, 4, 2*H].
+    const int K1 = 2 * H;
+    fw->w1_cat_i8.resize(static_cast<size_t>(G) * static_cast<size_t>(K1));
+    fw->w1_cat_sw.resize(static_cast<size_t>(G));
+    fw->b1_interleaved.resize(static_cast<size_t>(G));
+    std::vector<float> cat_row(static_cast<size_t>(K1));
+    for (int j = 0; j < H; ++j) {
+        for (int g = 0; g < 4; ++g) {
+            const int dst_r = 4 * j + g;
+            const int src_r = g * H + j;
+            std::memcpy(cat_row.data(), wx1 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
+                        static_cast<size_t>(H) * sizeof(float));
+            std::memcpy(cat_row.data() + H, wh1 + static_cast<size_t>(src_r) * static_cast<size_t>(H),
+                        static_cast<size_t>(H) * sizeof(float));
+            quantize_row_i8(cat_row.data(), K1,
+                            fw->w1_cat_i8.data() + static_cast<size_t>(dst_r) * static_cast<size_t>(K1),
+                            fw->w1_cat_sw[static_cast<size_t>(dst_r)]);
+            fw->b1_interleaved[static_cast<size_t>(dst_r)] = b1[src_r];
+        }
+    }
+
+    // joint.pred [joint_h, H].
+    fw->jp_i8.resize(static_cast<size_t>(joint_h) * static_cast<size_t>(H));
+    fw->jp_sw.resize(static_cast<size_t>(joint_h));
+    fw->jp_b.assign(jpb, jpb + joint_h);
+    for (int r = 0; r < joint_h; ++r) {
+        quantize_row_i8(jpw + static_cast<size_t>(r) * static_cast<size_t>(H), H,
+                        fw->jp_i8.data() + static_cast<size_t>(r) * static_cast<size_t>(H),
+                        fw->jp_sw[static_cast<size_t>(r)]);
+    }
+
+    const int hw        = static_cast<int>(std::thread::hardware_concurrency());
+    const int nt        = std::max(1, std::min(6, hw > 0 ? hw : 4));
+    fw->pool            = std::make_unique<FastSpinPool>(nt);
+    fw->ready           = true;
+    out.fast_transducer = std::move(fw);
+}
+
+}  // namespace
+
+#else
+
+struct FastTransducerWeights {
+    bool ready = false;
+};
+
+namespace {
+
+inline bool fast_decoder_enabled() {
+    return false;
+}
+
+void build_fast_transducer_weights(HostDecoderWeights &) {}
+
+}  // namespace
+
+#endif
+
+HostDecoderWeights::HostDecoderWeights()  = default;
+HostDecoderWeights::~HostDecoderWeights() = default;
+
 transcribe_status build_host_decoder_weights(const ParakeetModel & model, HostDecoderWeights & out) {
     const ParakeetHParams & hp = model.hparams;
     const ParakeetWeights & w  = model.weights;
@@ -773,6 +1153,8 @@ transcribe_status build_host_decoder_weights(const ParakeetModel & model, HostDe
     out.tdt_global_symbol_budget = hp.tdt_global_symbol_budget;
     out.n_vocab                  = hp.pred_vocab - 1;  // raw SP vocab size
     out.blank_id                 = hp.pred_vocab - 1;  // blank lives at vocab_size
+
+    build_fast_transducer_weights(out);
 
     return TRANSCRIBE_OK;
 }
@@ -1042,6 +1424,350 @@ float token_confidence(const float * token_logits, int n_token_classes, std::vec
 // Greedy decode driver
 // ---------------------------------------------------------------------------
 
+#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
+
+namespace {
+
+// Fast ARM64 NEON + BLAS transducer greedy decode shared by TDT, RNN-T, and
+// streaming RNN-T. Replaces per-step ggml CPU graph launches with:
+//   - single BLAS sgemm for all T_enc encoder projections,
+//   - gate-interleaved int8 NEON dotprod LSTM predictor + joint.pred on a
+//     persistent spin-burst threadpool (with Wx0@embed LUT for small vocabs),
+//   - fused NEON ReLU + BLAS sgemv for joint.out.
+transcribe_status decode_transducer_greedy_fast(const HostDecoderWeights &      w,
+                                                const float *                   enc_out,
+                                                int                             T_enc,
+                                                int                             d_enc,
+                                                int                             n_threads,
+                                                bool                            is_tdt,
+                                                std::vector<TdtToken> &         out_tokens,
+                                                const transcribe::PhraseBoost * boost,
+                                                LstmState *                     state_io      = nullptr,
+                                                int *                           last_token_io = nullptr,
+                                                int                             frame_offset  = 0) {
+    auto &    fw          = *w.fast_transducer;
+    const int H           = fw.H;
+    const int K2          = 2 * H;
+    const int joint_h     = fw.joint_h;
+    const int joint_n     = fw.joint_n;
+    const int pred_vocab  = fw.pred_vocab;
+    const int n_token_cls = w.predictor.pred_vocab;
+    const int n_dur       = is_tdt ? static_cast<int>(w.tdt_durations.size()) : 0;
+    const int blank_id    = w.blank_id;
+
+    const auto * enc_w = static_cast<const float *>(w.joint.g_enc_w->data);
+    const auto * enc_b = static_cast<const float *>(w.joint.g_enc_b->data);
+    const auto * jo_w  = static_cast<const float *>(w.joint.gw_w->data);
+    const auto * jo_b  = static_cast<const float *>(w.joint.gw_b->data);
+
+    // 1. Precompute encoder projections for all T_enc frames in one BLAS GEMM.
+    const int64_t      t_enc_proj_start = ggml_time_us();
+    std::vector<float> enc_proj_all(static_cast<size_t>(T_enc) * static_cast<size_t>(joint_h));
+    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T_enc, joint_h, d_enc, 1.0f, enc_out, d_enc, enc_w, d_enc,
+                0.0f, enc_proj_all.data(), joint_h);
+    for (int t = 0; t < T_enc; ++t) {
+        float * row = enc_proj_all.data() + static_cast<size_t>(t) * static_cast<size_t>(joint_h);
+        for (int j = 0; j < joint_h; j += 4) {
+            vst1q_f32(row + j, vaddq_f32(vld1q_f32(row + j), vld1q_f32(enc_b + j)));
+        }
+    }
+    const int64_t t_enc_proj_us = ggml_time_us() - t_enc_proj_start;
+
+    // 2. Initialize or validate carried LSTM state.
+    std::vector<float> h0(static_cast<size_t>(H), 0.0f);
+    std::vector<float> c0(static_cast<size_t>(H), 0.0f);
+    std::vector<float> h1(static_cast<size_t>(H), 0.0f);
+    std::vector<float> c1(static_cast<size_t>(H), 0.0f);
+    int                last_token = -1;
+    if (state_io != nullptr) {
+        if (state_io->h.size() == 2 && state_io->c.size() == 2 && static_cast<int>(state_io->h[0].size()) == H &&
+            static_cast<int>(state_io->c[0].size()) == H && static_cast<int>(state_io->h[1].size()) == H &&
+            static_cast<int>(state_io->c[1].size()) == H) {
+            h0         = state_io->h[0];
+            c0         = state_io->c[0];
+            h1         = state_io->h[1];
+            c1         = state_io->c[1];
+            last_token = (last_token_io != nullptr) ? *last_token_io : -1;
+        } else {
+            state_io->reset(2, H);
+            if (last_token_io != nullptr) {
+                *last_token_io = -1;
+            }
+        }
+    }
+
+    std::vector<float>  nh0(static_cast<size_t>(H));
+    std::vector<float>  nc0(static_cast<size_t>(H));
+    std::vector<float>  nh1(static_cast<size_t>(H));
+    std::vector<float>  nc1(static_cast<size_t>(H));
+    std::vector<float>  x0_cat(fw.use_emb_lut ? 0 : static_cast<size_t>(K2));
+    std::vector<float>  x1_cat(static_cast<size_t>(K2));
+    std::vector<int8_t> q0(static_cast<size_t>(fw.use_emb_lut ? H : K2));
+    std::vector<int8_t> q1(static_cast<size_t>(K2));
+    std::vector<int8_t> qout(static_cast<size_t>(H));
+    std::vector<float>  pred_proj(static_cast<size_t>(joint_h));
+    std::vector<float>  h_joint(static_cast<size_t>(joint_h));
+    std::vector<float>  logits(static_cast<size_t>(joint_n));
+    std::vector<float>  scratch_probs;
+    std::vector<float>  boosted;
+
+    const int nt = std::max(1, std::min(resolve_decode_threads(n_threads), fw.pool->n_threads));
+
+    auto run_pred_step = [&](int tok) {
+        // Layer 0.
+        if (fw.use_emb_lut) {
+            const int     lut_row = (tok >= 0 && tok < pred_vocab) ? tok : pred_vocab;
+            const float * base0   = fw.wx0_emb_lut.data() + static_cast<size_t>(lut_row) * static_cast<size_t>(4 * H);
+            const float   sx0     = quantize_f32_to_i8(h0.data(), H, q0.data());
+            fw.pool->run([&](int tid) {
+                const int j0 = (tid * H) / nt;
+                const int j1 = ((tid + 1) * H) / nt;
+                for (int j = j0; j < j1; ++j) {
+                    const int base = 4 * j;
+                    int32_t   acc[4];
+                    dot4_i8(fw.wh0_i8.data() + static_cast<size_t>(base) * static_cast<size_t>(H), q0.data(), H, acc);
+                    const float gi = base0[base + 0] + static_cast<float>(acc[0]) * (fw.wh0_sw[base + 0] * sx0);
+                    const float gf = base0[base + 1] + static_cast<float>(acc[1]) * (fw.wh0_sw[base + 1] * sx0);
+                    const float gg = base0[base + 2] + static_cast<float>(acc[2]) * (fw.wh0_sw[base + 2] * sx0);
+                    const float go = base0[base + 3] + static_cast<float>(acc[3]) * (fw.wh0_sw[base + 3] * sx0);
+                    const float cn = fast_sigmoid(gf) * c0[j] + fast_sigmoid(gi) * std::tanh(gg);
+                    nc0[j]         = cn;
+                    nh0[j]         = fast_sigmoid(go) * std::tanh(cn);
+                }
+            });
+        } else {
+            if (tok >= 0 && tok < pred_vocab) {
+                const size_t row_off = static_cast<size_t>(tok) * static_cast<size_t>(H);
+                std::memcpy(x0_cat.data(), w.predictor.embed_w.data() + row_off,
+                            static_cast<size_t>(H) * sizeof(float));
+            } else {
+                std::fill_n(x0_cat.data(), H, 0.0f);
+            }
+            std::memcpy(x0_cat.data() + H, h0.data(), static_cast<size_t>(H) * sizeof(float));
+            const float sx0 = quantize_f32_to_i8(x0_cat.data(), K2, q0.data());
+            fw.pool->run([&](int tid) {
+                const int j0 = (tid * H) / nt;
+                const int j1 = ((tid + 1) * H) / nt;
+                for (int j = j0; j < j1; ++j) {
+                    const int base = 4 * j;
+                    int32_t   acc[4];
+                    dot4_i8(fw.w0_cat_i8.data() + static_cast<size_t>(base) * static_cast<size_t>(K2), q0.data(), K2,
+                            acc);
+                    const float gi =
+                        fw.b0_interleaved[base + 0] + static_cast<float>(acc[0]) * (fw.w0_cat_sw[base + 0] * sx0);
+                    const float gf =
+                        fw.b0_interleaved[base + 1] + static_cast<float>(acc[1]) * (fw.w0_cat_sw[base + 1] * sx0);
+                    const float gg =
+                        fw.b0_interleaved[base + 2] + static_cast<float>(acc[2]) * (fw.w0_cat_sw[base + 2] * sx0);
+                    const float go =
+                        fw.b0_interleaved[base + 3] + static_cast<float>(acc[3]) * (fw.w0_cat_sw[base + 3] * sx0);
+                    const float cn = fast_sigmoid(gf) * c0[j] + fast_sigmoid(gi) * std::tanh(gg);
+                    nc0[j]         = cn;
+                    nh0[j]         = fast_sigmoid(go) * std::tanh(cn);
+                }
+            });
+        }
+
+        // Layer 1: concatenate [nh0 | h1], quantize once, run in 1 parallel barrier.
+        std::memcpy(x1_cat.data(), nh0.data(), static_cast<size_t>(H) * sizeof(float));
+        std::memcpy(x1_cat.data() + H, h1.data(), static_cast<size_t>(H) * sizeof(float));
+        const float sx1 = quantize_f32_to_i8(x1_cat.data(), K2, q1.data());
+        fw.pool->run([&](int tid) {
+            const int j0 = (tid * H) / nt;
+            const int j1 = ((tid + 1) * H) / nt;
+            for (int j = j0; j < j1; ++j) {
+                const int base = 4 * j;
+                int32_t   acc[4];
+                dot4_i8(fw.w1_cat_i8.data() + static_cast<size_t>(base) * static_cast<size_t>(K2), q1.data(), K2, acc);
+                const float gi =
+                    fw.b1_interleaved[base + 0] + static_cast<float>(acc[0]) * (fw.w1_cat_sw[base + 0] * sx1);
+                const float gf =
+                    fw.b1_interleaved[base + 1] + static_cast<float>(acc[1]) * (fw.w1_cat_sw[base + 1] * sx1);
+                const float gg =
+                    fw.b1_interleaved[base + 2] + static_cast<float>(acc[2]) * (fw.w1_cat_sw[base + 2] * sx1);
+                const float go =
+                    fw.b1_interleaved[base + 3] + static_cast<float>(acc[3]) * (fw.w1_cat_sw[base + 3] * sx1);
+                const float cn = fast_sigmoid(gf) * c1[j] + fast_sigmoid(gi) * std::tanh(gg);
+                nc1[j]         = cn;
+                nh1[j]         = fast_sigmoid(go) * std::tanh(cn);
+            }
+        });
+
+        // joint.pred: quantize nh1, compute pred_proj [joint_h] in 1 parallel barrier.
+        const float sxp = quantize_f32_to_i8(nh1.data(), H, qout.data());
+        fw.pool->run([&](int tid) {
+            const int r0 = ((tid * (joint_h / 4)) / nt) * 4;
+            const int r1 = (((tid + 1) * (joint_h / 4)) / nt) * 4;
+            for (int r = r0; r < r1; r += 4) {
+                int32_t acc[4];
+                dot4_i8(fw.jp_i8.data() + static_cast<size_t>(r) * static_cast<size_t>(H), qout.data(), H, acc);
+                pred_proj[r + 0] = fw.jp_b[r + 0] + static_cast<float>(acc[0]) * (fw.jp_sw[r + 0] * sxp);
+                pred_proj[r + 1] = fw.jp_b[r + 1] + static_cast<float>(acc[1]) * (fw.jp_sw[r + 1] * sxp);
+                pred_proj[r + 2] = fw.jp_b[r + 2] + static_cast<float>(acc[2]) * (fw.jp_sw[r + 2] * sxp);
+                pred_proj[r + 3] = fw.jp_b[r + 3] + static_cast<float>(acc[3]) * (fw.jp_sw[r + 3] * sxp);
+            }
+        });
+    };
+
+    int        step            = 0;
+    int        new_symbols     = 0;
+    const int  max_iters       = 16 * T_enc + 1024;
+    int        iter            = 0;
+    bool       predictor_dirty = true;
+    int        boost_state     = transcribe::PhraseBoost::root;
+    const bool global_budget   = is_tdt && w.tdt_global_symbol_budget;
+    int64_t    steps_remaining = static_cast<int64_t>(w.tdt_max_symbols) * T_enc;
+    int64_t    t_pred_us = 0, t_joint_us = 0, t_conf_us = 0;
+
+    std::lock_guard<std::mutex> pool_lock(fw.pool_mtx);
+    fw.pool->begin_burst(nt);
+
+    struct BurstGuard {
+        FastSpinPool * p;
+
+        ~BurstGuard() { p->end_burst(); }
+    } burst_guard{ fw.pool.get() };
+
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+
+    while (step < T_enc && iter < max_iters && (!global_budget || steps_remaining > 0)) {
+        ++iter;
+        if (predictor_dirty) {
+            const int64_t t0 = ggml_time_us();
+            run_pred_step(last_token);
+            t_pred_us += ggml_time_us() - t0;
+            predictor_dirty = false;
+        }
+
+        const int64_t t1 = ggml_time_us();
+        const float * ep = enc_proj_all.data() + static_cast<size_t>(step) * static_cast<size_t>(joint_h);
+        for (int j = 0; j < joint_h; j += 4) {
+            vst1q_f32(h_joint.data() + j,
+                      vmaxq_f32(vaddq_f32(vld1q_f32(ep + j), vld1q_f32(pred_proj.data() + j)), vzero));
+        }
+        std::memcpy(logits.data(), jo_b, static_cast<size_t>(joint_n) * sizeof(float));
+        cblas_sgemv(CblasRowMajor, CblasNoTrans, joint_n, joint_h, 1.0f, jo_w, joint_h, h_joint.data(), 1, 1.0f,
+                    logits.data(), 1);
+        t_joint_us += ggml_time_us() - t1;
+
+        const float * token_logits = logits.data();
+        const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
+        const bool    is_blank     = (pred_token == blank_id);
+
+        if (is_tdt) {
+            const float * duration_logits = logits.data() + n_token_cls;
+            const int     decision        = argmax_range(duration_logits, n_dur);
+            const int     duration        = w.tdt_durations[static_cast<size_t>(decision)];
+
+            if (!is_blank) {
+                const int64_t tc0 = ggml_time_us();
+                const float   p   = token_confidence(token_logits, n_token_cls, scratch_probs);
+                t_conf_us += ggml_time_us() - tc0;
+                TdtToken tok;
+                tok.id              = pred_token;
+                tok.p               = p;
+                tok.step_at_emit    = frame_offset + step;
+                tok.duration_frames = duration;
+                out_tokens.push_back(tok);
+
+                last_token = pred_token;
+                h0.swap(nh0);
+                c0.swap(nc0);
+                h1.swap(nh1);
+                c1.swap(nc1);
+                predictor_dirty = true;
+                if (boost != nullptr) {
+                    boost_state = boost->next(boost_state, pred_token);
+                }
+            }
+
+            if (global_budget) {
+                step += (is_blank && duration == 0) ? 1 : duration;
+                --steps_remaining;
+                continue;
+            }
+
+            step += duration;
+            new_symbols += 1;
+            if (duration != 0) {
+                new_symbols = 0;
+            } else if (w.tdt_max_symbols > 0 && new_symbols >= w.tdt_max_symbols) {
+                step += 1;
+                new_symbols = 0;
+            } else if (is_blank && w.tdt_max_symbols > 0) {
+                const int skip = w.tdt_max_symbols - new_symbols;
+                if (skip > 0 && iter + skip < max_iters) {
+                    iter += skip;
+                    step += 1;
+                    new_symbols = 0;
+                }
+            }
+        } else {
+            if (is_blank) {
+                step += 1;
+                new_symbols = 0;
+            } else {
+                const int64_t tc0 = ggml_time_us();
+                const float   p   = token_confidence(token_logits, n_token_cls, scratch_probs);
+                t_conf_us += ggml_time_us() - tc0;
+                TdtToken tok;
+                tok.id              = pred_token;
+                tok.p               = p;
+                tok.step_at_emit    = frame_offset + step;
+                tok.duration_frames = 1;
+                out_tokens.push_back(tok);
+
+                last_token = pred_token;
+                h0.swap(nh0);
+                c0.swap(nc0);
+                h1.swap(nh1);
+                c1.swap(nc1);
+                predictor_dirty = true;
+                if (boost != nullptr) {
+                    boost_state = boost->next(boost_state, pred_token);
+                }
+
+                new_symbols += 1;
+                if (w.tdt_max_symbols > 0 && new_symbols >= w.tdt_max_symbols) {
+                    step += 1;
+                    new_symbols = 0;
+                }
+            }
+        }
+    }
+
+    if (state_io == nullptr) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG,
+                "decoder (%s-fast): %d iters, %d tokens, T_enc=%d  "
+                "enc_proj=%.1f ms  pred=%.1f ms  joint=%.1f ms  conf=%.1f ms  "
+                "total=%.1f ms  per_iter=%.0f us",
+                is_tdt ? "tdt" : "rnnt", iter, static_cast<int>(out_tokens.size()), T_enc, t_enc_proj_us / 1000.0,
+                t_pred_us / 1000.0, t_joint_us / 1000.0, t_conf_us / 1000.0,
+                (t_enc_proj_us + t_pred_us + t_joint_us + t_conf_us) / 1000.0,
+                static_cast<double>(t_pred_us + t_joint_us) / std::max(iter, 1));
+    }
+
+    if (iter >= max_iters && !global_budget) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                "parakeet decoder (%s-fast): hit iteration cap (%d) — pathological logits or loop bug",
+                is_tdt ? "tdt" : "rnnt", max_iters);
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+
+    if (state_io != nullptr) {
+        state_io->h = { std::move(h0), std::move(h1) };
+        state_io->c = { std::move(c0), std::move(c1) };
+        if (last_token_io != nullptr) {
+            *last_token_io = last_token;
+        }
+    }
+    return TRANSCRIBE_OK;
+}
+
+}  // namespace
+
+#endif
+
 transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     const float *                   enc_out,
                                     int                             T_enc,
@@ -1059,6 +1785,13 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                 d_enc, w.joint.d_enc);
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
+
+#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
+    if (w.fast_transducer != nullptr && w.fast_transducer->ready && fast_decoder_enabled() &&
+        !transcribe::debug::enabled()) {
+        return decode_transducer_greedy_fast(w, enc_out, T_enc, d_enc, n_threads, /*is_tdt=*/true, out_tokens, boost);
+    }
+#endif
 
     const int nt          = resolve_decode_threads(n_threads);
     const int n_layers    = static_cast<int>(w.predictor.lstm.size());
@@ -1302,6 +2035,13 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
+#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
+    if (w.fast_transducer != nullptr && w.fast_transducer->ready && fast_decoder_enabled() &&
+        !transcribe::debug::enabled()) {
+        return decode_transducer_greedy_fast(w, enc_out, T_enc, d_enc, n_threads, /*is_tdt=*/false, out_tokens, boost);
+    }
+#endif
+
     const int nt          = resolve_decode_threads(n_threads);
     const int n_layers    = static_cast<int>(w.predictor.lstm.size());
     const int H           = w.predictor.pred_hidden;
@@ -1482,6 +2222,14 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                 d_enc, w.joint.d_enc);
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
+
+#if defined(__ARM_FEATURE_DOTPROD) && TRANSCRIBE_HAS_BLAS
+    if (w.fast_transducer != nullptr && w.fast_transducer->ready && fast_decoder_enabled() &&
+        !transcribe::debug::enabled()) {
+        return decode_transducer_greedy_fast(w, enc_out, T_enc_new, d_enc, n_threads, /*is_tdt=*/false, out_tokens,
+                                             /*boost=*/nullptr, &state_io, &last_token_io, frame_offset);
+    }
+#endif
 
     const int nt          = resolve_decode_threads(n_threads);
     const int n_layers    = static_cast<int>(w.predictor.lstm.size());

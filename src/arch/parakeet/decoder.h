@@ -33,12 +33,14 @@
 #include "transcribe.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace transcribe::parakeet {
 
 struct ParakeetModel;
+struct FastTransducerWeights;
 struct ParakeetHParams;
 
 // ---------------------------------------------------------------------------
@@ -172,6 +174,14 @@ struct HostDecoderWeights {
     bool                 tdt_global_symbol_budget = false;
     int                  blank_id                 = 0;  // unified: TDT/RNNT == pred_vocab - 1; CTC == ctc_head.blank_id
     int                  n_vocab                  = 0;  // raw SP vocab size (excludes blank)
+    std::unique_ptr<FastTransducerWeights> fast_transducer;
+
+    HostDecoderWeights();
+    ~HostDecoderWeights();
+    HostDecoderWeights(const HostDecoderWeights &)             = delete;
+    HostDecoderWeights & operator=(const HostDecoderWeights &) = delete;
+    HostDecoderWeights(HostDecoderWeights &&)                  = delete;
+    HostDecoderWeights & operator=(HostDecoderWeights &&)      = delete;
 };
 
 // Build host mirrors from a loaded ParakeetModel. Reads tensor bytes
