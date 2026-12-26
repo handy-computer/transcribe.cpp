@@ -410,27 +410,26 @@ static void free_cpu_threadpool(ggml_backend_t backend, ggml_threadpool_t tp) {
     }
 }
 
-// Per-call predictor LSTM graph (the mutable half of the predictor):
-// a single per-step graph built fresh per decode call around the
-// model-resident HostPredictor::lstm weights, recomputed in place each
-// step. Inputs are the embedding x and per-layer previous (h, c); outputs
-// are the new (h, c) per layer. Reentrant: every concurrent decode owns
-// its own PredGraph (backend + threadpool + I/O tensors).
+// Per-call predictor LSTM and pred_proj graphs (the mutable half of the
+// predictor): per-layer 1-node mul_mat graphs built fresh per decode call
+// around model-resident HostPredictor::lstm and HostJoint::g_pred_w
+// weights, recomputed in place each step. Reentrant: every concurrent
+// decode owns its own PredGraph (backend + threadpool + I/O tensors).
 struct PredGraph {
     ggml_context *             ctx     = nullptr;
     ggml_backend_t             backend = nullptr;
     ggml_backend_buffer_t      buf     = nullptr;
     ggml_threadpool_t          tp      = nullptr;
-    std::vector<ggml_tensor *> xh;                   // [2*H] [in | prev_h] per layer
-    std::vector<ggml_tensor *> gates;                // [4*H] Wxh @ xh per layer
-    std::vector<ggml_cgraph *> l_graph;              // 1-node mul_mat graph per layer
-    ggml_tensor *              proj_in   = nullptr;  // [H] final hidden state
-    ggml_tensor *              pred_proj = nullptr;  // [joint_h] pred_w @ proj_in
-    ggml_cgraph *              proj_g    = nullptr;  // 1-node mul_mat graph for pred_proj
-    int                        H         = 0;
-    int                        joint_h   = 0;
-    int                        L         = 0;
-    bool                       ready     = false;
+    std::vector<ggml_tensor *> xh;                    // [2*H] [in | prev_h] per layer
+    std::vector<ggml_tensor *> gates;                 // [4*H] Wxh @ xh per layer
+    std::vector<ggml_cgraph *> layer_graph;           // 1-node mul_mat graph per layer
+    ggml_tensor *              proj_in    = nullptr;  // [H] final hidden state
+    ggml_tensor *              pred_proj  = nullptr;  // [joint_h] pred_w @ proj_in
+    ggml_cgraph *              proj_graph = nullptr;  // 1-node mul_mat graph for pred_proj
+    int                        H          = 0;
+    int                        joint_h    = 0;
+    int                        L          = 0;
+    bool                       ready      = false;
 
     PredGraph() = default;
 
@@ -453,7 +452,8 @@ struct PredGraph {
 
 // Build per-layer 1-node mul_mat graphs around p.lstm[*].g_Wxh and j.g_pred_w.
 // Elementwise LSTM gates run on the host between dispatches to avoid ~25
-// per-op threadpool barriers per token step.
+// per-op threadpool barriers per token step. Returns false if the resident
+// weights are absent or any ggml step fails (hard decode error).
 bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint & j, int n_threads) {
     if (!p.lstm_ready || !j.w_ready || j.g_pred_w == nullptr || j.g_pred_b == nullptr) {
         return false;
@@ -479,13 +479,13 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint & 
             safe_backend_free(g.backend);
             g.backend = nullptr;
         }
-        g.proj_in   = nullptr;
-        g.pred_proj = nullptr;
-        g.proj_g    = nullptr;
-        g.ready     = false;
+        g.proj_in    = nullptr;
+        g.pred_proj  = nullptr;
+        g.proj_graph = nullptr;
+        g.ready      = false;
         g.xh.clear();
         g.gates.clear();
-        g.l_graph.clear();
+        g.layer_graph.clear();
         return false;
     };
 
@@ -504,6 +504,11 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint & 
             set_n_threads(g.backend, std::max(1, n_threads));
         }
     }
+    // Persistent threadpool so the per-step graph_compute reuses workers instead
+    // of spawning a transient pool each call. ggml's default hybrid-polling
+    // (poll=50) keeps the workers hot between the sub-millisecond per-step
+    // dispatches; poll=0 (park-immediately) was measured to regress pred to
+    // 70-110 ms because parked workers are slow to reschedule.
     {
         auto tp_new = (pfn_threadpool_new) cpu_backend_proc(g.backend, "ggml_threadpool_new");
         auto tp_set = (pfn_set_threadpool) cpu_backend_proc(g.backend, "ggml_backend_cpu_set_threadpool");
@@ -514,6 +519,8 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint & 
                 tp_set(g.backend, g.tp);
             }
         }
+        // If unresolved (non-CPU exotic backend), g.tp stays null and each
+        // graph_compute spawns a transient pool -- correct, just less tuned.
     }
 
     ggml_init_params ip{};
@@ -528,7 +535,7 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint & 
 
     g.xh.resize(static_cast<size_t>(L));
     g.gates.resize(static_cast<size_t>(L));
-    g.l_graph.resize(static_cast<size_t>(L));
+    g.layer_graph.resize(static_cast<size_t>(L));
     for (int l = 0; l < L; ++l) {
         g.xh[l] = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, 2 * H);
         ggml_set_input(g.xh[l]);
@@ -546,11 +553,11 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint & 
     }
 
     for (int l = 0; l < L; ++l) {
-        g.l_graph[l] = ggml_new_graph(g.ctx);
-        ggml_build_forward_expand(g.l_graph[l], g.gates[l]);
+        g.layer_graph[l] = ggml_new_graph(g.ctx);
+        ggml_build_forward_expand(g.layer_graph[l], g.gates[l]);
     }
-    g.proj_g = ggml_new_graph(g.ctx);
-    ggml_build_forward_expand(g.proj_g, g.pred_proj);
+    g.proj_graph = ggml_new_graph(g.ctx);
+    ggml_build_forward_expand(g.proj_graph, g.pred_proj);
     g.ready = true;
     return true;
 }
@@ -769,9 +776,10 @@ void LstmState::reset(int n_layers, int pred_hidden) {
 namespace {
 
 // One predictor step on the ggml graph: reads prev_state, writes the new
-// step's (h, c) into new_state, returns a borrowed pointer into
-// new_state.h.back(). Feeds prev state + embedding into the resident
-// per-call graph, computes, reads new state back into the host LstmState.
+// step's (h, c) into new_state, projects the final hidden state through
+// joint.g_pred_w + joint.g_pred_b into pred_proj_out, and returns
+// pred_proj_out.data(). Because pred_proj depends only on predictor state,
+// callers cache it across blank frames while predictor_dirty is false.
 // Caller guarantees g.ready and that new_state is sized to (L, H). Returns
 // nullptr if the graph compute fails.
 const float * predictor_step_ggml(const HostPredictor & predictor,
@@ -786,6 +794,8 @@ const float * predictor_step_ggml(const HostPredictor & predictor,
     if (static_cast<int>(scratch_x.size()) < H) {
         scratch_x.resize(static_cast<size_t>(H));
     }
+
+    // Embed lookup (or start-state zeros).
     if (last_token < 0) {
         std::fill_n(scratch_x.data(), H, 0.0f);
     } else {
@@ -793,47 +803,58 @@ const float * predictor_step_ggml(const HostPredictor & predictor,
         std::memcpy(scratch_x.data(), predictor.embed_w.data() + row_off, static_cast<size_t>(H) * sizeof(float));
     }
 
-    const float * in = scratch_x.data();
+    const float * layer_in = scratch_x.data();
     for (int l = 0; l < g.L; ++l) {
         float * xh = static_cast<float *>(g.xh[l]->data);
-        std::memcpy(xh, in, static_cast<size_t>(H) * sizeof(float));
+        std::memcpy(xh, layer_in, static_cast<size_t>(H) * sizeof(float));
         std::memcpy(xh + H, prev_state.h[static_cast<size_t>(l)].data(), static_cast<size_t>(H) * sizeof(float));
-        if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.l_graph[l]); gs != GGML_STATUS_SUCCESS) {
+        if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.layer_graph[l]); gs != GGML_STATUS_SUCCESS) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: predictor compute failed (%d)",
                     static_cast<int>(gs));
             return nullptr;
         }
-        const float * gt = static_cast<const float *>(g.gates[l]->data);
-        const float * b  = static_cast<const float *>(predictor.lstm[static_cast<size_t>(l)].g_b->data);
-        const float * pc = prev_state.c[static_cast<size_t>(l)].data();
-        float *       nh = new_state.h[static_cast<size_t>(l)].data();
-        float *       nc = new_state.c[static_cast<size_t>(l)].data();
+        // Gate order [i, f, g, o] (PyTorch standard).
+        const float * gates  = static_cast<const float *>(g.gates[l]->data);
+        const float * bias   = static_cast<const float *>(predictor.lstm[static_cast<size_t>(l)].g_b->data);
+        const float * prev_c = prev_state.c[static_cast<size_t>(l)].data();
+        float *       next_h = new_state.h[static_cast<size_t>(l)].data();
+        float *       next_c = new_state.c[static_cast<size_t>(l)].data();
         for (int j = 0; j < H; ++j) {
-            const float gi = 1.0f / (1.0f + std::exp(-(gt[j] + b[j])));
-            const float gf = 1.0f / (1.0f + std::exp(-(gt[H + j] + b[H + j])));
-            const float gg = std::tanh(gt[2 * H + j] + b[2 * H + j]);
-            const float go = 1.0f / (1.0f + std::exp(-(gt[3 * H + j] + b[3 * H + j])));
-            const float cn = gf * pc[j] + gi * gg;
-            nc[j]          = cn;
-            nh[j]          = go * std::tanh(cn);
+            const float gi = 1.0f / (1.0f + std::exp(-(gates[j] + bias[j])));
+            const float gf = 1.0f / (1.0f + std::exp(-(gates[H + j] + bias[H + j])));
+            const float gg = std::tanh(gates[2 * H + j] + bias[2 * H + j]);
+            const float go = 1.0f / (1.0f + std::exp(-(gates[3 * H + j] + bias[3 * H + j])));
+            const float cn = gf * prev_c[j] + gi * gg;
+            next_c[j]      = cn;
+            next_h[j]      = go * std::tanh(cn);
         }
-        in = nh;
+        layer_in = next_h;
     }
 
-    std::memcpy(g.proj_in->data, in, static_cast<size_t>(H) * sizeof(float));
-    if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.proj_g); gs != GGML_STATUS_SUCCESS) {
+    std::memcpy(g.proj_in->data, layer_in, static_cast<size_t>(H) * sizeof(float));
+    if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.proj_graph); gs != GGML_STATUS_SUCCESS) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: pred_proj compute failed (%d)", static_cast<int>(gs));
         return nullptr;
     }
     pred_proj_out.resize(static_cast<size_t>(g.joint_h));
-    const float * pp = static_cast<const float *>(g.pred_proj->data);
-    const float * pb = static_cast<const float *>(joint.g_pred_b->data);
+    const float * proj_raw  = static_cast<const float *>(g.pred_proj->data);
+    const float * pred_bias = static_cast<const float *>(joint.g_pred_b->data);
     for (int k = 0; k < g.joint_h; ++k) {
-        pred_proj_out[static_cast<size_t>(k)] = pp[k] + pb[k];
+        pred_proj_out[static_cast<size_t>(k)] = proj_raw[k] + pred_bias[k];
     }
     return pred_proj_out.data();
 }
 
+// Run the joint network for one decode step.
+//
+// `enc_proj` is the precomputed encoder projection for this frame
+// (enc_w @ enc_frame + enc_b, joint_h floats); `pred_proj` is the cached
+// predictor projection (pred_w @ pred_state + pred_b, joint_h floats) from
+// predictor_step_ggml. Computes:
+//   activated = activation(enc_proj + pred_proj)   [joint_h]
+//   logits    = out_w @ activated + out_b          [joint_n]
+// Activation is one of {relu, sigmoid, tanh} (loader allow-list). Returns
+// false if the graph compute fails.
 bool joint_step(const HostJoint &    j,
                 const JointGraph &   g,
                 const float *        enc_proj,
@@ -843,28 +864,28 @@ bool joint_step(const HostJoint &    j,
         out_logits.resize(static_cast<size_t>(j.joint_n));
     }
 
-    float * act = static_cast<float *>(g.act_in->data);
+    float * activated = static_cast<float *>(g.act_in->data);
     if (j.activation == "relu") {
         for (int k = 0; k < j.joint_h; ++k) {
-            act[k] = std::max(0.0f, enc_proj[k] + pred_proj[k]);
+            activated[k] = std::max(0.0f, enc_proj[k] + pred_proj[k]);
         }
     } else if (j.activation == "sigmoid") {
         for (int k = 0; k < j.joint_h; ++k) {
-            act[k] = 1.0f / (1.0f + std::exp(-(enc_proj[k] + pred_proj[k])));
+            activated[k] = 1.0f / (1.0f + std::exp(-(enc_proj[k] + pred_proj[k])));
         }
     } else {  // "tanh"
         for (int k = 0; k < j.joint_h; ++k) {
-            act[k] = std::tanh(enc_proj[k] + pred_proj[k]);
+            activated[k] = std::tanh(enc_proj[k] + pred_proj[k]);
         }
     }
     if (const ggml_status gs = ggml_backend_graph_compute(g.backend, g.graph); gs != GGML_STATUS_SUCCESS) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: joint compute failed (%d)", static_cast<int>(gs));
         return false;
     }
-    const float * mm = static_cast<const float *>(g.logits->data);
-    const float * ob = static_cast<const float *>(j.gw_b->data);
+    const float * raw_logits = static_cast<const float *>(g.logits->data);
+    const float * out_bias   = static_cast<const float *>(j.gw_b->data);
     for (int k = 0; k < j.joint_n; ++k) {
-        out_logits[static_cast<size_t>(k)] = mm[k] + ob[k];
+        out_logits[static_cast<size_t>(k)] = raw_logits[k] + out_bias[k];
     }
 
     // log_softmax over the full joint output matches NeMo's CPU-inference
