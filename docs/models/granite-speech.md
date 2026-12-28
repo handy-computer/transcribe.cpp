@@ -103,7 +103,8 @@ All variants:
 - **Transcription** of 16 kHz mono WAV input across the variant's
   supported languages.
 
-Translation (`granite-4.0-1b-speech`, `granite-speech-4.1-2b`):
+Translation (`granite-4.0-1b-speech`, `granite-speech-4.1-2b`,
+`granite-speech-5.0-2b`):
 - **Translation** between English and each ASR language in either direction
   (en ↔ fr, en ↔ de, en ↔ es, en ↔ pt, en ↔ ja), plus English-to-Italian
   and English-to-Mandarin (`--target-language it` / `zh`). There is no direct

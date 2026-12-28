@@ -119,8 +119,16 @@ tensors within tolerance, token embeddings exact, transcript exact. Four
 rounding in the reference; the measurements are in
 [`tests/tolerances/granite-speech-5.0-2b.json`](https://github.com/handy-computer/transcribe.cpp/blob/main/tests/tolerances/granite-speech-5.0-2b.json).
 
-WER on the first 128 utterances of LibriSpeech test-clean (batch size 1, CUDA,
-Whisper `EnglishTextNormalizer`):
+WER on the full LibriSpeech test-clean split (2,620 utterances, CUDA, Whisper
+`EnglishTextNormalizer`):
+
+| Run | WER | 95% CI | Transcripts differing from the reference |
+| --- | ---: | --- | ---: |
+| transformers 5.8.1, BF16, batch size 1 | 1.30% | 1.17-1.43% | - |
+| transcribe.cpp BF16, batch size 1 | 1.31% | 1.18-1.44% | 168 of 2,620 (16 after normalization) |
+| transcribe.cpp BF16, batch size 8 | 1.31% | 1.17-1.44% | 169 of 2,620 (17 after normalization) |
+
+Q8_0 has only been run on the first 128 utterances (batch size 1, CUDA):
 
 | Run | WER | 95% CI | Transcripts differing from the reference |
 | --- | ---: | --- | ---: |
@@ -128,7 +136,7 @@ Whisper `EnglishTextNormalizer`):
 | transcribe.cpp BF16 | 1.64% | 0.95-2.48% | 9 of 128 (1 after normalization) |
 | transcribe.cpp Q8_0 | 1.68% | 0.96-2.52% | 13 of 128 (0 after normalization) |
 
-This subset is a parity check, not a published accuracy figure.
+The 128-utterance subset is a parity check, not a published accuracy figure.
 
 ## Reproduction
 

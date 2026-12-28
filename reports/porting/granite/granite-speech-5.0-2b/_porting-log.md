@@ -37,8 +37,22 @@ Linux aarch64 (NVIDIA GB10), CPU and CUDA builds.
   reference is within 4.13 / 16.4 / 12.3 of C++ on `enc.out` /
   `dec.block.20.out` / `dec.block.39.out`, against 15.07 / 97.8 / 148.6 for the
   BF16 reference. Details in `tests/tolerances/granite-speech-5.0-2b.json`.
-- WER, first 128 utterances of LibriSpeech test-clean, batch size 1, CUDA, zero
-  errors:
+- WER, full LibriSpeech test-clean (2,620 utterances), CUDA, zero errors:
+
+| Run | WER | 95% CI | Transcripts differing from the reference |
+| --- | ---: | --- | ---: |
+| transformers 5.8.1, BF16, batch size 1 | 1.30% | 1.17-1.43% | - |
+| transcribe.cpp BF16, batch size 1 | 1.31% | 1.18-1.44% | 168 of 2,620 (16 after normalization) |
+| transcribe.cpp BF16, batch size 8 | 1.31% | 1.17-1.44% | 169 of 2,620 (17 after normalization) |
+
+  At batch size 1 that is 692 word errors against 686 for the reference, out of
+  52,835 (1.3097% and 1.2984%). Five of the six extra errors are a scoring
+  artefact on `5142-36377-0014`: C++ puts "a rare thing in America" in
+  parentheses, transformers uses commas, and `EnglishTextNormalizer` deletes
+  parenthesised text. With the parentheses kept as spaces the counts are 680 and
+  679. Batch size 8 differs from batch size 1 on 12 utterances, one of them after
+  normalization (`8224-274381-0017`, "determined" / "determine").
+- WER, first 128 utterances, batch size 1, CUDA, zero errors:
 
 | Run | WER | 95% CI | Transcripts differing from the reference |
 | --- | ---: | --- | ---: |
@@ -52,6 +66,12 @@ Linux aarch64 (NVIDIA GB10), CPU and CUDA builds.
   identical transcripts for 4.1-2b (10 clips, serial and batch 4, one translation,
   one keyword run), 4.0-1b (5 clips) and 4.1-2b-plus (5 clips, one `--diarize`).
   The 4.1-2b tensor dumps on jfk are byte-identical.
+- Preflight A: WARN, only because the capabilities check is skipped at that gate.
+  Preflight B on the final BF16 GGUF: WARN on `frontend.normalization`, accepted
+  in `intake.json`; all other checks pass.
+- GGUF sha256: BF16
+  `abf5ea4bab0be3dcb3e370e9318901b3f24637f1aae0b5abd55dc65dc3e88e38`, Q8_0
+  `ac16ca15320d99d47f0e3a999995c7bdd641172623aafda38d3da7277aa10a17`.
 - Capabilities: see the table in `docs/porting/families/granite.md`.
 
 ## Long audio
@@ -83,7 +103,7 @@ uv run scripts/batch_parity.py \
 
 ## Open
 
-- Full 2,620-utterance WER, and WER for the other quants and languages.
+- Full 2,620-utterance WER for Q8_0, and WER for the other quants and languages.
 - Quant matrix beyond Q8_0, publication benchmarks, catalog record, HF card and
   upload.
 - No real-model smoke test for the granite family.
