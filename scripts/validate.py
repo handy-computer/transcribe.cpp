@@ -779,7 +779,7 @@ def cmd_ref(args: argparse.Namespace) -> int:
         # dumper loads its own pinned commit and refuses a different one.
         hf_revision = (manifest.get("source_model") or {}).get("hf_revision")
         if hf_revision and args.family in ("qwen3_asr", "granite_nar", "granite5_ctc", "ecapa_tdnn", "gigaam",
-                                          "smart_turn"):
+                                          "smart_turn", "tinyasr"):
             common_args += ["--revision", str(hf_revision)]
 
         # Forward any manifest-declared dumper args verbatim. Used today

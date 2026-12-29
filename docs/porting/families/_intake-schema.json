@@ -147,7 +147,7 @@
         "fft_size": {"type": ["integer", "null"]},
         "window": {
           "type": ["string", "null"],
-          "enum": ["hann_periodic", "hann_symmetric", "hamming", "hamming_periodic", "blackman", null],
+          "enum": ["hann_periodic", "hann_symmetric", "hamming", "hamming_periodic", "blackman", "povey", null],
           "description": "Window type. 'hann_periodic' and 'hann_symmetric' are a classic mismatch source."
         },
         "normalization": {

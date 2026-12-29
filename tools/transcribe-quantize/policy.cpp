@@ -377,6 +377,22 @@ bool is_bumped_ffn_down(const std::string & arch, const std::string & name) {
 }  // namespace
 
 ggml_type resolve_target_type(const Preset & preset, const std::string & name, int64_t ne0, const std::string & arch) {
+    // TinyASR has dense in/out projections inside each convolution module.
+    // Only the depthwise kernels there, the subsampler convolutions and the
+    // predictor's grouped convolution need the conv policy.
+    if (arch == "tinyasr") {
+        if (name == "decoder.conv.weight" || (starts_with(name, "encoder_embed.conv") && ends_with(name, ".weight")) ||
+            (starts_with(name, "enc.") && contains(name, ".dw.") && ends_with(name, "_conv.weight"))) {
+            return preset.conv;
+        }
+        // The small language table, residual scales, gates, log scales and
+        // biases remain F32. PyTorch's LSTM matrices lack a .weight suffix.
+        if (name == "lang_embed.weight" || (!ends_with(name, ".weight") && name != "decoder.lstm.weight_ih_l0" &&
+                                            name != "decoder.lstm.weight_hh_l0")) {
+            return GGML_TYPE_F32;
+        }
+    }
+
     const Bucket b = classify_tensor(name, ne0);
     switch (b) {
         case Bucket::Norm:

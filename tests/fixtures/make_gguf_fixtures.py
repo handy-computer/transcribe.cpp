@@ -328,12 +328,12 @@ def _ggml_pad(x: int, align: int = GGUF_DEFAULT_ALIGNMENT) -> int:
     return (x + align - 1) // align * align
 
 
-def _pack_tensor_info(t: Tensor, data_offset: int) -> bytes:
-    body = _pack_string(t.name)
-    body += struct.pack("<I", len(t.ne))
-    for d in t.ne:
+def _pack_tensor_info(name: str, ne: list[int], dtype: int, data_offset: int) -> bytes:
+    body = _pack_string(name)
+    body += struct.pack("<I", len(ne))
+    for d in ne:
         body += struct.pack("<q", d)
-    body += struct.pack("<i", t.dtype)
+    body += struct.pack("<i", dtype)
     body += struct.pack("<Q", data_offset)
     return body
 
@@ -385,7 +385,7 @@ def _build_full_gguf(
     data_blob_size = _ggml_pad(cursor, alignment)
 
     for t, off in zip(tensors, offsets):
-        body += _pack_tensor_info(t, off)
+        body += _pack_tensor_info(t.name, t.ne, t.dtype, off)
 
     # Pad from end of tensor info section to start of data blob.
     body_len = len(body)
@@ -2159,6 +2159,128 @@ def _sava_gguf() -> bytes:
     return _build_full_gguf(GGUF_MAGIC, kvs, w.tensors)
 
 
+# TinyASR has a fixed six-stack layout. Use a sparse file for the zero
+# weights so fixture generation only has to write the header and directory.
+_TINYASR_STACKS = {
+    "encoder_dim": [192, 256, 384, 512, 384, 256],
+    "num_encoder_layers": [2, 2, 3, 3, 3, 2],
+    "downsampling_factor": [1, 2, 4, 8, 4, 2],
+    "num_heads": [4, 4, 4, 8, 4, 4],
+    "feedforward_dim": [512, 768, 1024, 1536, 1024, 768],
+    "cnn_module_kernel": [31, 31, 15, 15, 15, 31],
+}
+
+
+def _tinyasr_kvs(languages: list[str], blank: int = 0) -> list[bytes]:
+    tokens = ["<blk>", "<sos/eos>", "<unk>", "\u2581"] + [f"t{i}" for i in range(4, 3104)]
+    tokens[12] = '"'  # v5tok end-of-utterance marker
+    token_types = [3, 3, 2] + [1] * (len(tokens) - 3)
+    token_types[12] = 3  # CONTROL
+    return [
+        _pack_kv_string("general.architecture", "tinyasr"),
+        _pack_kv_string("stt.variant", "tinyasr-en-ru-uk"),
+        _pack_kv_array_string("general.languages", languages),
+        _pack_kv_bool("stt.capability.streaming", True),
+        _pack_kv_bool("stt.capability.timestamps", False),
+        _pack_kv_bool("stt.capability.word_timestamps", False),
+        _pack_kv_string("tokenizer.ggml.model", "bpe"),
+        _pack_kv_array_string("tokenizer.ggml.tokens", tokens),
+        _pack_kv_array_int32("tokenizer.ggml.token_type", token_types),
+        _pack_kv_uint32("tokenizer.ggml.blank_token_id", blank),
+        _pack_kv_uint32("tokenizer.ggml.bos_token_id", 1),
+        _pack_kv_uint32("tokenizer.ggml.eos_token_id", 1),
+        _pack_kv_uint32("tokenizer.ggml.unknown_token_id", 2),
+        _pack_kv_uint32("stt.frontend.sample_rate", 16000),
+        _pack_kv_uint32("stt.frontend.num_mels", 80),
+        _pack_kv_uint32("stt.frontend.hop_length", 160),
+        _pack_kv_uint32("stt.frontend.n_fft", 512),
+        _pack_kv_uint32("stt.frontend.win_length", 400),
+        _pack_kv_string("stt.frontend.window", "povey"),
+        _pack_kv_string("stt.frontend.normalize", "none"),
+        _pack_kv_float32("stt.frontend.pre_emphasis", 0.97),
+        _pack_kv_float32("stt.frontend.dither", 0.0),
+        *[_pack_kv_uint32(f"stt.tinyasr.{key}", value) for key, value in {
+            "shared": 32, "lang_size": 1024, "vocab": 3104, "decoder_dim": 512,
+            "joiner_dim": 512, "context": 2, "left_context": 128, "chunk": 16,
+            "pos_dim": 48, "query_head_dim": 32, "value_head_dim": 12, "pos_head_dim": 4,
+        }.items()],
+        *[_pack_kv_array_int32(f"stt.tinyasr.{k}", v) for k, v in _TINYASR_STACKS.items()],
+    ]
+
+
+def _write_tinyasr(path: Path, bad_shape: bool = False) -> None:
+    kvs = _tinyasr_kvs(["en", "ru", "uk"])
+    directory = bytearray()
+    offset = count = 0
+
+    def tensor(name: str, *ne: int) -> None:
+        nonlocal offset, count
+        directory.extend(_pack_tensor_info(name, list(ne), GGML_TYPE_F32, offset))
+        offset += _ggml_pad(4 * math.prod(ne))
+        count += 1
+
+    def affine(name: str, *ne: int) -> None:
+        tensor(name + ".weight", *ne)
+        tensor(name + ".bias", ne[-1])
+
+    affine("encoder_embed.conv.0", 3, 3, 1, 8)
+    affine("encoder_embed.conv.4", 3, 3, 8, 32)
+    affine("encoder_embed.conv.7", 3, 3, 32, 128)
+    affine("encoder_embed.convnext.depthwise_conv", 7, 7, 1, 128)
+    affine("encoder_embed.convnext.pointwise_conv1", 1, 1, 128, 384)
+    affine("encoder_embed.convnext.pointwise_conv2", 1, 1, 384, 128)
+    affine("encoder_embed.out", 2432, 192)
+    tensor("encoder_embed.out_norm.bias", 192)
+    tensor("encoder_embed.out_norm.log_scale", 1)
+    tensor("lang_embed.weight", 192, 16)
+    for i, d in enumerate(_TINYASR_STACKS["encoder_dim"]):
+        h = _TINYASR_STACKS["num_heads"][i]
+        f = _TINYASR_STACKS["feedforward_dim"][i]
+        k = _TINYASR_STACKS["cnn_module_kernel"][i]
+        if i:
+            tensor(f"enc.{i}.downsample.bias", _TINYASR_STACKS["downsampling_factor"][i])
+            tensor(f"enc.{i}.out_combiner.bypass_scale", d)
+        for j in range(_TINYASR_STACKS["num_encoder_layers"][i]):
+            p = f"enc.{i}.{j}."
+            for name in ("bypass.", "bypass_mid.", ""):
+                tensor(p + name + "bypass_scale", d)
+            tensor(p + "norm.bias", d)
+            tensor(p + "norm.log_scale", 1)
+            affine(p + "attn.in_proj", d, h * 68)
+            tensor(p + "attn.linear_pos.weight", 48, h * 4)
+            affine(p + "nlin.in_proj", d, 9 * d // 4)
+            affine(p + "nlin.out_proj", 3 * d // 4, d)
+            for n, hidden in enumerate((3 * f // 4, f, 5 * f // 4), 1):
+                affine(p + f"ff{n}.in_proj", d, hidden)
+                affine(p + f"ff{n}.out_proj", hidden, d)
+            for n in (1, 2):
+                affine(p + f"sa{n}.in_proj", d, h * 12)
+                affine(p + f"sa{n}.out_proj", h * 12, d)
+                conv = p + f"conv{n}."
+                affine(conv + "in_proj", d, 2 * d)
+                affine(conv + "out_proj", d, d)
+                affine(conv + "dw.causal_conv", (k + 1) // 2, 1, d)
+                affine(conv + "dw.chunkwise_conv", k, 1, d)
+                tensor(conv + "dw.chunkwise_conv_scale", k, d, 2)
+    tensor("enc.downsample_output.bias", 2)
+    tensor("decoder.conv.weight", 2, 4, 512)
+    tensor("decoder.embedding.weight", 512, 3104)
+    for gate in ("hh", "ih"):
+        tensor(f"decoder.lstm.weight_{gate}_l0", 512, 2048)
+        tensor(f"decoder.lstm.bias_{gate}_l0", 2048)
+    tensor("decoder.lstm_gate_m.g", 1)
+    tensor("decoder.lstm_proj.weight", 512, 512)
+    affine("joiner.decoder_proj", 512, 512)
+    affine("joiner.encoder_proj", 512, 512)
+    affine("joiner.output_linear", 512, 3104)
+    affine("joiner.duration_linear", 512, 4 if bad_shape else 5)
+    with path.open("wb") as out:
+        out.write(struct.pack("<4sIQQ", GGUF_MAGIC, GGUF_VERSION, count, len(kvs)))
+        out.write(b"".join(kvs))
+        out.write(directory)
+        out.truncate(_ggml_pad(out.tell()) + offset)
+
+
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -2967,6 +3089,12 @@ def emit_fixtures(out_dir: Path) -> None:
     _write(out_dir / "arch_smart_turn.gguf", _smart_turn_gguf())
     _write(out_dir / "arch_smart_turn_bad_window.gguf", _smart_turn_gguf(max_audio_samples=3000))
     _write(out_dir / "arch_sava.gguf", _sava_gguf())
+    _write_tinyasr(out_dir / "arch_tinyasr.gguf")
+    _write_tinyasr(out_dir / "arch_tinyasr_bad_shape.gguf", bad_shape=True)
+    _write(out_dir / "arch_tinyasr_bad_languages.gguf",
+           _build_header(GGUF_MAGIC, _tinyasr_kvs(["en", "uk", "ru"])))
+    _write(out_dir / "arch_tinyasr_bad_blank.gguf",
+           _build_header(GGUF_MAGIC, _tinyasr_kvs(["en", "ru", "uk"], blank=1)))
 
 
 def main(argv: list[str]) -> int:
