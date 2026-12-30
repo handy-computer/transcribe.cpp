@@ -10,6 +10,7 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -156,7 +157,7 @@ int main() {
     // Zapformer fixtures: F32 and Q8_0-quantized packs run the encoder and
     // conv2 predictor; a block-quantized rel_pos tensor must be rejected at
     // load instead of aborting inside ggml_mul_mat.
-    auto run_fixture = [&](const char * file, bool expect_load) {
+    auto run_fixture = [&](const char * file, bool expect_load, bool test_stream = false) {
         const std::string       path = std::string(TRANSCRIBE_TEST_FIXTURES_DIR) + "/" + file;
         transcribe_model *      fm   = nullptr;
         const transcribe_status lst  = transcribe_model_load_file(path.c_str(), &mp, &fm);
@@ -190,11 +191,30 @@ int main() {
             other.language = "es-ES";
             CHECK(transcribe_run(fs, silence.data(), static_cast<int>(silence.size()), &other) ==
                   TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
+            if (test_stream) {
+                // Drive the Zapformer sliding-window streaming path on the toy
+                // fixture: one second in 100 ms feeds exercises the encoder
+                // window and the incremental TDT decoder.
+                transcribe_stream_params stp;
+                transcribe_stream_params_init(&stp);
+                CHECK(transcribe_stream_begin(fs, &frp, &stp) == TRANSCRIBE_OK);
+                transcribe_stream_update upd;
+                transcribe_stream_update_init(&upd);
+                std::vector<float> stream_audio(16000, 0.0f);
+                for (size_t pos = 0; pos < stream_audio.size(); pos += 1600) {
+                    const int n = static_cast<int>(std::min<size_t>(1600, stream_audio.size() - pos));
+                    CHECK(transcribe_stream_feed(fs, stream_audio.data() + pos, n, &upd) == TRANSCRIBE_OK);
+                }
+                CHECK(transcribe_stream_finalize(fs, &upd) == TRANSCRIBE_OK);
+                CHECK(upd.is_final);
+                transcribe_stream_reset(fs);
+                CHECK(transcribe_stream_get_state(fs) == TRANSCRIBE_STREAM_IDLE);
+            }
             transcribe_session_free(fs);
         }
         transcribe_model_free(fm);
     };
-    run_fixture("arch_tinyasr_zapformer.gguf", true);
+    run_fixture("arch_tinyasr_zapformer.gguf", true, /*test_stream=*/true);
     run_fixture("arch_tinyasr_zapformer_q8.gguf", true);
     run_fixture("arch_tinyasr_zapformer_bad_rel_pos.gguf", false);
 

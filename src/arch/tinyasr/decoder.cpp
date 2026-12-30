@@ -587,12 +587,15 @@ bool decode_beam(const TinyAsrModel &       model,
     runner.predict_token(start, blank);
     std::vector<Hypothesis> beam(1);
     beam.front().prediction = std::make_shared<Prediction>(Prediction{ nullptr, start.token, true, start });
-    // Top-(beams+1) token candidates, kept sorted by (score desc, id desc)
-    // exactly as std::partial_sort over the full list did, without building
-    // or sorting a full candidate vector on every joint step.
+    // Top token candidates, kept sorted by (score desc, id desc) exactly as
+    // std::partial_sort over the full list did, without building or sorting a
+    // full candidate vector on every joint step. The author's beam_tdt keeps
+    // the top `beam` tokens; beam_rnnt has no token prefilter, so keep the
+    // existing beams+1 approximation there.
+    const size_t top_limit  = static_cast<size_t>(model.decoder.has_duration ? beams : beams + 1);
     std::vector<std::pair<float, int32_t>> top_tokens;
-    top_tokens.reserve(static_cast<size_t>(beams + 1));
-    const size_t  top_count   = std::min(runner.allowed.size(), static_cast<size_t>(beams + 1));
+    top_tokens.reserve(top_limit);
+    const size_t  top_count   = std::min(runner.allowed.size(), top_limit);
     const int64_t jdim        = model.hp.joiner_dim;
     auto          pair_better = [](const std::pair<float, int32_t> & a, const std::pair<float, int32_t> & b) {
         return a.first > b.first || (a.first == b.first && a.second > b.second);
@@ -671,6 +674,13 @@ bool decode_beam(const TinyAsrModel &       model,
                                        static_cast<double>(runner.duration_logits[duration_index]) - duration_total;
                     int64_t step = runner.duration_at(duration_index);
                     if (token.second == blank) {
+                        // beam_tdt skips (blank, duration 0): it is not a valid
+                        // TDT transition. Without this skip, forcing step=1
+                        // merges the d=0 and d=1 scores into the same frame
+                        // and double-counts the blank transition.
+                        if (model.decoder.has_duration && step == 0) {
+                            continue;
+                        }
                         step = std::max<int64_t>(step, 1);
                     } else {
                         candidate.last = std::make_shared<Token>(

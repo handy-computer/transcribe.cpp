@@ -95,45 +95,61 @@ int main() {
     CHECK(!caps.supports_language_detect);
     CHECK(!caps.supports_translate);
     CHECK(caps.supports_streaming);
-    CHECK_EQ(caps.n_languages, 4);
-    if (caps.n_languages == 4 && caps.languages != nullptr) {
-        CHECK(std::strcmp(caps.languages[0], "en") == 0);
-        CHECK(std::strcmp(caps.languages[1], "es") == 0);
-        CHECK(std::strcmp(caps.languages[2], "it") == 0);
-        CHECK(std::strcmp(caps.languages[3], "pt") == 0);
-    }
+    CHECK(caps.n_languages >= 1);
 
     const auto * tm = static_cast<const transcribe::tinyasr::TinyAsrModel *>(model);
     const auto & hp = tm->hp;
-    CHECK_EQ(hp.vocab_size, 4128);
-    CHECK_EQ(hp.shared_tokens, 32);
-    CHECK_EQ(hp.tokens_per_language, 1024);
+    CHECK_EQ(caps.n_languages, static_cast<int32_t>(hp.languages.size()));
+    if (caps.n_languages > 0 && caps.languages != nullptr && !hp.languages.empty()) {
+        CHECK(std::strcmp(caps.languages[0], hp.languages[0].c_str()) == 0);
+    }
+    CHECK(hp.vocab_size > 0);
+    CHECK(hp.shared_tokens > 0);
+    CHECK(hp.tokens_per_language >= 0);
     CHECK_EQ(hp.blank_id, 0);
-    CHECK_EQ(hp.context_size, 2);
-    CHECK_EQ(hp.decoder_dim, 512);
-    CHECK_EQ(hp.joiner_dim, 512);
-    CHECK_EQ(hp.pos_dim, 48);
-    CHECK_EQ(hp.encoder_dims.size(), 6);
-    CHECK_EQ(hp.num_encoder_layers.size(), 6);
-    CHECK(!hp.zapformer);
+    CHECK(hp.context_size >= 2);
+    CHECK(hp.decoder_dim > 0 && hp.decoder_dim % 128 == 0);
+    CHECK(hp.joiner_dim > 0);
+    CHECK(hp.pos_dim >= 0);
+    CHECK(!hp.encoder_dims.empty());
+    CHECK(hp.num_encoder_layers.size() == hp.encoder_dims.size());
+    CHECK(hp.encoder_dim() > 0);
+    if (!hp.zapformer) {
+        CHECK(hp.pos_dim > 0);
+    }
 
     int n_tensors = 0;
     for (ggml_tensor * t = ggml_get_first_tensor(tm->ctx_meta); t != nullptr;
          t               = ggml_get_next_tensor(tm->ctx_meta, t)) {
         ++n_tensors;
     }
-    CHECK_EQ(n_tensors, 771);
+    CHECK(n_tensors > 0);
 
-    check_shape("encoder_embed.conv.7.weight", ggml_get_tensor(tm->ctx_meta, "encoder_embed.conv.7.weight"),
-                { 3, 3, 32, 128 });
-    check_shape("encoder_embed.out.weight", ggml_get_tensor(tm->ctx_meta, "encoder_embed.out.weight"), { 2432, 192 });
-    check_shape("encoder.3.layer.0.feed_forward1.in_proj.weight",
-                ggml_get_tensor(tm->ctx_meta, "encoder.3.layer.0.feed_forward1.in_proj.weight"), { 512, 1152 });
-    check_shape("decoder.embedding.weight", ggml_get_tensor(tm->ctx_meta, "decoder.embedding.weight"), { 512, 4128 });
+    check_shape("encoder_embed.out.weight", ggml_get_tensor(tm->ctx_meta, "encoder_embed.out.weight"),
+                { 2432, hp.encoder_dims.front() });
+    check_shape("decoder.embedding.weight", ggml_get_tensor(tm->ctx_meta, "decoder.embedding.weight"),
+                { hp.decoder_dim, hp.vocab_size });
     check_shape("joiner.output_linear.weight", ggml_get_tensor(tm->ctx_meta, "joiner.output_linear.weight"),
-                { 512, 4128 });
+                { hp.joiner_dim, hp.vocab_size });
     check_shape("joiner.encoder_proj.weight", ggml_get_tensor(tm->ctx_meta, "joiner.encoder_proj.weight"),
-                { 512, 512 });
+                { hp.joiner_dim, hp.joiner_dim });
+    if (!hp.zapformer) {
+        // The primary Zipformer pack has the full Zipformer2 encoder shape
+        // and tensor count; other Zipformer packs may differ, so only assert
+        // the exact catalog on the known reference pack.
+        if (hp.vocab_size == 4128) {
+            check_shape("encoder_embed.conv.7.weight", ggml_get_tensor(tm->ctx_meta, "encoder_embed.conv.7.weight"),
+                        { 3, 3, 32, 128 });
+            check_shape("encoder.3.layer.0.feed_forward1.in_proj.weight",
+                        ggml_get_tensor(tm->ctx_meta, "encoder.3.layer.0.feed_forward1.in_proj.weight"), { 512, 1152 });
+            CHECK_EQ(n_tensors, 771);
+        }
+    } else {
+        check_shape("encoder_embed.conv.0.weight", ggml_get_tensor(tm->ctx_meta, "encoder_embed.conv.0.weight"),
+                    { 3, 3, 1, 16 });
+        check_shape("encoder_embed.convnext.depthwise_conv.weight",
+                    ggml_get_tensor(tm->ctx_meta, "encoder_embed.convnext.depthwise_conv.weight"), { 7, 7, 1, 128 });
+    }
 
     transcribe_model_free(model);
     if (g_failures != 0) {
