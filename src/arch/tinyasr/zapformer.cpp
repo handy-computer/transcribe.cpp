@@ -42,14 +42,26 @@ struct ZapBuilder {
     TinyAsrSession &       session;
     ggml_context *         ctx = nullptr;
     const TinyAsrHParams & hp;
-    const float *          language = nullptr;
+    const float *          language     = nullptr;
+    bool                   streaming    = false;
+    int32_t                stream_chunk = 0;
+    int32_t                stream_left  = 0;
 
-    ZapBuilder(TinyAsrModel & m, TinyAsrSession & s, ggml_context * c, const float * lang) :
+    ZapBuilder(TinyAsrModel &   m,
+               TinyAsrSession & s,
+               ggml_context *   c,
+               const float *    lang,
+               bool             stream = false,
+               int32_t          chunk  = 0,
+               int32_t          left   = 0) :
         model(m),
         session(s),
         ctx(c),
         hp(m.hp),
-        language(lang) {}
+        language(lang),
+        streaming(stream),
+        stream_chunk(chunk),
+        stream_left(left) {}
 
     ggml_tensor * tensor(const std::string & name) const {
         ggml_tensor * t = ggml_get_tensor(model.ctx_meta, name.c_str());
@@ -255,7 +267,8 @@ struct ZapBuilder {
                             int64_t             stack,
                             ggml_tensor *       basis,
                             ggml_tensor *       lower,
-                            ggml_tensor *       inv) {
+                            ggml_tensor *       inv,
+                            ggml_tensor *       mask) {
         const int64_t heads = hp.num_heads[stack];
         const int64_t qd    = hp.query_head_dims[stack];
         const int64_t pd    = hp.pos_head_dims[stack];
@@ -297,7 +310,10 @@ struct ZapBuilder {
             auto pos_view = ggml_view_2d(ctx, pos_all, frames, frames, pos_all->nb[1] - pos_all->nb[0],
                                          static_cast<size_t>(frames - 1) * pos_all->nb[0]);
             auto summed   = ggml_add(ctx, scores, ggml_cont(ctx, pos_view));
-            auto probs    = ggml_soft_max(ctx, summed);
+            if (mask != nullptr) {
+                summed = ggml_add(ctx, summed, mask);
+            }
+            auto probs = ggml_soft_max(ctx, summed);
 
             auto v_h =
                 ggml_cont(ctx, ggml_view_2d(ctx, v, vd, frames, v->nb[1], static_cast<size_t>(h * vd) * v->nb[0]));
@@ -359,10 +375,11 @@ struct ZapBuilder {
                         int64_t             kernel,
                         ggml_tensor *       basis,
                         ggml_tensor *       lower,
-                        ggml_tensor *       inv) {
+                        ggml_tensor *       inv,
+                        ggml_tensor *       mask) {
         auto original = input;
         auto x        = ggml_add(ctx, input, feed_forward(input, prefix + ".feed_forward1"));
-        auto sa       = attention(original, x, frames, dim, prefix + ".self_attn", stack, basis, lower, inv);
+        auto sa       = attention(original, x, frames, dim, prefix + ".self_attn", stack, basis, lower, inv, mask);
         x             = ggml_add(ctx, x, sa);
         if (kernel > 0) {
             x = ggml_add(ctx, x, conv_module(x, prefix + ".conv_module", kernel, frames, lower, inv));
@@ -392,12 +409,34 @@ struct ZapBuilder {
         for (int64_t i = 0; i < frames; ++i) {
             inv_values[static_cast<size_t>(i)] = 1.0f / static_cast<float>(i + 1);
         }
-        auto          inv    = constant2d(1, frames, std::move(inv_values));
+        auto          inv  = constant2d(1, frames, std::move(inv_values));
+        ggml_tensor * mask = nullptr;
+        if (streaming && stream_chunk > 0) {
+            const int64_t      chunk_s     = stream_chunk >= ds ? stream_chunk / ds : 0;
+            const int64_t      left_chunks = stream_left / stream_chunk;
+            std::vector<float> values(static_cast<size_t>(frames * frames), 0.0f);
+            for (int64_t i = 0; i < frames; ++i) {
+                int64_t lo_j = 0;
+                int64_t hi_j = frames;
+                if (chunk_s > 0) {
+                    const int64_t tc   = i / chunk_s;
+                    const int64_t lo_c = tc > left_chunks ? tc - left_chunks : 0;
+                    lo_j               = lo_c * chunk_s;
+                    hi_j               = std::min<int64_t>(frames, (tc + 1) * chunk_s);
+                }
+                for (int64_t j = 0; j < frames; ++j) {
+                    if (j < lo_j || j >= hi_j) {
+                        values[static_cast<size_t>(j + i * frames)] = -1.0e9f;
+                    }
+                }
+            }
+            mask = constant2d(frames, frames, std::move(values));
+        }
         const int64_t kernel = hp.cnn_module_kernels[stack_index];
         const auto &  scales = host(prefix + ".residual_scales");
         for (int64_t l = 0; l < hp.num_encoder_layers[stack_index]; ++l) {
-            src =
-                layer(src, frames, dim, prefix + ".layer." + std::to_string(l), stack_index, kernel, basis, lower, inv);
+            src    = layer(src, frames, dim, prefix + ".layer." + std::to_string(l), stack_index, kernel, basis, lower,
+                           inv, mask);
             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, src, scales[static_cast<size_t>(l + 1)]));
         }
         auto delta = linear_no_bias(bypass, prefix + ".proj_t");
@@ -553,6 +592,104 @@ transcribe_status run_tinyasr_zapformer_encoder(TinyAsrSession & session,
         return TRANSCRIBE_OK;
     } catch (const std::exception & e) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: zapformer encoder build failed: %s", e.what());
+        return TRANSCRIBE_ERR_GGUF;
+    }
+}
+
+transcribe_status run_tinyasr_zapformer_stream_window(TinyAsrSession & session,
+                                                      TinyAsrModel &   model,
+                                                      const float *    mel,
+                                                      int              n_frames,
+                                                      int32_t          language) {
+    if (n_frames < 25) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (session.compute_ctx != nullptr) {
+        ggml_free(session.compute_ctx);
+        session.compute_ctx = nullptr;
+    }
+    ggml_init_params params{};
+    params.mem_size     = 128 * 1024 * 1024;
+    params.mem_buffer   = nullptr;
+    params.no_alloc     = true;
+    session.compute_ctx = ggml_init(params);
+    if (session.compute_ctx == nullptr) {
+        return TRANSCRIBE_ERR_OOM;
+    }
+    session.constants.clear();
+    session.lang_in = nullptr;
+
+    const std::vector<float> & lang_embed = model.language_embeddings;
+    const int64_t              edim       = model.hp.encoder_dims.front();
+    const size_t               n_langs    = model.hp.languages.size();
+    const float *              lang_ptr   = nullptr;
+    if (language >= 0 && static_cast<size_t>(language) < n_langs) {
+        lang_ptr = lang_embed.data() + static_cast<size_t>(language) * edim;
+    }
+
+    try {
+        ZapBuilder     builder(model, session, session.compute_ctx, lang_ptr, /*stream=*/true, model.hp.chunk,
+                               model.hp.left_context);
+        ZapBuildResult outputs = builder.build(n_frames);
+        ggml_cgraph *  graph   = ggml_new_graph_custom(session.compute_ctx, 32768, false);
+        ggml_build_forward_expand(graph, outputs.projected);
+        if (session.sched == nullptr) {
+            session.sched = ggml_backend_sched_new(model.plan.scheduler_list.data(), nullptr,
+                                                   static_cast<int>(model.plan.scheduler_list.size()),
+                                                   /*graph_size=*/32768, /*parallel=*/false, /*op_offload=*/true);
+            if (session.sched == nullptr) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
+        }
+        ggml_backend_sched_reset(session.sched);
+        if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(session.sched, graph, "tinyasr-zapformer")) {
+            return TRANSCRIBE_ERR_OOM;
+        }
+        configure_sched_n_threads(session.sched, session.n_threads);
+
+        ggml_backend_tensor_set(session.constants.front().tensor, mel, 0,
+                                static_cast<size_t>(n_frames) * kMels * sizeof(float));
+        if (session.lang_in != nullptr && lang_ptr != nullptr) {
+            ggml_backend_tensor_set(session.lang_in, lang_ptr, 0, static_cast<size_t>(edim) * sizeof(float));
+        }
+        for (size_t i = 1; i < session.constants.size(); ++i) {
+            auto & c = session.constants[i];
+            if (c.tensor == nullptr || c.values.empty()) {
+                continue;
+            }
+            ggml_backend_tensor_set(c.tensor, c.values.data(), 0, c.values.size() * sizeof(float));
+        }
+
+        const int64_t t0 = ggml_time_us();
+        if (ggml_backend_sched_graph_compute(session.sched, graph) != GGML_STATUS_SUCCESS) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: zapformer stream encoder graph compute failed");
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        session.t_encode_us = ggml_time_us() - t0;
+
+        const int64_t frames = outputs.projected->ne[1];
+        const int64_t dim    = outputs.projected->ne[0];
+        session.enc_frames   = static_cast<int32_t>(frames);
+        session.enc_projected.resize(static_cast<size_t>(frames * dim));
+        ggml_backend_tensor_get(outputs.projected, session.enc_projected.data(), 0,
+                                session.enc_projected.size() * sizeof(float));
+        if (transcribe::debug::enabled()) {
+            const long long mel_shape[2] = { n_frames, kMels };
+            transcribe::debug::dump_host_f32("enc.mel.in", mel, static_cast<long long>(n_frames) * kMels, mel_shape, 2,
+                                             "encoder.mel");
+            transcribe::debug::dump_tensor("enc.subsample.out", outputs.embed_out, "encoder.subsample");
+            for (size_t s = 0; s < outputs.stages.size(); ++s) {
+                const std::string name = "enc.stage." + std::to_string(s) + ".out";
+                transcribe::debug::dump_tensor(name.c_str(), outputs.stages[s], "encoder.stage");
+            }
+            transcribe::debug::dump_tensor("enc.out", outputs.values, "encoder.out");
+            const long long proj_shape[2] = { frames, dim };
+            transcribe::debug::dump_host_f32("enc.projected", session.enc_projected.data(),
+                                             static_cast<long long>(frames) * dim, proj_shape, 2, "encoder.projected");
+        }
+        return TRANSCRIBE_OK;
+    } catch (const std::exception & e) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: zapformer stream encoder build failed: %s", e.what());
         return TRANSCRIBE_ERR_GGUF;
     }
 }

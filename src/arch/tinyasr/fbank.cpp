@@ -109,15 +109,22 @@ void fft_radix2(std::complex<double> * data, int n) {
 
 }  // namespace
 
-void tinyasr_fbank(const float * pcm, size_t n_samples, int n_threads, std::vector<float> & out, int & frames) {
-    frames = static_cast<int>((static_cast<int64_t>(n_samples) + kHop / 2) / kHop);
-    out.assign(static_cast<size_t>(frames) * kBands, 0.0f);
-    if (n_samples == 0) {
+namespace {
+
+void fbank_compute_rows(const float * pcm,
+                        int64_t       pcm_base,
+                        int64_t       total_samples,
+                        bool          reflect,
+                        int           frame_begin,
+                        int           frame_end,
+                        int           n_threads,
+                        float *       out) {
+    const int frames = frame_end - frame_begin;
+    if (frames <= 0) {
         return;
     }
-    const std::vector<float> window  = povey_window();
-    const Filterbank &       bank    = filterbank();
-    const int64_t            samples = static_cast<int64_t>(n_samples);
+    const std::vector<float> window = povey_window();
+    const Filterbank &       bank   = filterbank();
     // Frames are independent, so the host frontend scales with the session's
     // CPU thread count; each worker owns its FFT scratch and output rows.
     const int                workers =
@@ -128,17 +135,27 @@ void tinyasr_fbank(const float * pcm, size_t n_samples, int n_threads, std::vect
         std::vector<float>                power(kBins);
         const int                         begin = tid * per;
         const int                         end   = std::min(frames, begin + per);
-        for (int frame = begin; frame < end; ++frame) {
-            const int64_t start = static_cast<int64_t>(frame) * kHop + kHop / 2 - kWindow / 2;
+        auto                              read  = [&](int64_t index) -> float {
+            if (reflect) {
+                return pcm[reflect_index(index, total_samples)];
+            }
+            if (index < 0) {
+                index = -index - 1;
+            }
+            return pcm[static_cast<size_t>(index - pcm_base)];
+        };
+        for (int local = begin; local < end; ++local) {
+            const int64_t frame = static_cast<int64_t>(frame_begin) + local;
+            const int64_t start = frame * kHop + kHop / 2 - kWindow / 2;
             float         mean  = 0.0f;
             for (int i = 0; i < kWindow; ++i) {
-                mean += pcm[reflect_index(start + i, samples)];
+                mean += read(start + i);
             }
             mean /= static_cast<float>(kWindow);
             float previous = 0.0f;
             std::fill(fft.begin(), fft.end(), std::complex<double>(0.0, 0.0));
             for (int i = 0; i < kWindow; ++i) {
-                const float current    = pcm[reflect_index(start + i, samples)] - mean;
+                const float current    = read(start + i) - mean;
                 const float emphasized = i == 0 ? current - kPreemphasis * current : current - kPreemphasis * previous;
                 previous               = current;
                 fft[static_cast<size_t>(i)] =
@@ -150,7 +167,7 @@ void tinyasr_fbank(const float * pcm, size_t n_samples, int n_threads, std::vect
                 const double im                 = fft[static_cast<size_t>(bin)].imag();
                 power[static_cast<size_t>(bin)] = static_cast<float>(re * re + im * im);
             }
-            float * row = out.data() + static_cast<size_t>(frame) * kBands;
+            float * row = out + static_cast<size_t>(local) * kBands;
             for (int band = 0; band < kBands; ++band) {
                 const float * weights = bank.weights.data() + static_cast<size_t>(band) * kBins;
                 float         energy  = 0.0f;
@@ -161,6 +178,33 @@ void tinyasr_fbank(const float * pcm, size_t n_samples, int n_threads, std::vect
             }
         }
     });
+}
+
+}  // namespace
+
+void tinyasr_fbank(const float * pcm, size_t n_samples, int n_threads, std::vector<float> & out, int & frames) {
+    frames = static_cast<int>((static_cast<int64_t>(n_samples) + kHop / 2) / kHop);
+    out.assign(static_cast<size_t>(frames) * kBands, 0.0f);
+    if (n_samples == 0) {
+        return;
+    }
+    fbank_compute_rows(pcm, 0, static_cast<int64_t>(n_samples), /*reflect=*/true, 0, frames, n_threads, out.data());
+}
+
+void tinyasr_fbank_range(const float *        pcm,
+                         int64_t              pcm_base,
+                         size_t               n_samples,
+                         int                  n_threads,
+                         int                  frame_begin,
+                         int                  frame_end,
+                         std::vector<float> & out,
+                         int &                frames) {
+    frames = frame_end - frame_begin;
+    out.assign(static_cast<size_t>(std::max(0, frames)) * kBands, 0.0f);
+    if (frames <= 0 || n_samples == 0) {
+        return;
+    }
+    fbank_compute_rows(pcm, pcm_base, 0, /*reflect=*/false, frame_begin, frame_end, n_threads, out.data());
 }
 
 }  // namespace transcribe::tinyasr

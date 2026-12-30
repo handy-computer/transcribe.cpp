@@ -176,6 +176,9 @@ def flatten_config(raw: dict, pack: str, *, token_count: int, shapes: dict[str, 
         "pos_head_dims": arr("pos_head_dim"),
         "cnn_module_kernels": arr("cnn_module_kernel"),
     }
+    for key in ("chunk", "left_context"):
+        if key in rc:
+            cfg[key] = int(rc[key])
     if all(f"feedforward_dim.{i}" in rc for i in range(n_stacks)):
         cfg["feedforward_dims"] = arr("feedforward_dim")
     own = [str(text.get(f"lang.{i}.own", "")) for i in range(int(rc["n_langs"]))]
@@ -245,6 +248,9 @@ def convert(cfg_path: Path, tokens_path: Path, weights_path: Path,
         )
         writer.add_string("audiocpp.model_spec.family", "tinyasr")
         writer.add_uint32("audiocpp.model_spec.version", 1)
+        writer.add_bool("stt.capability.translate", False)
+        writer.add_bool("stt.capability.lang_detect", False)
+        writer.add_bool("stt.capability.streaming", True)
         writer.add_array("audiocpp.embedded_files.names", ["config.json", "tokens.json"])
         writer.add_array("audiocpp.embedded_files.offsets", offsets)
         writer.add_array("audiocpp.embedded_files.data", embedded)

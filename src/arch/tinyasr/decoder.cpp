@@ -738,6 +738,96 @@ bool decode_tinyasr(const TinyAsrModel &       model,
     return true;
 }
 
+struct TinyAsrStreamDecoder {
+    const TinyAsrModel & model;
+    std::vector<int32_t> allowed;
+    DecoderRunner        runner;
+    PredictorState       state;
+    int32_t              blank           = 0;
+    int64_t              time            = 0;
+    int64_t              last_label_time = -1;
+    int64_t              labels_at_time  = 0;
+
+    TinyAsrStreamDecoder(const TinyAsrModel & m, int32_t language) :
+        model(m),
+        allowed(allowed_for_language(m, language)),
+        runner(m, allowed, language),
+        blank(m.hp.blank_id) {
+        state = runner.reset_state();
+        runner.predict_token(state, blank);
+    }
+};
+
+TinyAsrStreamDecoder * tinyasr_stream_decoder_new(const TinyAsrModel & model, int32_t language) {
+    return new TinyAsrStreamDecoder(model, language);
+}
+
+void tinyasr_stream_decoder_free(TinyAsrStreamDecoder * decoder) {
+    delete decoder;
+}
+
+bool tinyasr_stream_decoder_feed(TinyAsrStreamDecoder * decoder,
+                                 const float *          projected,
+                                 int                    frames,
+                                 int64_t                frame_offset,
+                                 std::vector<int32_t> & tokens,
+                                 std::vector<int32_t> & token_frames) {
+    if (decoder == nullptr || frames < 0 || (frames > 0 && projected == nullptr)) {
+        return false;
+    }
+    const int64_t jdim = decoder->model.hp.joiner_dim;
+    const int64_t end  = frame_offset + frames;
+    if (decoder->time < frame_offset) {
+        decoder->time = frame_offset;
+    }
+    while (decoder->time < end) {
+        const int64_t local = decoder->time - frame_offset;
+        const float * f     = projected + static_cast<size_t>(local) * static_cast<size_t>(jdim);
+        if (!decoder->runner.joint(f, decoder->state.projected)) {
+            return false;
+        }
+        int32_t label = -1;
+        float   best  = -std::numeric_limits<float>::infinity();
+        for (size_t i = 0; i < decoder->runner.allowed.size(); ++i) {
+            const float score = decoder->runner.allowed_logits[i];
+            if (score > best) {
+                best  = score;
+                label = decoder->runner.allowed[i];
+            }
+        }
+        size_t best_duration       = 0;
+        float  best_duration_score = -std::numeric_limits<float>::infinity();
+        for (size_t i = 0; i < decoder->runner.duration_logits.size(); ++i) {
+            if (decoder->runner.duration_logits[i] > best_duration_score) {
+                best_duration_score = decoder->runner.duration_logits[i];
+                best_duration       = i;
+            }
+        }
+        int64_t duration = decoder->runner.duration_at(best_duration);
+        if (label == decoder->blank) {
+            if (duration == 0) {
+                duration = 1;
+            }
+            decoder->time += duration;
+            continue;
+        }
+        tokens.push_back(label);
+        token_frames.push_back(static_cast<int32_t>(decoder->time));
+        decoder->runner.predict_token(decoder->state, label);
+        if (decoder->time == decoder->last_label_time) {
+            ++decoder->labels_at_time;
+        } else {
+            decoder->last_label_time = decoder->time;
+            decoder->labels_at_time  = 1;
+        }
+        decoder->time += duration;
+        if (decoder->labels_at_time >= kMaxSymbolsPerFrame && decoder->time == decoder->last_label_time) {
+            ++decoder->time;
+        }
+    }
+    return true;
+}
+
 std::string decode_tinyasr_text(const TinyAsrModel & model, const std::vector<int32_t> & tokens) {
     std::string text;
     for (const int32_t id : tokens) {

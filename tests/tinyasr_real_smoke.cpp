@@ -94,7 +94,7 @@ int main() {
     CHECK_EQ(caps.max_timestamp_kind, TRANSCRIBE_TIMESTAMPS_TOKEN);
     CHECK(!caps.supports_language_detect);
     CHECK(!caps.supports_translate);
-    CHECK(!caps.supports_streaming);
+    CHECK(caps.supports_streaming);
     CHECK_EQ(caps.n_languages, 4);
     if (caps.n_languages == 4 && caps.languages != nullptr) {
         CHECK(std::strcmp(caps.languages[0], "en") == 0);

@@ -109,3 +109,30 @@ Surprises worth feeding back into the docs and tooling.
   F32 5.56%, F16 5.56%, Q8_0 5.56%, Q6_K 5.53%, Q5_K_M 5.63%,
   Q4_K_M 5.56% WER. 9 clips per run are over the 30 s input cap and report
   as empty hypotheses; recorded in `reports/wer/tinyasr-en-es-it-pt-*.librispeech-test-clean.b8.*`.
+
+## Streaming implementation (2026-12-30)
+
+- Added `caps.supports_streaming = true` and `stream_begin` / `stream_feed` /
+  `stream_finalize` / `stream_reset` to `src/arch/tinyasr/`.
+- Zipformer2 streaming re-decodes the open prefix greedily over the ready
+  fbank frames, capped at 30 s, and replaces it with the full-context beam-4
+  pass on finalize. Zapformer streams over a causal chunk-masked sliding
+  window of at most `2 * (left_context + chunk) + 16` fbank frames with
+  incremental greedy TDT decoding; finalize uses the full-context beam-4 pass
+  up to 30 s and keeps the streaming hypothesis beyond that. Fbank rows are
+  computed incrementally as they become ready, and PCM older than the next
+  frame window is dropped once the offline cap is passed.
+- `chunk` and `left_context` from the pack's runtime config are now carried
+  through the converter and parsed by `read_tinyasr_header` (defaults 16/128).
+- The converter now writes `stt.capability.streaming=true`; existing GGUFs
+  must be reconverted (or have that KV updated) before streaming is accepted.
+- Verified `transcribe-cli --stream-chunk-ms 80` on CPU and Metal with
+  `tinyasr-en-es-it-pt-F32.gguf` (coherent live partials, exact final JFK
+  transcript) and with Zapformer `tinyasr-am-F32.gguf` on
+  `samples/fleurs-am.wav` (coherent live partials, exact final transcript).
+  `tinyasr_e2e_smoke` now exercises feed/finalize, abort/reset, and final
+  committed text; `tinyasr_smoke` and `tinyasr_real_smoke` check the streaming
+  capability.
+- Language detection remains a follow-up: TinyLID is a separate spoken-LID
+  model (LANGID role), not part of these ASR packs; `supports_language_detect`
+  stays false and no-Hint runs use the pack's first language.

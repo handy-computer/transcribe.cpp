@@ -69,6 +69,65 @@ int edit_distance(const std::string & a, const std::string & b) {
 const char * const kReference =
     "And so, my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.";
 
+void check_stream(transcribe_session * session, const std::vector<float> & pcm, const std::string & offline_text) {
+    transcribe_run_params params;
+    transcribe_run_params_init(&params);
+    params.language = "en";
+    transcribe_stream_params stream_params;
+    transcribe_stream_params_init(&stream_params);
+    stream_params.commit_policy = TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE;
+    CHECK(transcribe_stream_begin(session, &params, &stream_params) == TRANSCRIBE_OK);
+    transcribe_stream_update update;
+    transcribe_stream_update_init(&update);
+    bool saw_partial = false;
+    for (int pos = 0; pos < static_cast<int>(pcm.size()); pos += 1280) {
+        const int count = std::min(1280, static_cast<int>(pcm.size()) - pos);
+        CHECK(transcribe_stream_feed(session, pcm.data() + pos, count, &update) == TRANSCRIBE_OK);
+        CHECK_EQ(update.input_received_ms, (pos + count) / 16);
+        CHECK(!update.is_final);
+        if (update.result_changed && transcribe_full_text(session) != nullptr &&
+            transcribe_full_text(session)[0] != '\0') {
+            saw_partial = true;
+        }
+    }
+    CHECK(saw_partial);
+    CHECK(transcribe_stream_finalize(session, &update) == TRANSCRIBE_OK);
+    CHECK(update.is_final);
+    CHECK_EQ(update.input_received_ms, static_cast<int64_t>(pcm.size()) / 16);
+    CHECK_EQ(update.audio_committed_ms, update.input_received_ms);
+    CHECK_EQ(update.buffered_ms, 0);
+    CHECK(std::strcmp(transcribe_full_text(session), offline_text.c_str()) == 0);
+    CHECK_EQ(transcribe_stream_n_committed_tokens(session), transcribe_n_tokens(session));
+    CHECK_EQ(transcribe_stream_n_committed_segments(session), 1);
+    transcribe_stream_text text;
+    transcribe_stream_text_init(&text);
+    CHECK(transcribe_stream_get_text(session, &text) == TRANSCRIBE_OK);
+    CHECK(text.full_text != nullptr && std::strcmp(text.full_text, offline_text.c_str()) == 0);
+    CHECK(text.committed_text != nullptr && std::strcmp(text.committed_text, offline_text.c_str()) == 0);
+    CHECK_EQ(text.tentative_text_bytes, 0);
+    transcribe_stream_reset(session);
+    CHECK(transcribe_stream_get_state(session) == TRANSCRIBE_STREAM_IDLE);
+}
+
+void check_stream_abort(transcribe_session * session, const std::vector<float> & pcm) {
+    transcribe_run_params params;
+    transcribe_run_params_init(&params);
+    params.language = "en";
+    CHECK(transcribe_stream_begin(session, &params, nullptr) == TRANSCRIBE_OK);
+    CHECK(transcribe_stream_feed(session, pcm.data(), std::min(32000, static_cast<int>(pcm.size())), nullptr) ==
+          TRANSCRIBE_OK);
+    const std::string prefix = transcribe_full_text(session);
+    CHECK(!prefix.empty());
+    transcribe_stream_reset(session);
+
+    CHECK(transcribe_stream_begin(session, &params, nullptr) == TRANSCRIBE_OK);
+    transcribe_set_abort_callback(session, [](void *) { return true; }, nullptr);
+    CHECK(transcribe_stream_feed(session, pcm.data(), static_cast<int>(pcm.size()), nullptr) == TRANSCRIBE_ERR_ABORTED);
+    CHECK(transcribe_was_aborted(session));
+    transcribe_set_abort_callback(session, nullptr, nullptr);
+    transcribe_stream_reset(session);
+}
+
 }  // namespace
 
 int main() {
@@ -102,7 +161,7 @@ int main() {
     transcribe_capabilities_init(&caps);
     CHECK(transcribe_model_get_capabilities(model, &caps) == TRANSCRIBE_OK);
     CHECK_EQ(caps.max_timestamp_kind, TRANSCRIBE_TIMESTAMPS_TOKEN);
-    CHECK(!caps.supports_streaming);
+    CHECK(caps.supports_streaming);
     CHECK(!caps.supports_language_detect);
 
     std::vector<float> pcm;
@@ -171,6 +230,9 @@ int main() {
     CHECK(std::strcmp(transcribe_full_text(session), explicit_text.c_str()) == 0);
     CHECK_EQ(transcribe_n_words(session), 22);
     CHECK_EQ(transcribe_n_tokens(session), 33);
+
+    check_stream(session, pcm, explicit_text);
+    check_stream_abort(session, pcm);
 
     // Hard input cap: 30 s (480000 samples) is accepted by the family; one
     // sample past it must be rejected before decode.

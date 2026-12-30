@@ -177,8 +177,8 @@ The non-forced `Target` values below still need human sign-off.
 | Punctuation + casing | inherent in TinyASR vocab/post-processing | same transcribe commands | cased text with punctuation | MUST PASS | PASS |
 | Word and token timestamps | TDT token durations | `transcribe-cli --language en --timestamps word samples/jfk.wav` | non-zero token/word timestamp lines at 40 ms frame granularity | MUST PASS | PASS — 22 words, 33 tokens |
 | Batch (offline) | run_batch vs serial | `uv run scripts/batch_parity.py --model models/tinyasr-en-es-it-pt/tinyasr-en-es-it-pt-F32.gguf --list tests/golden/batch/tinyasr-en-es-it-pt.list --batch-sizes 2,4,8 --backend cpu --golden-in tests/golden/batch/tinyasr-en-es-it-pt.cpu.json` | byte-identical hypotheses + CPU tensor parity | MUST PASS | PASS — lazy per-utterance CPU worker pool (`run_batch`), batch 2/4/8 match serial+golden; full FLEURS batch-8 WER 8.63% identical to batch-1 |
-| Language detection | only if exposed | n/a | n/a | OUT OF SCOPE — `tinylid` is a separate spoken-LID model, not part of this ASR family; auto uses the pack's first language | SKIP — not exposed by runtime |
-| Streaming | only if `capabilities.streaming` | n/a | n/a | OUT OF SCOPE — offline batch port only; upstream first-pass streaming and second-pass full-context paths are not implemented | SKIP — not exposed by runtime |
+| Language detection | only if exposed | n/a | n/a | OUT OF SCOPE — follow-up: `tinylid` is a separate spoken-LID model (LANGID role), not part of this ASR family; auto uses the pack's first language | SKIP — not exposed by runtime; TinyLID follow-up |
+| Streaming | `transcribe_stream_begin/feed/finalize` | `build/bin/transcribe-cli -m models/tinyasr-en-es-it-pt/tinyasr-en-es-it-pt-F32.gguf --language en --stream-chunk-ms 80 samples/jfk.wav` and `TRANSCRIBE_TINYASR_GGUF=... ./build/bin/transcribe_tinyasr_e2e_smoke` | non-empty live updates, monotonic partial text, final transcript equals offline, abort/reset clean, CPU and Metal agree | MUST PASS | PASS — Zipformer2 re-decodes the open prefix greedily up to 30 s and replaces it with the beam-4 full-context pass at finalize; Zapformer uses a causal chunk-masked sliding window with incremental TDT decode; final JFK transcript exact, Zapformer partial coherent on `fleurs-am.wav` |
 | Segment timestamps | only if exposed | n/a | n/a | OUT OF SCOPE — token/word timestamps are exposed; no segment grouping | SKIP — not exposed by runtime |
 | Translate | only if exposed | n/a | n/a | OUT OF SCOPE — no translate head upstream | SKIP — not exposed by runtime |
 | End-of-turn detection | optional EOU head in some packs | n/a | n/a | OUT OF SCOPE — optional EOU head is not loaded or surfaced by this handler | SKIP — not exposed by runtime |
@@ -206,11 +206,17 @@ The non-forced `Target` values below still need human sign-off.
   by one 1024-token SentencePiece/BPE block per language (4128 total for this
   variant). Token IDs depend on the language block offset; there are duplicate
   `<dup:...>` entries and no Whisper-style language-task tokens.
-- **Offline scope for the first cut.** The published model advertises a
-  streaming first pass and a full-context second pass. This port implements
-  offline batch transcription only, capped at 30 s per window because encoder
-  attention grows quadratically; long-form chunking and optional EOU/VAD/tinylid
-  integration are separate work.
+- **Offline and streaming scope.** Offline `transcribe_run` stays capped at
+  30 s per window because encoder attention grows quadratically; long-form
+  callers split at a quiet point. Streaming keeps the API live with bounded
+  updates: Zipformer2 re-decodes the open prefix greedily up to 30 s (longer
+  feeds are rejected with `TRANSCRIBE_ERR_INPUT_TOO_LONG`) and finalize runs
+  the full-context beam-4 pass; Zapformer re-encodes a causal chunk-masked
+  sliding window of at most `2 * (left_context + chunk) + 16` fbank frames
+  with incremental greedy TDT decode, so it accepts longer audio and finalize
+  keeps the streaming hypothesis past 30 s. Automatic language detection and
+  EOU/VAD integration remain follow-up work (TinyLID is a separate spoken-LID
+  model with the LANGID role).
 - **Reference oracle.** The author runtime is Rust (`dkaraush/tinyasr`,
   pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`). The dumper builds a
   TZF3 container holding the original F32 checkpoint tensors (no quantization;

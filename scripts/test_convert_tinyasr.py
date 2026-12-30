@@ -112,6 +112,8 @@ class FlattenConfigTest(unittest.TestCase):
                 "pos_head_dim.0": 4,
                 "cnn_module_kernel.0": 31,
                 "output_downsampling_factor": 2,
+                "chunk": 16,
+                "left_context": 128,
                 "dec_conv2_k": 4,
                 "first_block_all": 1,
             },
@@ -131,6 +133,8 @@ class FlattenConfigTest(unittest.TestCase):
         self.assertEqual(cfg["language_own"], ["ሀሁሂ"])
         self.assertEqual(cfg["zapformer_arch"], 1)
         self.assertEqual(cfg["output_downsampling_factor"], 2)
+        self.assertEqual(cfg["chunk"], 16)
+        self.assertEqual(cfg["left_context"], 128)
         self.assertEqual(cfg["dec_conv2_k"], 4)
         self.assertEqual(cfg["first_block_all"], 1)
 

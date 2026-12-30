@@ -36,8 +36,8 @@ at the end cover the Zipformer/Zapformer split.
 
 | Stage | Reference location | Output shape | Gate tensor | ggml / C++ pattern | In-tree analog |
 |-------|--------------------|--------------|-------------|--------------------|----------------|
-| Offline full-context pass | `Model::{encode_audio,full,search}` | one transcript per clip | `transcript.json` | `run()` fbank -> encoder -> host decoder; 30 s input cap; no streaming/KV cache | `parakeet` offline batch `run()` |
-| Streaming / second pass | `src/session.rs`, `src/file.rs` (VAD + sentence pieces) | live events / per-piece words | n/a | Not implemented in this offline port; `capabilities.streaming=false` | n/a |
+| Offline full-context pass | `Model::{encode_audio,full,search}` | one transcript per clip | `transcript.json` | `run()` fbank -> encoder -> host decoder; 30 s input cap; no KV cache | `parakeet` offline batch `run()` |
+| Streaming / second pass | `src/session.rs`, `src/file.rs` (VAD + sentence pieces) | live events / per-piece words | n/a | Zipformer2 full-prefix greedy capped at 30 s; Zapformer bounded sliding-window + incremental greedy TDT; finalize full-context beam-4 up to 30 s; `capabilities.streaming=true` | `moonshine_streaming` |
 
 ## Capabilities And Language Controls
 
@@ -46,7 +46,7 @@ at the end cover the Zipformer/Zapformer split.
 | Languages | `file_langs` from TZF3 text settings (`lang.K`), per-language token blocks | `read_tinyasr_header` parses embedded `config.json`; `resolve_language` maps base tags | Transcribe explicit/auto |
 | Language detection | separate `tinylid` model | not implemented (`supports_language_detect=false`) | Language detection |
 | Word/token timestamps | predicted token frames converted at 40 ms | 40 ms token/word spans in `populate_result`; `max_timestamp_kind=TOKEN` | Word and token timestamps |
-| Streaming | live `Session` and chunked `Transcription` | offline only (`supports_streaming=false`) | Streaming |
+| Streaming | live `Session` and chunked `Transcription` | Zipformer2 capped at 30 s; Zapformer bounded sliding-window feed/finalize (`supports_streaming=true`) | Streaming |
 | Translate / EOU / VAD / diarization | translate false; optional EOU head, Silero VAD, tinypar separate | not implemented; family invariants false | Translate / End-of-turn / Silero VAD |
 | Batch | `Model::search` per clip | `run_batch` currently dispatches serial fallback (see Stage 4 blocker in family note) | Batch (offline) |
 

@@ -243,7 +243,7 @@
       "token",
       "word"
     ],
-    "streaming": false,
+    "streaming": true,
     "speaker_diarization": false
   },
   "upstream_benchmarks": [
@@ -327,7 +327,7 @@
     "Two encoder architectures share one family: older packs such as en-es-it-pt use a Zipformer2 encoder (config.architecture=zipformer); newer packs use Zapformer with a different conv/attention/predictor graph. The C++ handler must branch per pack and each branch needs its own golden manifests.",
     "Frontend is a custom Kaldi-style 80-bin fbank: snip_edges=false reflect-padded 400-sample frames at 160 hop, per-window mean removal, 0.97 pre-emphasis, Povey window (hann^0.85), 512-point FFT, triangular mel filters at 20..7600 Hz using 1127*ln(1+hz/700), and natural log with FLT_EPSILON floor. The intake schema has no povey window enum, so frontend.window is null.",
     "The vocabulary is a shared 32-token prefix followed by one 1024-token SentencePiece/BPE block per language: vocab = shared + n_langs * lang_size (4128 for en/es/it/pt). Token IDs depend on the selected language block, tokens.json contains duplicate <dup:...> entries, and there are no Whisper-style language-task tokens; language is a separate decoder embedding/lookup selected by the caller.",
-    "Offline port only in the current C++ work: the model card advertises streaming first pass plus full-context second pass, but the handler runs batch/offline windows capped at 30 s because encoder attention is quadratic. Optional EOU head, tinypar paragraphs, Silero VAD, and tinylid LID are separate pipelines not implemented here.",
+    "Offline and streaming are implemented: offline runs cap at 30 s because encoder attention is quadratic; streaming uses a bounded sliding window for live updates and finalizes with a full-context beam-4 pass up to 30 s (longer streams keep the streaming hypothesis). Optional EOU head, tinypar paragraphs, Silero VAD, and tinylid LID are separate pipelines not implemented here.",
     "Weights are published both as INT4 QAT .tzf.gz runtime packs (32,201,841 bytes for en-es-it-pt) and FP32 checkpoints (263,823,856 bytes, 790 F32 tensors). Conversion must reproduce the QAT/dequantization layout (train/export_tzf_zapformer.py, train/support/export_tzf2.py) or convert from the FP32 checkpoint and keep both paths byte-consistent.",
     "TDT decoding has optional branches (duration head, LSTM predictor, language decoder embedding, Zapformer conv2 predictor) that exist only in some packs; defaults and tensor presence must be handled per variant.",
     "Word timestamps are derived from predicted token durations at a 40 ms encoder frame stride; punctuation and casing come from the tokenizer/vocab rather than an external normalizer. Auto has no language detector (en-es-it-pt defaults to its first language); region tags map to the base language.",

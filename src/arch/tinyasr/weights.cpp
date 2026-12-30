@@ -772,6 +772,12 @@ transcribe_status read_tinyasr_header(const gguf_context *       gguf,
     if (parse_i32(config, "output_downsampling_factor", optional)) {
         hp.output_downsampling_factor = optional;
     }
+    if (parse_i32(config, "chunk", optional)) {
+        hp.chunk = optional;
+    }
+    if (parse_i32(config, "left_context", optional)) {
+        hp.left_context = optional;
+    }
     if (parse_i32(config, "dec_conv2_k", optional)) {
         hp.dec_conv2_k = optional;
     }
@@ -847,7 +853,8 @@ transcribe_status read_tinyasr_header(const gguf_context *       gguf,
         (!hp.zapformer && hp.pos_dim <= 0) || hp.decoder_dim % 128 != 0 || hp.downsampling_factors.front() != 1 ||
         !positive(hp.num_encoder_layers) || !positive(hp.downsampling_factors) || !positive(hp.encoder_dims) ||
         !positive(hp.num_heads) || !positive(hp.query_head_dims) || !positive(hp.value_head_dims) ||
-        !positive(hp.pos_head_dims) || !kernel_ok || !depth_ok || !zap_layout_ok) {
+        !positive(hp.pos_head_dims) || hp.chunk <= 0 || hp.left_context < 0 || !kernel_ok || !depth_ok ||
+        !zap_layout_ok) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: inconsistent configuration");
         return TRANSCRIBE_ERR_GGUF;
     }

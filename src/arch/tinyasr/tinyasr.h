@@ -31,13 +31,16 @@ typedef struct ggml_backend_sched * ggml_backend_sched_t;
 
 namespace transcribe::tinyasr {
 
-constexpr int32_t kSampleRate      = 16000;
-constexpr int32_t kMels            = 80;
+constexpr int32_t kSampleRate               = 16000;
+constexpr int32_t kMels                     = 80;
 // The encoder's attention cost grows quadratically with length. One 30 s
 // window keeps long recordings bounded; callers split longer audio at a
 // quiet point.
-constexpr int32_t kMaxAudioMs      = 30000;
-constexpr int32_t kMaxAudioSamples = kMaxAudioMs * kSampleRate / 1000;
+constexpr int32_t kMaxAudioMs               = 30000;
+constexpr int32_t kMaxAudioSamples          = kMaxAudioMs * kSampleRate / 1000;
+// Streaming geometry from the TinyASR runtime config (50 Hz encoder frames).
+constexpr int32_t kDefaultChunkFrames       = 16;
+constexpr int32_t kDefaultLeftContextFrames = 128;
 
 struct TinyAsrHParams {
     std::vector<std::string> languages;
@@ -51,6 +54,8 @@ struct TinyAsrHParams {
     int32_t                  joiner_dim                 = 0;
     int32_t                  pos_dim                    = 0;
     bool                     zapformer                  = false;
+    int32_t                  chunk                      = kDefaultChunkFrames;
+    int32_t                  left_context               = kDefaultLeftContextFrames;
     int32_t                  output_downsampling_factor = 2;
     int32_t                  dec_conv2_k                = 0;
     bool                     first_block_all            = true;
@@ -106,6 +111,7 @@ struct TinyAsrHostDecoder {
 };
 
 struct TinyAsrSession;
+struct TinyAsrStreamDecoder;
 
 struct TinyAsrBatchWorker {
     transcribe_model * model   = nullptr;
@@ -143,7 +149,22 @@ struct TinyAsrConstant {
     std::vector<float> values;
 };
 
+struct TinyAsrStreamState {
+    std::vector<float>        pcm;           // recent audio; full stream until the offline cap
+    int64_t                   pcm_base = 0;  // global sample index of pcm[0]
+    std::vector<float>        feats;         // ready fbank frames, time-major [frames, 80]
+    int32_t                   n_feat_ready = 0;
+    int64_t                   chunks       = 0;
+    int64_t                   received     = 0;
+    std::vector<int32_t>      ids;
+    std::vector<int32_t>      token_frames;
+    TinyAsrStreamDecoder *    decoder    = nullptr;
+    int32_t                   language   = 0;
+    transcribe_timestamp_kind timestamps = TRANSCRIBE_TIMESTAMPS_AUTO;
+};
+
 struct TinyAsrSession final : public transcribe_session {
+    TinyAsrStreamState *            stream = nullptr;
     std::vector<float>              mel;            // [frames, kMels] time-major
     std::vector<TinyAsrConstant>    constants;
     std::vector<float>              enc_projected;  // [frames, joiner_dim]
@@ -170,6 +191,16 @@ void              apply_tinyasr_invariants(transcribe_model & model);
 
 // Fbank (fbank.cpp).
 void tinyasr_fbank(const float * pcm, size_t n_samples, int n_threads, std::vector<float> & out, int & frames);
+// Compute ready frames [frame_begin, frame_end) from a PCM slice whose first
+// sample is global sample pcm_base. Frames must have complete 25 ms windows.
+void tinyasr_fbank_range(const float *        pcm,
+                         int64_t              pcm_base,
+                         size_t               n_samples,
+                         int                  n_threads,
+                         int                  frame_begin,
+                         int                  frame_end,
+                         std::vector<float> & out,
+                         int &                frames);
 
 // Encoder (encoder.cpp / zapformer.cpp).
 transcribe_status run_tinyasr_encoder(TinyAsrSession & session,
@@ -182,6 +213,11 @@ transcribe_status run_tinyasr_zapformer_encoder(TinyAsrSession & session,
                                                 const float *    mel,
                                                 int              n_frames,
                                                 int32_t          language);
+transcribe_status run_tinyasr_zapformer_stream_window(TinyAsrSession & session,
+                                                      TinyAsrModel &   model,
+                                                      const float *    mel,
+                                                      int              n_frames,
+                                                      int32_t          language);
 
 // Decoder (decoder.cpp).
 std::string token_text(const std::string & token);
@@ -199,5 +235,15 @@ bool        decode_tinyasr(const TinyAsrModel &       model,
                            DecodedResult &            out,
                            std::string &              err);
 std::string decode_tinyasr_text(const TinyAsrModel & model, const std::vector<int32_t> & tokens);
+
+// Incremental greedy decoder state for streaming (decoder.cpp).
+TinyAsrStreamDecoder * tinyasr_stream_decoder_new(const TinyAsrModel & model, int32_t language);
+void                   tinyasr_stream_decoder_free(TinyAsrStreamDecoder * decoder);
+bool                   tinyasr_stream_decoder_feed(TinyAsrStreamDecoder * decoder,
+                                                   const float *          projected,
+                                                   int                    frames,
+                                                   int64_t                frame_offset,
+                                                   std::vector<int32_t> & tokens,
+                                                   std::vector<int32_t> & token_frames);
 
 }  // namespace transcribe::tinyasr
