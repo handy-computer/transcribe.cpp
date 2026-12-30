@@ -35,10 +35,10 @@ bool load_sample(const char * name, std::vector<float> & pcm) {
     return true;
 }
 
-std::string top1(transcribe_langid_session * s,
-                 const std::vector<float> &  pcm,
+std::string top1(transcribe_langid_session *      s,
+                 const std::vector<float> &       pcm,
                  const transcribe_langid_params * lp,
-                 float *                     p_out) {
+                 float *                          p_out) {
     const transcribe_status st = transcribe_langid_run(s, pcm.data(), static_cast<int>(pcm.size()), lp);
     if (st != TRANSCRIBE_OK) {
         std::fprintf(stderr, "FAIL: run: %s\n", transcribe_status_string(st));
@@ -117,11 +117,11 @@ int main() {
     {
         std::vector<float> pcm;
         if (load_sample("fleurs-en.wav", pcm)) {
-            const char * allowed[] = { "en", "es", "fr", "nl" };
+            const char *             allowed[] = { "en", "es", "fr", "nl" };
             transcribe_langid_params lp;
             transcribe_langid_params_init(&lp);
-            lp.allowed   = allowed;
-            lp.n_allowed = 4;
+            lp.allowed             = allowed;
+            lp.n_allowed           = 4;
             float             p    = 0.0f;
             const std::string code = top1(s, pcm, &lp, &p);
             CHECK(code == "en" && p >= 0.5f);

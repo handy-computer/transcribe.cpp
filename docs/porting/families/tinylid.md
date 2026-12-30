@@ -93,6 +93,13 @@ TRANSCRIBE_TINYLID_GGUF=$PWD/models/tinylid/tinylid-F32.gguf \
   build/bin/transcribe_tinylid_real_smoke
 ```
 
+Numerical validation against the author Rust runtime (all eight committed
+FLEURS clips, tensor parity plus top-1 label parity):
+
+```bash
+uv run scripts/validate.py all --family tinylid --variant tinylid
+```
+
 ## Capability Validation
 
 | Capability | Mode | Command / test | Expected observable | Target | Status |

@@ -94,7 +94,7 @@ struct Model final : public transcribe_model {
     load_common::WeightStorage weight_storage;
     BackendPlan                plan;
 
-    LangidLabels labels;
+    LangidLabels                 labels;
     std::unique_ptr<MelFrontend> mel;
 
     Model() = default;

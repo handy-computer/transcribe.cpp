@@ -779,7 +779,7 @@ def cmd_ref(args: argparse.Namespace) -> int:
         # dumper loads its own pinned commit and refuses a different one.
         hf_revision = (manifest.get("source_model") or {}).get("hf_revision")
         if hf_revision and args.family in ("qwen3_asr", "granite_nar", "granite5_ctc", "ecapa_tdnn", "gigaam",
-                                          "smart_turn"):
+                                          "smart_turn", "tinylid"):
             common_args += ["--revision", str(hf_revision)]
 
         # Forward any manifest-declared dumper args verbatim. Used today
@@ -825,7 +825,7 @@ def cmd_ref(args: argparse.Namespace) -> int:
             continue
         if args.family == "sortformer":
             stages = ["encoder", "diarize"]
-        elif args.family in ("ecapa_tdnn", "silero_vad", "smart_turn"):
+        elif args.family in ("ecapa_tdnn", "silero_vad", "smart_turn", "tinylid"):
             stages = ["encoder"]
         else:
             stages = case_stages(case, ["encoder", "decode"])

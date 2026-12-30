@@ -1,0 +1,140 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 23592e8..03aac17 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -24,3 +24,5 @@ opt-level = 3
+ lto = "thin"
+ codegen-units = 1
+ panic = "abort"
++
++[workspace]
+diff --git a/examples/dump_lid.rs b/examples/dump_lid.rs
+new file mode 100644
+index 0000000..37cb5de
+--- /dev/null
++++ b/examples/dump_lid.rs
+@@ -0,0 +1,29 @@
++use std::env;
++use tinyasr::lid::{Mode, Model};
++
++fn main() {
++    let a: Vec<String> = env::args().collect();
++    if a.len() < 5 {
++        eprintln!("usage: dump_lid <tinylid.bin> <pcm.f32> <samples> <out-dir>");
++        std::process::exit(2);
++    }
++    let mut model = Model::from_file(std::path::Path::new(&a[1])).expect("load model");
++    let raw = std::fs::read(&a[2]).expect("read pcm");
++    let pcm: Vec<f32> = raw
++        .chunks_exact(4)
++        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
++        .collect();
++    let n: usize = a[3].parse().unwrap();
++    let out = &a[4];
++    std::fs::create_dir_all(out).expect("mkdir out");
++    model.set_debug_dir(Some(out.clone()));
++    let probs = model.predict(&pcm[..n.min(pcm.len())], Mode::Fast);
++    let langs = model.languages();
++    let mut best = 0usize;
++    for i in 0..probs.len() {
++        if probs[i] > probs[best] {
++            best = i;
++        }
++    }
++    println!("PRED\t{}\t{}\t{}", best, langs[best], probs[best]);
++}
+diff --git a/src/lid/mod.rs b/src/lid/mod.rs
+index 9b950bf..9f0011f 100644
+--- a/src/lid/mod.rs
++++ b/src/lid/mod.rs
+@@ -83,6 +83,8 @@ pub struct Model {
+     #[cfg(feature = "std")]
+     exec: Option<alloc::sync::Arc<par::Exec>>,
+     vad: Option<crate::Vad>, // for `speech` (`set_vad`)
++    #[cfg(feature = "std")]
++    debug_dir: Option<String>,
+ }
+ 
+ // `speech`: Silero VAD's speech probability per 512 samples (32 ms) → stretches of speech, as Silero's own
+@@ -319,6 +321,29 @@ impl Model {
+         Self::from_bytes(&buf)
+     }
+ 
++    /// Set the directory for reference tensor dumps (std debug builds only).
++    #[cfg(feature = "std")]
++    pub fn set_debug_dir(&mut self, dir: Option<String>) {
++        self.debug_dir = dir;
++    }
++
++    #[cfg(feature = "std")]
++    fn debug_dump(&self, name: &str, data: &[f32], shape: &[usize]) {
++        let Some(dir) = &self.debug_dir else { return; };
++        let path = std::path::Path::new(dir);
++        let _ = std::fs::create_dir_all(path);
++        let mut bytes = Vec::with_capacity(data.len() * 4);
++        for v in data {
++            bytes.extend_from_slice(&v.to_le_bytes());
++        }
++        let _ = std::fs::write(path.join(format!("{name}.f32")), &bytes);
++        let sh = shape.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
++        let _ = std::fs::write(path.join(format!("{name}.shape")), sh);
++    }
++
++    #[cfg(not(feature = "std"))]
++    fn debug_dump(&self, _name: &str, _data: &[f32], _shape: &[usize]) {}
++
+     /// Parse a model file produced by `export_rust.py`.
+     #[cold]
+     pub fn from_bytes(buf: &[u8]) -> Result<Model, &'static str> {
+@@ -389,6 +414,8 @@ impl Model {
+             #[cfg(feature = "std")]
+             exec: None,
+             vad: None,
++            #[cfg(feature = "std")]
++            debug_dir: None,
+         })
+     }
+ 
+@@ -647,6 +674,7 @@ impl Model {
+         for v in mel.iter_mut() {
+             *v = (v.max(max - 8.0) + 4.0) / 4.0;
+         }
++        self.debug_dump("enc.mel.in", &mel, &[frames, self.n_mels]);
+         mel
+     }
+ 
+@@ -667,26 +695,34 @@ impl Model {
+         for (v, p) in x.iter_mut().zip(&self.pos) {
+             *v += p;
+         }
++        self.debug_dump("enc.stem.out", &x, &[t, d]);
+         for (i, layer) in self.layers.iter().enumerate() {
+             // pooling reads only the first `valid` frames: the last layer computes just those rows
+             let rows = if i + 1 == self.layers.len() { valid } else { t };
+             let next = self.layer(&x, t, rows, layer);
++            if i + 1 < self.layers.len() {
++                self.debug_dump(&format!("enc.layer.{i}.out"), &next, &[rows, d]);
++            }
+             give(x);
+             x = next;
+         }
+         layer_norm(&mut x, d, &self.ln_out.0, &self.ln_out.1);
++        self.debug_dump("enc.norm.out", &x, &[valid, d]);
+ 
+         // attention pooling over the frames that saw real audio
+         let mut score: Vec<f32> =
+             x.chunks_exact(d).take(valid).map(|r| dot(r, &self.pool) + self.pool_b[0]).collect();
+         softmax(&mut score);
++        self.debug_dump("enc.pool.score", &score, &[valid]);
+         let mut pooled = vec![0.0; d];
+         for (r, w) in x.chunks_exact(d).zip(&score) {
+             pooled.iter_mut().zip(r).for_each(|(p, v)| *p += w * v);
+         }
+         give(x);
+         layer_norm(&mut pooled, d, &self.norm.0, &self.norm.1);
++        self.debug_dump("enc.pooled", &pooled, &[d]);
+         let mut probs = self.head.apply(&pooled, 1);
++        self.debug_dump("enc.logits", &probs, &[self.langs.len()]);
+         softmax(&mut probs);
+         probs
+     }

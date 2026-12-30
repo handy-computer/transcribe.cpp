@@ -42,10 +42,10 @@ std::vector<float> noise(size_t n, uint32_t seed) {
 transcribe_model * load_cpu(const char * name) {
     transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
-    mp.backend                 = TRANSCRIBE_BACKEND_CPU;
-    const std::string path     = std::string(TRANSCRIBE_TEST_FIXTURES_DIR) + "/" + name;
-    transcribe_model *      m  = nullptr;
-    const transcribe_status st = transcribe_model_load_file(path.c_str(), &mp, &m);
+    mp.backend                   = TRANSCRIBE_BACKEND_CPU;
+    const std::string       path = std::string(TRANSCRIBE_TEST_FIXTURES_DIR) + "/" + name;
+    transcribe_model *      m    = nullptr;
+    const transcribe_status st   = transcribe_model_load_file(path.c_str(), &mp, &m);
     CHECK(st == TRANSCRIBE_OK);
     return m;
 }
@@ -117,7 +117,7 @@ void test_run(transcribe_model * m) {
     CHECK(std::fabs(sum - 1.0) < 1e-5);
 
     // Allowed set restricts the ranking and reports the unrestricted mass.
-    const char * allowed[] = { "bb", "cc" };
+    const char *             allowed[] = { "bb", "cc" };
     transcribe_langid_params lp;
     transcribe_langid_params_init(&lp);
     lp.allowed   = allowed;
@@ -155,9 +155,9 @@ void test_run(transcribe_model * m) {
 }
 
 void test_threads(transcribe_model * m) {
-    const std::vector<float> pcm = noise(16000, 11);
-    transcribe_langid_session * a = open_session(m, 1);
-    transcribe_langid_session * b = open_session(m, 4);
+    const std::vector<float>    pcm = noise(16000, 11);
+    transcribe_langid_session * a   = open_session(m, 1);
+    transcribe_langid_session * b   = open_session(m, 4);
     CHECK(transcribe_langid_run(a, pcm.data(), static_cast<int>(pcm.size()), nullptr) == TRANSCRIBE_OK);
     CHECK(transcribe_langid_run(b, pcm.data(), static_cast<int>(pcm.size()), nullptr) == TRANSCRIBE_OK);
     const auto ca = candidates_of(a);

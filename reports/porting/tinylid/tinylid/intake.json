@@ -1,0 +1,142 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "tinylid",
+  "hf_repo": "TelegramMessenger/TinyASR",
+  "hf_revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "models/tinylid.bin.gz::TLID v1 header",
+      "status": "found",
+      "detail": "TinyLID ships as a TLID v1 binary (not JSON/HF config): magic TLID, version 1, then n_mels=80, d=384, heads=6, layers=4, labels=79, four ffn dims (1536), and 79 language codes with optional sister lists. The converter parses the header and asserts it against the GGUF metadata."
+    },
+    "preprocessor": {
+      "kind": "reference_code",
+      "path": "dkaraush/tinyasr src/lid/mod.rs log_mel; shared transcribe-mel in src/transcribe-mel.cpp",
+      "status": "manual",
+      "detail": "Whisper log-mel: 16 kHz mono, 400-sample periodic Hann window, hop 160, 80-bin mel filterbank stored in the GGUF, reflect padding (center), 10*log10(max(x, 1e-10)), clamp to max-8, (x+4)/4. Fast mode pads to whole 20 ms encoder frames."
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "tokenizer_config.json",
+      "status": "missing"
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "missing"
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "generation_config.json",
+      "status": "missing"
+    },
+    "model_weights": {
+      "kind": "hf_file",
+      "path": "models/tinylid.bin.gz",
+      "status": "found",
+      "detail": "~4.4 MB TLID v1 file of 4-bit grouped weights with fp16 scales; the converter dequantizes to F32 for the reference GGUF. Block quantization belongs to transcribe-quantize."
+    },
+    "model_card": {
+      "kind": "hf_api",
+      "path": "https://huggingface.co/TelegramMessenger/TinyASR",
+      "status": "found",
+      "detail": "TinyASR model card documents optional tinylid spoken-language ID (78 languages plus other), 4-bit weights, Fast/Exact modes. License: apache-2.0."
+    },
+    "reference_modeling_code": {
+      "kind": "reference_code",
+      "path": "https://github.com/dkaraush/tinyasr src/lid/mod.rs",
+      "status": "found",
+      "detail": "Author Rust runtime; canonical reference is tinyasr::lid::Model::predict in Mode::Fast. scripts/envs/tinylid/author_oracle.patch exposes gated tensor dumps and examples/dump_lid.rs."
+    }
+  },
+  "variants": [
+    {
+      "name": "tinylid",
+      "memory_gb": 0.1,
+      "files": [
+        "models/tinylid.bin.gz"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-classifier"
+    ],
+    "key_fields": {
+      "format": "TLID v1",
+      "n_mels": 80,
+      "d_model": 384,
+      "n_heads": 6,
+      "n_layers": 4,
+      "ffn_dims": [
+        1536,
+        1536,
+        1536,
+        1536
+      ],
+      "n_labels": 79,
+      "max_positions": 1500
+    }
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "manual",
+    "evidence": "Source weights are 4-bit grouped with fp16 scales inside the TLID v1 binary; scripts/convert-tinylid.py dequantizes every tensor to F32, and the reference GGUF is written as ALL_F32.",
+    "details": {
+      "config_declared": null,
+      "header_distribution": null
+    }
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 400,
+    "win_length": 400,
+    "window": "hann_periodic",
+    "normalization": "per_utterance",
+    "preemphasis": null,
+    "dither": 0.0,
+    "center": true,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": null
+  },
+  "tokenizer": {
+    "type": "other",
+    "vocab_size": 0,
+    "special_tokens": {},
+    "has_language_tokens": false,
+    "vocab_sha256": null
+  },
+  "capabilities": {
+    "languages": [],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "TinyASR model card / FLEURS clips",
+      "language": null,
+      "metric": "top-1 language accuracy",
+      "score": null,
+      "score_unit": "percent",
+      "source": "model card lists tinylid as a 4.4 MB spoken-LID model; no published accuracy table in the card",
+      "notes": "Role is LANGID, not ASR: acceptance is label-index parity vs the author Rust runtime on committed FLEURS clips."
+    }
+  ],
+  "reference_framework": "author_repo_tinyasr",
+  "reference_rationale": "The author Rust runtime is the only implementation of the TLID v1 model and defines the canonical Fast-mode forward pass and label ordering.",
+  "architecture_pattern": "encoder-classifier",
+  "known_risks": [
+    "Role is LANGID, not ASR: acceptance is top-1 label parity vs the author runtime on FLEURS clips, not WER.",
+    "capabilities.language_detection stays false; language ID is the model's role (transcribe_model_roles), not an ASR auto-detect capability.",
+    "No sister-language redistribution: the LANGID role applies a masked softmax over the allowed labels instead of upstream restrict() probability transfer.",
+    "No built-in Silero VAD; callers run the silero_vad family separately if needed.",
+    "Fast mode only; upstream Exact mode (zero-pad to 30 s) is not exposed."
+  ],
+  "intake_gaps": []
+}

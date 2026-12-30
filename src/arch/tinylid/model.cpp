@@ -1,12 +1,11 @@
 // arch/tinylid/model.cpp - TinyLID family handler (LANGID role):
 // load, forward pass, and the LANGID ops table.
 
-#include "tinylid.h"
-
 #include "conformer/conformer.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "gguf.h"
+#include "tinylid.h"
 #include "transcribe-arch.h"
 #include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
@@ -19,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -29,19 +29,21 @@ namespace transcribe::tinylid {
 
 namespace {
 
-constexpr const char * kTag             = "tinylid";
-constexpr const char k_default_variant[] = "tinylid";
-constexpr size_t k_compute_ctx_bytes    = 32u * 1024u * 1024u;
-constexpr int kGraphSize                = 32768;
+constexpr const char * kTag                = "tinylid";
+constexpr const char   k_default_variant[] = "tinylid";
+constexpr size_t       k_compute_ctx_bytes = 32u * 1024u * 1024u;
+constexpr int          kGraphSize          = 32768;
 
 struct GgufGuard {
     gguf_context * ctx = nullptr;
-    GgufGuard() = default;
+    GgufGuard()        = default;
+
     ~GgufGuard() {
         if (ctx != nullptr) {
             gguf_free(ctx);
         }
     }
+
     GgufGuard(const GgufGuard &)             = delete;
     GgufGuard & operator=(const GgufGuard &) = delete;
 };
@@ -121,14 +123,19 @@ ggml_tensor * mha(ggml_context * ctx,
 }
 
 struct GraphBuild {
-    ggml_cgraph * graph  = nullptr;
-    ggml_tensor * mel_in = nullptr;
-    ggml_tensor * pos_in = nullptr;
-    ggml_tensor * logits = nullptr;
+    ggml_cgraph *              graph    = nullptr;
+    ggml_tensor *              mel_in   = nullptr;
+    ggml_tensor *              pos_in   = nullptr;
+    ggml_tensor *              stem_out = nullptr;
+    std::vector<ggml_tensor *> layer_outs;
+    ggml_tensor *              norm_out   = nullptr;
+    ggml_tensor *              pool_score = nullptr;
+    ggml_tensor *              pooled     = nullptr;
+    ggml_tensor *              logits     = nullptr;
 };
 
 GraphBuild build_graph(ggml_context * ctx, const Model & m, int n_frames, int t_enc, int valid) {
-    GraphBuild gb{};
+    GraphBuild      gb{};
     const HParams & hp = m.hparams;
     const Weights & w  = m.weights;
     const int       d  = hp.d_model;
@@ -146,45 +153,90 @@ GraphBuild build_graph(ggml_context * ctx, const Model & m, int n_frames, int t_
 
     // Conv stem: mel [n_mels, T] -> conv1 -> conv2 (stride 2) [d, t_enc].
     ggml_tensor * x = ggml_cont(ctx, ggml_transpose(ctx, gb.mel_in));
-    x = conformer::conv_1d_f32(ctx, w.conv1_w, x, 1, 1, 1);
-    x = add_conv1d_bias(ctx, x, w.conv1_b);
-    x = ggml_gelu_erf(ctx, x);
-    x = ggml_cont(ctx, ggml_transpose(ctx, x));
-    x = ggml_cont(ctx, ggml_transpose(ctx, x));
-    x = conformer::conv_1d_f32(ctx, w.conv2_w, x, 2, 1, 1);
-    x = add_conv1d_bias(ctx, x, w.conv2_b);
-    x = ggml_gelu_erf(ctx, x);
-    x = ggml_cont(ctx, ggml_transpose(ctx, x));  // [d, t_enc]
-    x = ggml_add(ctx, x, gb.pos_in);
+    x               = conformer::conv_1d_f32(ctx, w.conv1_w, x, 1, 1, 1);
+    x               = add_conv1d_bias(ctx, x, w.conv1_b);
+    x               = ggml_gelu_erf(ctx, x);
+    x               = ggml_cont(ctx, ggml_transpose(ctx, x));
+    x               = ggml_cont(ctx, ggml_transpose(ctx, x));
+    x               = conformer::conv_1d_f32(ctx, w.conv2_w, x, 2, 1, 1);
+    x               = add_conv1d_bias(ctx, x, w.conv2_b);
+    x               = ggml_gelu_erf(ctx, x);
+    x               = ggml_cont(ctx, ggml_transpose(ctx, x));  // [d, t_enc]
+    x               = ggml_add(ctx, x, gb.pos_in);
+    named(x, "enc.stem.out");
     debug::mark_tensor_for_dump(x);
+    gb.stem_out = x;
 
+    gb.layer_outs.reserve(w.layers.size());
     for (size_t i = 0; i < w.layers.size(); ++i) {
         const LayerWeights & l = w.layers[i];
-        ggml_tensor * h = conformer::layer_norm(ctx, x, l.norm1_w, l.norm1_b);
-        x = ggml_add(ctx, x, mha(ctx, h, l.qkv_w, l.qkv_b, l.o_w, l.o_b, hp.n_heads, d));
-        h = conformer::layer_norm(ctx, x, l.norm2_w, l.norm2_b);
-        h = linear(ctx, l.fc1_w, h, l.fc1_b);
-        h = ggml_gelu_erf(ctx, h);
-        h = linear(ctx, l.fc2_w, h, l.fc2_b);
-        x = ggml_add(ctx, x, h);
+        ggml_tensor *        h = conformer::layer_norm(ctx, x, l.norm1_w, l.norm1_b);
+        x                      = ggml_add(ctx, x, mha(ctx, h, l.qkv_w, l.qkv_b, l.o_w, l.o_b, hp.n_heads, d));
+        h                      = conformer::layer_norm(ctx, x, l.norm2_w, l.norm2_b);
+        h                      = linear(ctx, l.fc1_w, h, l.fc1_b);
+        h                      = ggml_gelu_erf(ctx, h);
+        h                      = linear(ctx, l.fc2_w, h, l.fc2_b);
+        x                      = ggml_add(ctx, x, h);
+        // The last layer is only needed for the valid rows; parity dumps stop
+        // at the pre-last layer so both sides have the same full [t_enc, d].
+        if (i + 1 < w.layers.size()) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "enc.layer.%zu.out", i);
+            named(x, name);
+            debug::mark_tensor_for_dump(x);
+            gb.layer_outs.push_back(x);
+        }
     }
 
     // Only the first `valid` encoder frames saw real audio (Fast mode pads
     // the clip to whole 20 ms frames); pool over those.
     ggml_tensor * xv = ggml_cont(ctx, ggml_view_2d(ctx, x, d, valid, x->nb[1], 0));
     xv               = conformer::layer_norm(ctx, xv, w.norm_out_w, w.norm_out_b);
+    named(xv, "enc.norm.out");
+    debug::mark_tensor_for_dump(xv);
+    gb.norm_out = xv;
 
-    ggml_tensor * score = linear(ctx, w.pool_w, xv, w.pool_b);  // [1, valid]
+    ggml_tensor * score = linear(ctx, w.pool_w, xv, w.pool_b);                             // [1, valid]
     score               = ggml_soft_max(ctx, ggml_cont(ctx, ggml_transpose(ctx, score)));  // [valid, 1]
-    ggml_tensor * xT    = ggml_cont(ctx, ggml_transpose(ctx, xv));                          // [valid, d]
-    ggml_tensor * pooled = ggml_reshape_1d(ctx, ggml_mul_mat(ctx, xT, score), d);           // [d]
+    named(score, "enc.pool.score");
+    debug::mark_tensor_for_dump(score);
+    gb.pool_score        = score;
+    ggml_tensor * xT     = ggml_cont(ctx, ggml_transpose(ctx, xv));                // [valid, d]
+    ggml_tensor * pooled = ggml_reshape_1d(ctx, ggml_mul_mat(ctx, xT, score), d);  // [d]
     pooled               = conformer::layer_norm(ctx, pooled, w.pool_norm_w, w.pool_norm_b);
+    named(pooled, "enc.pooled");
+    debug::mark_tensor_for_dump(pooled);
+    gb.pooled = pooled;
 
     ggml_tensor * logits = linear(ctx, w.head_w, pooled, w.head_b);
-    gb.logits            = logits;
+    named(logits, "enc.logits");
+    gb.logits = logits;
     ggml_set_output(gb.logits);
+    debug::mark_tensor_for_dump(gb.logits);
     ggml_build_forward_expand(gb.graph, gb.logits);
     return gb;
+}
+
+void dump_stages(const GraphBuild & gb) {
+    if (!debug::enabled()) {
+        return;
+    }
+    auto try_dump = [](const char * name, ggml_tensor * t, const char * stage) {
+        if (t != nullptr) {
+            debug::dump_tensor(name, t, stage);
+        }
+    };
+    try_dump("enc.mel.in", gb.mel_in, "encoder.mel");
+    try_dump("enc.stem.out", gb.stem_out, "encoder.stem");
+    for (size_t i = 0; i < gb.layer_outs.size(); ++i) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "enc.layer.%zu.out", i);
+        try_dump(name, gb.layer_outs[i], "encoder.layer");
+    }
+    try_dump("enc.norm.out", gb.norm_out, "encoder.norm");
+    try_dump("enc.pool.score", gb.pool_score, "encoder.pool");
+    try_dump("enc.pooled", gb.pooled, "encoder.pool");
+    try_dump("enc.logits", gb.logits, "classifier");
 }
 
 transcribe_status load_header(Loader &                             loader,
@@ -209,12 +261,12 @@ transcribe_status load_header(Loader &                             loader,
 }
 
 transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
-    auto * m = static_cast<Model *>(model);
+    auto *          m  = static_cast<Model *>(model);
     const HParams & hp = m->hparams;
 
     {
         const size_t expected = static_cast<size_t>(hp.mel_n_mels) * static_cast<size_t>(hp.n_freq());
-        MelConfig cfg;
+        MelConfig    cfg;
         cfg.sample_rate   = hp.sample_rate;
         cfg.num_mels      = hp.mel_n_mels;
         cfg.n_fft         = hp.mel_n_fft;
@@ -311,15 +363,17 @@ transcribe_status forward(Session & s, const Model & m, const float * pcm, int n
         }
     }
 
-    const int d    = hp.d_model;
-    const int half = d / 2;
-    const double inc = half > 1 ? std::log(10000.0) / static_cast<double>(half - 1) : 0.0;
+    const int    d    = hp.d_model;
+    const int    half = d / 2;
+    const double inc  = half > 1 ? std::log(10000.0) / static_cast<double>(half - 1) : 0.0;
     s.pos.resize(static_cast<size_t>(t_enc) * static_cast<size_t>(d));
     for (int t = 0; t < t_enc; ++t) {
         for (int i = 0; i < half; ++i) {
             const double a = static_cast<double>(t) * std::exp(-inc * static_cast<double>(i));
-            s.pos[static_cast<size_t>(t) * static_cast<size_t>(d) + static_cast<size_t>(i)]           = static_cast<float>(std::sin(a));
-            s.pos[static_cast<size_t>(t) * static_cast<size_t>(d) + static_cast<size_t>(half + i)]    = static_cast<float>(std::cos(a));
+            s.pos[static_cast<size_t>(t) * static_cast<size_t>(d) + static_cast<size_t>(i)] =
+                static_cast<float>(std::sin(a));
+            s.pos[static_cast<size_t>(t) * static_cast<size_t>(d) + static_cast<size_t>(half + i)] =
+                static_cast<float>(std::cos(a));
         }
     }
 
@@ -367,6 +421,8 @@ transcribe_status forward(Session & s, const Model & m, const float * pcm, int n
         return TRANSCRIBE_ERR_BACKEND;
     }
     s.t_encode_us = ggml_time_us() - t_enc_start;
+
+    dump_stages(gb);
 
     logits.assign(static_cast<size_t>(m.hparams.n_labels), 0.0f);
     ggml_backend_tensor_get(gb.logits, logits.data(), 0, logits.size() * sizeof(float));

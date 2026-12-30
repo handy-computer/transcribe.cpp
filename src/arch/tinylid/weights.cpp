@@ -1,9 +1,8 @@
 // arch/tinylid/weights.cpp - read_hparams + build_weights.
 
-#include "tinylid.h"
-
 #include "ggml.h"
 #include "gguf.h"
+#include "tinylid.h"
 #include "transcribe-log.h"
 #include "transcribe-meta.h"
 #include "transcribe-weights-util.h"
@@ -132,9 +131,9 @@ transcribe_status build_weights(ggml_context * ctx_meta, const HParams & hp, Wei
 
     w.layers.resize(static_cast<size_t>(hp.n_layers));
     for (int i = 0; i < hp.n_layers; ++i) {
-        LayerWeights & l = w.layers[static_cast<size_t>(i)];
+        LayerWeights &    l = w.layers[static_cast<size_t>(i)];
         const std::string p = "enc.layers." + std::to_string(i);
-        const int64_t f = hp.ffn_dims[static_cast<size_t>(i)];
+        const int64_t     f = hp.ffn_dims[static_cast<size_t>(i)];
         GET_F32(l.norm1_w, (p + ".norm1.weight").c_str(), d);
         GET_F32(l.norm1_b, (p + ".norm1.bias").c_str(), d);
         GET_LIN(l.qkv_w, (p + ".qkv.weight").c_str(), d, 3 * d);

@@ -1,0 +1,56 @@
+{
+  "_comment": [
+    "TinyLID per-tensor tolerances for compare_tensors.py.",
+    "",
+    "CORRECTNESS REGIME",
+    "- Reference: dkaraush/tinyasr @ c2e03f26442ab2e4b9e14c3919a85eede2f86d84, author Rust runtime (tinyasr::lid::Model::predict, Mode::Fast) on the dequantized F32 weights from models/tinylid.bin.gz. Dumper: scripts/dump_reference_tinylid_author.py.",
+    "- C++: ggml CPU f32 compute, weights stored as F32 in tinylid-F32.gguf; --backend cpu --threads 1.",
+    "- Frontend: production C++ Whisper log-mel (shared transcribe-mel); reference author log_mel.",
+    "",
+    "ENTRY SOURCING",
+    "- Finalized from observed CPU/f32 drift with the same recipe as tests/tolerances/tinyasr.json: max(1.5*observed, 1e-4*p99_ref, 1e-6) for max; max(1.5*observed, 1e-5*rms_ref, 1e-6) for mean.",
+    "",
+    "DRIFT SOURCES",
+    "- Frontend FFT precision: the author uses F32 twiddles/power while C++ uses an F64 mixed-radix FFT; mel max drift is ~1.8e-5.",
+    "- Activation differences amplify through the four pre-LN layers: the author's fast polynomial GELU approximation differs from ggml's ggml_gelu_erf, and fp32 accumulation order differs. Large outlier activations in layer 2 (values up to ~58) make absolute max drift large (observed ~4.8), while mean drift stays ~0.02.",
+    "- The top-1 label matches the author runtime on all eight committed FLEURS clips (en, de, fr, es, ja, zh, ru, id).",
+    "",
+    "Sign-off: pending human review (Stage 4 Step 5)."
+  ],
+  "enc.layer.0.out": {
+    "max_abs": 0.1053,
+    "mean_abs": 0.0077835000000000005
+  },
+  "enc.layer.1.out": {
+    "max_abs": 0.2106,
+    "mean_abs": 0.0134925
+  },
+  "enc.layer.2.out": {
+    "max_abs": 8.475000000000001,
+    "mean_abs": 0.026640000000000004
+  },
+  "enc.logits": {
+    "max_abs": 0.140205,
+    "mean_abs": 0.034575
+  },
+  "enc.mel.in": {
+    "max_abs": 0.00015000002384185792,
+    "mean_abs": 1.0668951988606522e-05
+  },
+  "enc.norm.out": {
+    "max_abs": 1.965,
+    "mean_abs": 0.03618
+  },
+  "enc.pool.score": {
+    "max_abs": 0.0007113,
+    "mean_abs": 5.5695e-05
+  },
+  "enc.pooled": {
+    "max_abs": 0.024120000000000003,
+    "mean_abs": 0.005442000000000001
+  },
+  "enc.stem.out": {
+    "max_abs": 0.056835,
+    "mean_abs": 0.0013077000000000002
+  }
+}
