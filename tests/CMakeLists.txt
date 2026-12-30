@@ -1130,6 +1130,15 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     add_test(NAME transcribe_tinyasr_e2e_smoke COMMAND transcribe_tinyasr_e2e_smoke)
     set_tests_properties(transcribe_tinyasr_e2e_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+    # Derived presets have their own CLI checks on the same golden samples.
+    if(TRANSCRIBE_UV AND TARGET transcribe-cli)
+        add_test(NAME transcribe_tinyasr_quant_smoke
+            COMMAND ${TRANSCRIBE_UV} run --quiet ${CMAKE_CURRENT_SOURCE_DIR}/cli_tinyasr_quant_smoke.py
+                ${TRANSCRIBE_UV} $<TARGET_FILE:transcribe-cli>)
+        set_tests_properties(transcribe_tinyasr_quant_smoke PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endif()
+
     # GigaAM-v4 (Zapformer) public-ABI transcript gate, single and batched.
     add_executable(transcribe_gigaam_v4_e2e_smoke
         gigaam_v4_e2e_smoke.cpp)

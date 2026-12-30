@@ -82,6 +82,56 @@ uv run scripts/wer/score.py "reports/wer/$v-REF.$dataset.jsonl"
 uv run scripts/wer/score.py "reports/wer/$v-F32.$dataset.jsonl"
 ```
 
+## Derived models
+
+Keep `TRANSCRIBE_TINYASR_GGUF` pointed at F32. Its tests check F32 tensor
+types, exact transcripts and token counts. A lossy preset can change a
+word or punctuation. After `quantize-all.py`, use the separate CPU test
+to check the five preset tags and run every offline and streaming case
+in the golden manifest. Each case must return a successful, nonempty
+transcript. An unset directory skips this test. A missing preset in a
+configured directory fails it.
+
+```bash
+v=tinyasr-en-ru-uk
+dir="models/$v"
+TRANSCRIBE_TINYASR_QUANT_DIR="$PWD/$dir" \
+  ctest --test-dir build -R tinyasr_quant_smoke --output-on-failure --no-tests=error
+# To check just one file, e.g. after quantizing to Q4_K_M:
+uv run scripts/check-tinyasr-quants.py --model-dir "$dir" --preset Q4_K_M
+```
+
+Run `uv run scripts/test_tinyasr_quants.py` to test the report checks
+without downloading models or audio.
+
+For word accuracy, run all six files on the same 775-clip Russian FLEURS
+test split. Use a fresh output directory and the same CLI for every run.
+This measures offline WER. The short streaming cases above check
+transcript validity only.
+
+```bash
+uv run scripts/wer/ingest.py fleurs --lang ru --split test
+scores="build/wer/$v"
+mkdir -p "$scores"
+for q in F32 F16 Q8_0 Q6_K Q5_K_M Q4_K_M; do
+  out="$scores/$v-$q.fleurs-ru.jsonl"
+  uv run scripts/wer/run.py --backend cpu --language ru --model "$dir/$v-$q.gguf" \
+    --manifest samples/wer/fleurs-ru.manifest.jsonl --out "$out" || exit 1
+  uv run scripts/wer/score.py "$out" || exit 1
+done
+uv run scripts/check-tinyasr-quants.py --scores-dir "$scores"
+```
+
+The comparison checks the architecture, variant and file type recorded
+from each GGUF and requires offline decoding. Regenerate older reports
+without this metadata using both `run.py` and `score.py`. All runs must
+have zero CLI failures, matching clip IDs, references and decode settings.
+The comparison reports the difference from F32 in percentage points.
+For a local regression check, add `--max-increase-pp 0.30`
+to allow up to three additional word errors per thousand reference words.
+This optional limit applies to the corpus, not individual clips. Release
+decisions still require human review of each preset.
+
 ## Capability Validation
 
 | Capability | Mode | Command / test | Expected observable | Target | Status |

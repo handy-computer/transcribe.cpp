@@ -98,6 +98,7 @@ its var is unset. Convention: `TRANSCRIBE_<FAMILY>_GGUF`.
 | `TRANSCRIBE_GIGAAM_GGUF` | `gigaam_workspace_release_smoke` |
 | `TRANSCRIBE_GIGAAM_V4_GGUF` | `gigaam_v4_e2e_smoke` |
 | `TRANSCRIBE_TINYASR_GGUF` | `tinyasr_real_smoke`, `tinyasr_e2e_smoke` (en-ru-uk F32) |
+| `TRANSCRIBE_TINYASR_QUANT_DIR` | `tinyasr_quant_smoke` (absolute directory containing all five derived en-ru-uk presets, requires the CLI and uv) |
 | `TRANSCRIBE_MULTITALKER_BUNDLE_GGUF` | `parakeet_multitalker_e2e_smoke` |
 | `TRANSCRIBE_SORTFORMER_GGUF` | `sortformer_diarize_unit`, `cli_diarize_smoke` |
 | `TRANSCRIBE_ECAPA_TDNN_GGUF` | `ecapa_tdnn_real_smoke`, `cli_langid_smoke` (its real-model check) |
