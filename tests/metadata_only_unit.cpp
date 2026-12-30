@@ -187,14 +187,16 @@ std::string write_header_only(const std::string & src, const char * stem) {
     }
     CHECK(size > 0);
     std::ifstream     in(src, std::ios::binary);
-    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    CHECK(bytes.size() > size);
+    // Keep sparse fixtures sparse: only read the header and check for a payload.
+    std::vector<char> bytes(size);
+    in.read(bytes.data(), static_cast<std::streamsize>(size));
+    CHECK(in && in.peek() != std::ifstream::traits_type::eof());
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path  dst = fs::temp_directory_path(ec) / (std::string("transcribe_metadata_only_") + stem + "_" +
                                                          std::to_string(TEST_GETPID()) + ".gguf");
     std::ofstream   out(dst, std::ios::binary);
-    out.write(bytes.data(), static_cast<std::streamsize>(std::min(size, bytes.size())));
+    out.write(bytes.data(), static_cast<std::streamsize>(size));
     return dst.string();
 }
 
@@ -339,6 +341,7 @@ int main() {
              "tokenizer_minimal_prompt_buffered.gguf",
              "arch_qwen3_asr_minimal.gguf",
              "arch_granite5_ctc_minimal.gguf",
+             "arch_tinyasr.gguf",
              "arch_gigaam_v4_minimal.gguf",
              "arch_gigaam_multilingual_v2_minimal.gguf",
              "arch_ecapa_tdnn_minimal.gguf",

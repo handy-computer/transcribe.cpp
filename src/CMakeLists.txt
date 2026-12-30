@@ -142,6 +142,17 @@ add_library(transcribe
     arch/gigaam/encoder.cpp
     arch/gigaam/decoder.cpp
     arch/gigaam/mel.cpp
+    arch/tinyasr/model.cpp
+    arch/tinyasr/stream.cpp
+    arch/tinyasr/capabilities.cpp
+    arch/tinyasr/weights.cpp
+    arch/tinyasr/frontend.cpp
+    arch/tinyasr/encoder.cpp
+    arch/tinyasr/decoder.cpp
+    arch/tinyasr/zap_meta.cpp
+    arch/tinyasr/zap_weights.cpp
+    arch/tinyasr/zap_encoder.cpp
+    arch/tinyasr/zap_decoder.cpp
     arch/granite/model.cpp
     arch/granite/diarize.cpp
     arch/granite/capabilities.cpp

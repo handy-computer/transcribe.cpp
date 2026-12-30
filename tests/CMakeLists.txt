@@ -632,6 +632,15 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_cohere_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_cohere_v2_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_granite5_ctc_minimal.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_languages.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_blank.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_shape.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_context.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_downsampling.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_decoder_dim.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_langs.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_duplicate.gguf
@@ -933,6 +942,20 @@ if(TRANSCRIBE_UV)
 endif()
 
 # -----------------------------------------------------------------------------
+# TinyASR fixture loader smoke
+# -----------------------------------------------------------------------------
+
+if(TRANSCRIBE_UV)
+    add_executable(transcribe_tinyasr_smoke tinyasr_smoke.cpp)
+    target_link_libraries(transcribe_tinyasr_smoke PRIVATE transcribe)
+    target_compile_definitions(transcribe_tinyasr_smoke PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_tinyasr_smoke)
+    add_dependencies(transcribe_tinyasr_smoke fixtures)
+    add_test(NAME transcribe_tinyasr_smoke COMMAND transcribe_tinyasr_smoke)
+endif()
+
+# -----------------------------------------------------------------------------
 # GigaAM-v4 (Zapformer) fixture loader smoke
 # -----------------------------------------------------------------------------
 
@@ -1094,6 +1117,23 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
         COMMAND transcribe_granite5_ctc_e2e_smoke)
     set_tests_properties(transcribe_granite5_ctc_e2e_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
+
+    # TinyASR en-ru-uk converter and public ABI checks.
+    add_executable(transcribe_tinyasr_real_smoke tinyasr_real_smoke.cpp)
+    target_link_libraries(transcribe_tinyasr_real_smoke PRIVATE transcribe ggml)
+    target_include_directories(transcribe_tinyasr_real_smoke PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    transcribe_apply_warnings(transcribe_tinyasr_real_smoke)
+    add_test(NAME transcribe_tinyasr_real_smoke COMMAND transcribe_tinyasr_real_smoke)
+    set_tests_properties(transcribe_tinyasr_real_smoke PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(transcribe_tinyasr_e2e_smoke tinyasr_e2e_smoke.cpp)
+    target_link_libraries(transcribe_tinyasr_e2e_smoke PRIVATE transcribe transcribe-common-example)
+    target_compile_options(transcribe_tinyasr_e2e_smoke PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+    target_compile_definitions(transcribe_tinyasr_e2e_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_tinyasr_e2e_smoke)
+    add_test(NAME transcribe_tinyasr_e2e_smoke COMMAND transcribe_tinyasr_e2e_smoke)
+    set_tests_properties(transcribe_tinyasr_e2e_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
     # GigaAM-v4 (Zapformer) public-ABI transcript gate, single and batched.
     add_executable(transcribe_gigaam_v4_e2e_smoke

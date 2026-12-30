@@ -6,9 +6,10 @@
 // dither=0, energy_floor=0, snip_edges=True, num_mel_bins=80,
 // frame_length=25ms, frame_shift=10ms), plus FunASR's LFR stack and the
 // optional per-feature CMVN. Used by `arch/sensevoice` (apply_cmvn=true)
-// and `arch/funasr_nano` (apply_cmvn=false).
+// and `arch/funasr_nano` (apply_cmvn=false). TinyASR opts into Lhotse's
+// reflected framing, Povey window and mel-domain filter slopes.
 //
-// Key behaviors:
+// Default behaviors:
 //   * Hamming window (kaldi's symmetric "hamming": 0.54 - 0.46·cos(2πn/(N-1))).
 //   * Per-frame preemphasis coefficient 0.97 with kaldi's special
 //     boundary `x[0] = x[0] * (1 - 0.97)`.
@@ -46,6 +47,7 @@ struct KaldiFbankParams {
     int                d_input         = 0;      // n_mels * lfr_m, e.g. 560
     bool               upscale_samples = true;   // ×32768 PCM scale before framing
     bool               apply_cmvn      = false;  // gate the trailing CMVN step
+    bool               lhotse          = false;  // reflected frames, Povey, mel slopes, high_freq = Nyquist - 400 Hz
     // Required when apply_cmvn=true; ignored otherwise. Length d_input.
     std::vector<float> cmvn_shift;
     std::vector<float> cmvn_scale;

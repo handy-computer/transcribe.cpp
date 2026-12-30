@@ -1,0 +1,264 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "tinyasr",
+  "hf_repo": "TelegramMessenger/TinyASR",
+  "hf_revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "sources": {
+    "manifest": {
+      "kind": "hf_file",
+      "path": "checkpoints/manifest.json",
+      "status": "found",
+      "detail": "uz.tzf.gz arch=zipformer origin=original bytes=281689408 sha256=977f4ea01d38a35edef3d275cdb516007f4cee8964c9059f9e5549163688cebb"
+    },
+    "config": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/uz/config.json",
+      "status": "found"
+    },
+    "train_recipe": {
+      "kind": "reference_code",
+      "path": "train/zipformer_v9a",
+      "status": "found",
+      "detail": "Pinned Apache-2.0 PyTorch modules from the HF snapshot; harness shims k2/icefall."
+    },
+    "tokenizer": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/uz/tokens.json",
+      "status": "found",
+      "detail": "runtime_vocab_tokens_json=4128 active_vocab=4128 dead_vocab=0 active_lang_blocks=4 checkpoint_vocab_rows=5152 trimmed_vocab_rows=1024 dropped_vocab_blocks=1 tokenizer_dirs=['en', 'uz', 'uz_cyrillic', 'uz_mix'] own_json=present"
+    },
+    "safetensors_header": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/uz/model.safetensors",
+      "status": "found",
+      "detail": "798 tensors dtypes={'F32': 798} sha256=977f4ea01d38a35edef3d275cdb516007f4cee8964c9059f9e5549163688cebb"
+    },
+    "frontend": {
+      "kind": "reference_code",
+      "path": "train/zipformer_v9a/asr_datamodule.py",
+      "status": "manual",
+      "detail": "OnTheFlyFeatures(Fbank(FbankConfig(num_mel_bins=80))) -> Lhotse Fbank defaults (Povey window, snip_edges=false)."
+    },
+    "tokenizer_code": {
+      "kind": "reference_code",
+      "path": "train/support/v5tok.py",
+      "status": "manual",
+      "detail": "Shared 32-token prefix + language blocks (or merged shared vocab when lang_size=0); id 12 EOU."
+    }
+  },
+  "variants": [
+    {
+      "name": "tinyasr-uz",
+      "files": [
+        "checkpoints/float32/uz/config.json",
+        "checkpoints/float32/uz/tokens.json",
+        "checkpoints/float32/uz/model.safetensors"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "architecture": "zipformer",
+      "format": "TZF3",
+      "n_stacks": 6,
+      "encoder_dim": [
+        192,
+        256,
+        384,
+        512,
+        384,
+        256
+      ],
+      "num_encoder_layers": [
+        2,
+        2,
+        3,
+        3,
+        3,
+        2
+      ],
+      "downsampling_factor": [
+        1,
+        2,
+        4,
+        8,
+        4,
+        2
+      ],
+      "num_heads": [
+        4,
+        4,
+        4,
+        8,
+        4,
+        4
+      ],
+      "query_head_dim": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "value_head_dim": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "pos_head_dim": [
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "cnn_module_kernel": [
+        31,
+        31,
+        15,
+        15,
+        15,
+        31
+      ],
+      "n_langs": 4,
+      "shared": 32,
+      "lang_size": 1024,
+      "vocab": 4128,
+      "runtime_vocab": 4128,
+      "dead_vocab": 0,
+      "active_lang_blocks": 4,
+      "checkpoint_vocab_rows": 5152,
+      "trimmed_vocab_rows": 1024,
+      "dropped_vocab_blocks": 1,
+      "model_vocab": 5152,
+      "decoder_dim": 512,
+      "joiner_dim": 512,
+      "context": 2,
+      "blank": 0,
+      "left_context": 128,
+      "chunk": 16,
+      "tdt_duration_head": true,
+      "lang_dec": false,
+      "weight_origin": "original",
+      "pos_dim": 48,
+      "feedforward_dim": [
+        512,
+        768,
+        1024,
+        1536,
+        1024,
+        768
+      ]
+    },
+    "varying_across_variants": [
+      "architecture",
+      "chunk",
+      "context",
+      "dec_conv2_k",
+      "downsampling_factor",
+      "encoder_dim",
+      "first_block_all",
+      "lang_dec",
+      "lang_size",
+      "model_vocab",
+      "n_langs",
+      "num_encoder_layers",
+      "output_downsampling_factor",
+      "shared",
+      "tdt_duration_head",
+      "vocab",
+      "weight_origin"
+    ]
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "weights_header",
+    "evidence": "All 798 tensors in the pinned safetensors header are F32 (weight_origin=original; sha256=977f4ea01d38a35edef3d275cdb516007f4cee8964c9059f9e5549163688cebb).",
+    "details": {
+      "header_distribution": {
+        "F32": 798
+      },
+      "weight_origin": "original",
+      "sha256": "977f4ea01d38a35edef3d275cdb516007f4cee8964c9059f9e5549163688cebb",
+      "bytes": 281689408
+    }
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "povey",
+    "normalization": "none",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": "htk"
+  },
+  "tokenizer": {
+    "type": "sentencepiece",
+    "vocab_size": 4128,
+    "special_tokens": {
+      "blank": 0,
+      "sos_eos": 1,
+      "unk": 2,
+      "eou": 12
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": "e1f8362e168b71b90869c8f3590d725e198bcf24557a0f7d071b792f9bc08310"
+  },
+  "capabilities": {
+    "languages": [
+      "en",
+      "uz-Latn",
+      "uz-Latin-Russian",
+      "uz-Cyrl"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": true,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "FLEURS",
+      "language": null,
+      "metric": "wer",
+      "score": null,
+      "source": "TelegramMessenger/TinyASR README publisher table (per-language FLEURS/Common Voice 17 scores); local oracle baseline uses sample cases",
+      "notes": "Publisher reports per-language WER/CER in README; scores are runtime-specific and not copied here as gate values."
+    }
+  ],
+  "reference_framework": "author_repo_tinyasr",
+  "reference_rationale": "The pinned Hugging Face snapshot's Apache-2.0 train/ PyTorch modules (train/zipformer_v9a) implement the exact forward pass for this checkpoint. The separate dkaraush/tinyasr runtime is GPL-3.0 and is not referenced.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "zipformer architecture; pinned upstream train/zipformer_v9a modules are the canonical Apache-2.0 reference.",
+    "Lhotse Fbank: 16 kHz mono, 80 mel bins, 400-sample Povey window, hop 160, snip_edges=false/reflected padding, 20-7600 Hz, preemphasis 0.97, no dither or normalization.",
+    "Full-context and cached streaming passes use distinct attention masks, convolution caches and finalization padding; verify both independently.",
+    "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
+    "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
+    "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
+    "Active model vocab=4128, padded tokens.json runtime vocab=4128 (dead_vocab=0), raw checkpoint embedding rows=5152 (trimmed_vocab_rows=1024, dropped_vocab_blocks=1, active_lang_blocks=4). GGUF tokenizer arrays use ACTIVE vocab; padded tokens.json count is recorded in sources.tokenizer.detail / key_fields.runtime_vocab.",
+    "uz checkpoint weights have 5152 rows (5 blocks [en, ru, uz, uz_mix, uz_cyrillic]) while config/tokens.json have 4128 rows (4 blocks without ru). Adapter/converter drop weight block 1 (low joiner-output RMS 0.0291 vs ~0.22) and shift lang_embed rows (0,2,3,4 -> runtime 0..3); en/uz-Latn/uz-Cyrl decoding verified against FLEURS uz (expected en exact, uz Latin orthography differs, uz Cyrillic close to reference).",
+    "Token vocabulary is block-structured; alias packs can pad dead <unused> blocks or trim them in weights. Shared punctuation [0:32) and the language block are allowed (English block additionally where present).",
+    "Timestamps/word alignment, EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1; the ASR runtime exposes transcript tokens/text only.",
+    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "The GPL-3.0 dkaraush/tinyasr runtime is NOT used as a code reference; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
+  ],
+  "intake_gaps": [
+    {
+      "field": "sources.frontend",
+      "reason": "The Hugging Face repository has no root config.json, preprocessor_config.json, or tokenizer_config.json. Per-pack config/tokens live under checkpoints/float32/<pack>/ and the frontend is defined by train/<architecture>_*/asr_datamodule.py (Lhotse Fbank: Povey window, 400-sample win, 160 hop, FFT 512, 20-7600 Hz, snip_edges=false). Preflight Gate A dtype_consistency and frontend_config WARNs stem from this repository layout; the declared values are verified against the per-pack config and recipe code instead, so the warnings are accepted."
+    }
+  ]
+}

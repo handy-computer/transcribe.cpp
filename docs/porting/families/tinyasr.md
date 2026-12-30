@@ -1,0 +1,403 @@
+# TinyASR
+
+Status: Stage 4 complete — F32 validated for all 38 ASR packs across both
+architectures (Zipformer v9a and Zapformer v10): 137/137 manifest cases
+within finalized tolerances with exact transcripts against the pinned HF
+reference; ctest 111/111 (78 skipped by default env gating, 33 passed, 0
+failed); clang-format clean; quant policy sync 6/6; Gate A 38 WARN / 0 FAIL;
+Gate B 38 PASS / 0 WARN / 0 FAIL. CPU-only runtime. Local (non-publication)
+Stage 5–7 evidence exists: full F32 + 5-preset quant matrix for all 38 packs
+(190 quantized GGUFs, 228/228 CLI smokes), representative GB10 CPU benchmarks
+(not the publication rigs), bounded 128-utterance FLEURS WER/CER checks for
+ru/zh/ja/ka (512/512 exact F32 transcripts), and a full-split FLEURS test
+ref-dtype WER/CER gate across 6 representative configs (`en`, `uk`, `ru`, `zh`,
+`ja`, `ka`; 4,746 utterances, 15.04 h, 0 excluded >35 s; batch 1 and batch 8
+both 0.0000 pp delta and 4,746/4,746 exact raw/normalized transcripts vs the
+pinned HF reference). Full-split WER for the remaining packs/languages,
+per-quant full-split WER, publication benchmarks on the two reference rigs,
+and Stage 8 ship docs/catalog/HF publication are not done; nothing has been
+published.
+
+## Identity
+
+- Family key `tinyasr`; variants `tinyasr-<pack>` for all **38 ASR packs** of
+  [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239)
+  at revision `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`. Upstream advertises
+  75 languages; the pinned configs declare **100 language rows / 94 distinct
+  tags / 73 base codes** across the 38 packs (including alias and script
+  rows). `tinylid` (LANGID) and `tinypar` (paragraph model) are separate
+  deliverables, not ASR variants in v1.
+- Encoder-transducer, two architectures:
+  - **Zipformer v9a** (6 stacks): 12 packs (`ar`, `en-es-it-pt`, `en-fa`,
+    `en-km`, `en-ru-uk`, `fr-de`, `hi-mr-ur`, `id-ms`, `pl-cs-sk`, `tr-az`,
+    `uz`, `zh`), vocab blocks are `shared=32` + per-language `lang_size`
+    (1024/1536/7168) with padded `<unused>` alias blocks. 9 packs are TDT with
+    an LSTM predictor branch; 3 packs (`en-es-it-pt`, `en-fa`, `en-km`) are
+    standard RNN-T with **no LSTM, no duration head and no `lang_dec`**.
+    Optional `lang_dec.weight` is present in `ar`, `hi-mr-ur`, `id-ms`,
+    `pl-cs-sk`, `tr-az`, `zh`. Streaming `chunk` is 16 frames for
+    `en-es-it-pt`/`en-fa`/`en-km`/`en-ru-uk`/`uz` and 32 frames for the
+    remaining 7 packs.
+  - **Zapformer v10 c6** (4 stacks, 23 layers): 26 packs. **8
+    shared+per-language-block packs** (`lang_size=1024`, `shared=32`):
+    `el`, `fa`, `hu-fi-et`, `ka-hy`, `ku`, `lt-lv`, `ro-sq`,
+    `ta-te-kn-ml`. **18 shared-only packs** (`lang_size=0`, single merged
+    token table): `am`, `be`, `bg-sr-hr-bs-sl-mk`, `bn`,
+    `gu-bn-pa-si-or-as`, `he`, `ja`, `kk-ky`, `ko`, `mn`, `my`,
+    `nl-sv-no-da-is-af`, `tg`, `th-lo`, `tk`, `tt-ba`, `vi`, `yue`. All 26
+    have a TDT duration head and `lang_dec`, no LSTM, and `chunk=16`.
+- License: HF repository (`train/` code + checkpoints/weights) is Apache-2.0.
+  The separate GPL-3.0 [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)
+  runtime is **not** used as a code reference. The porting work adapts the
+  Apache-2.0 HF `train/` PyTorch modules and the in-repo PR #350 en-ru-uk
+  Zipformer slice with credit (below).
+
+## References
+
+- Canonical reference: pinned HF snapshot `train/zipformer_v9a/` and
+  `train/zapformer_v10/` modules, assembled by
+  `scripts/lib/tinyasr_reference.py` and run by
+  `scripts/dump_reference_tinyasr_hf.py`. It imports the recipe modules with
+  small inference-only `k2`/`icefall.utils` shims (CUDA training deps are not
+  needed). Full-context, cached streaming (`--streaming`), greedy TDT search
+  (durations 0..4; blank advances 1..4, nonblank 0..4 with repeat/spill
+  guard) and RNN-T fallback (three Zipformer packs), language-row masks,
+  tokenizer/EOU handling, `own.json` exclusive-character masking for
+  Zapformer, tensor dumps and transcript JSON are supported for both
+  architectures. The adapter also applies the `uz` dead-block remap (below).
+- Forward maps:
+  [Zipformer v9a](../../../reports/porting/tinyasr/forward-map.md),
+  [Zapformer v10](../../../reports/porting/tinyasr/forward-map-zapformer.md).
+- Bridge validation: the canonical and instrumented references are the same
+  pinned HF PyTorch modules (the adapter only assembles them and adds
+  inference-only shims), so no separate bridge implementation is needed. The
+  separately packaged GPL-3.0 runtime uses compressed weights, beam search and
+  a different search policy, so its published numbers are not used as the
+  accuracy gate; the `en-ru-uk` checkpoint SHA-256 matches PR #350's pinned
+  manifest and the generalized adapter reproduces PR #350's probe naming
+  while extending coverage to both architectures and all 38 packs.
+- Exceptions verified from checkpoint headers: `en-es-it-pt`, `en-fa`,
+  `en-km` have **no** `duration_linear` head, LSTM branch or `lang_dec` and
+  use standard RNN-T greedy; the adapter and runtime switch automatically.
+  `en-ru-uk` and `en-es-it-pt` also ship optional
+  `eou_head.dequantized.safetensors` files (deferred).
+- Frontend: both recipes use Lhotse `Fbank(FbankConfig(num_mel_bins=80))`:
+  16 kHz mono, 80 mel bins, 400-sample Povey window, 160 hop, FFT 512
+  (`round_to_power_of_two`), preemphasis 0.97, dither 0, `snip_edges=false`
+  (reflected padding), 20–7600 Hz, no normalization. The intake schema's
+  `frontend.window` enum includes `povey`; all 38 intakes and manifests
+  declare `window: "povey"` (win_length 400 in manifests) with no intake gap.
+- Tokenizer: merged SentencePiece vocab in `tokens.json`; id 0 `<blk>`,
+  1 `<sos/eos>`, 2 `<unk>`, 3 `▁`, 12 EOU (suppressed in rendered text),
+  shared punctuation/controls in `[0:32)`. For block-structured vocabularies
+  the language row allows shared + its token block (plus the English block
+  when present); alias packs map several config tags to one populated block
+  and may pad dead `<unused>` blocks, while dequantized alias checkpoints
+  trim those dead rows from weights. **Active-vocab contract:** intakes and
+  manifests declare `tokenizer.vocab_size` = ACTIVE model vocab (matching the
+  converted GGUF token table and embedding/output rows): ar 1056, zh 7200,
+  hi-mr-ur 1568, id-ms 1056, pl-cs-sk 1568, tr-az 1056; all other packs equal
+  their tokens.json length (uz 4128). Padded tokens.json/runtime size, dead
+  vocab, active language blocks, raw checkpoint rows, trimmed rows and dropped
+  blocks are recorded in `intake.config.key_fields`
+  (`runtime_vocab`, `dead_vocab`, `active_lang_blocks`,
+  `checkpoint_vocab_rows`, `trimmed_vocab_rows`, `dropped_vocab_blocks`),
+  `sources.tokenizer.detail`, and manifest `tokenizer_summary` extras
+  (`runtime_vocab_size`, `dead_vocab_size`, `active_lang_blocks`,
+  `checkpoint_vocab_rows`, `trimmed_vocab_rows`).
+  Zapformer rows additionally apply `tokenizer/own.json` exclusive-character
+  masking via `stt.tinyasr.own.<i>` metadata (Zipformer emits the keys but
+  does not apply the mask). `uz` original weights have 5152 rows (5 blocks
+  [en, ru, uz, uz_mix, uz_cyrillic]) vs 4128 runtime config/tokens rows (4
+  blocks): the low-energy ru block 1 (joiner RMS 0.0291 vs ~0.22) is dropped
+  and `lang_embed` rows are shifted (0,2,3,4 -> runtime 0..3) by both
+  reference adapter and converter; en/uz-Latn/uz-Cyrl decoding and C++ CLI
+  parity were verified on `fleurs-uz`.
+- Language hints: exact `text_config["lang.N"]` tag is preferred (case-
+  insensitive, `-` and `_` normalized to `-`); if absent, a prefix/base-code
+  match selects the first matching row (e.g. `zh` -> `zh-Hans`, `no` ->
+  `no-Bokmål`, `ar-EG` exact); unknown hints are rejected with
+  `TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE`. No hint selects row 0 (matches
+  upstream default). The selected row feeds `lang_embed` (encoder input) and
+  `lang_dec` when present (decoder output before joiner). No automatic
+  language detection.
+
+## Artifacts
+
+- Reference environment: `scripts/envs/tinyasr/pyproject.toml` (+ `uv.lock`),
+  CPU torch (2.16.0+cpu), lhotse 2.0.1, CPU-only.
+- Reference adapter/dumper: `scripts/lib/tinyasr_reference.py`,
+  `scripts/dump_reference_tinyasr_hf.py`.
+- Converter: `scripts/convert-tinyasr.py` — generalized to all 38 packs and
+  both architectures; verifies pinned manifest hashes, validates shapes/dtypes
+  and optional tensor sets, emits F32 GGUF metadata/tensors per the contract
+  documented in the forward maps, and writes per-variant conversion reports
+  under `reports/convert/tinyasr/<variant>-F32.json` (generated, gitignored).
+- Intakes and porting logs:
+  `reports/porting/tinyasr/<variant>/intake.json` and `_porting-log.md` for
+  all 38 variants (schema-validated). Stage 4 provenance/follow-up notes are
+  recorded in
+  [`tinyasr-en-ru-uk/_porting-log.md`](../../../reports/porting/tinyasr/tinyasr-en-ru-uk/_porting-log.md).
+- Golden manifests: `tests/golden/tinyasr/<variant>.manifest.json` — all 38
+  populated (no skeletons), 137 cases: **99 full-context** cases (98 explicit
+  language-row cases covering all configured rows except `si`/`sq`, whose
+  FLEURS configs do not exist, plus the no-hint `en-ru-uk/jfk` default-row-0
+  case) and **38 streaming** cases (one per variant). Audio: 60 FLEURS
+  validation-split clips in `samples/fleurs-*.wav` (55 newly fetched + 5 from
+  the first pass) plus 8 existing test-split `fleurs-*` clips reused (68
+  `samples/fleurs-*.wav` total); `tt`/`ba` fall back to `fleurs-ru.wav` and
+  `tk` to `fleurs-tr.wav` (out-of-domain; flagged in sanity check).
+- Tolerances: `tests/tolerances/tinyasr.json` finalized from observed C++ vs
+  reference drift over all 137 cases — 20 tensor names, 1362 tensor pairs,
+  no missing contract tensors and no `_provisional` markers. Regime:
+  `max_abs = max(1.5 * worst_observed_max_abs, Stage 2 provisional magnitude budget, 1e-6)`
+  and `mean_abs = max(1.5 * worst_observed_mean_abs, Stage 2 provisional budget, 1e-6)`
+  over all full-context and streaming cases; entries below the provisional
+  budget keep it, and widened entries (enc.mel.in, enc.stack.3.out max) name
+  their mechanisms in the tolerance `_comment`; `dec.token_emb` is pinned at
+  exact 0.0 (pure embedding lookup).
+- Forward maps: [Zipformer v9a](../../../reports/porting/tinyasr/forward-map.md)
+  and [Zapformer v10](../../../reports/porting/tinyasr/forward-map-zapformer.md).
+- Fixtures: `tests/fixtures/make_gguf_fixtures.py` emits
+  `arch_tinyasr.gguf` (Zipformer en-ru-uk geometry, 794 tensors),
+  `arch_tinyasr_zapformer.gguf` (Zapformer am geometry, 570 tensors), and
+  malformed fixtures `arch_tinyasr_bad_shape.gguf`,
+  `arch_tinyasr_bad_languages.gguf`, `arch_tinyasr_bad_blank.gguf`.
+- C++ runtime/tests: `src/arch/tinyasr/` (`model`, `weights`, `encoder`,
+  `decoder`, `frontend`, `stream`, `capabilities`, and `zap_*` files);
+  `tests/tinyasr_smoke.cpp`, `tests/tinyasr_real_smoke.cpp`
+  (`TRANSCRIBE_TINYASR_GGUF`), `tests/tinyasr_e2e_smoke.cpp`;
+  `tests/quantize_policy_unit.cpp`,
+  `tools/transcribe-quantize/policy.cpp`,
+  `scripts/lib/test_quant_policy_sync.py`, `scripts/lib/gguf_common.py`.
+- Model weights/GGUFs: pinned HF snapshot, safetensors and converted F32
+  GGUFs (`models/tinyasr-<pack>/tinyasr-<pack>-F32.gguf`, 38 files, 9.05 GiB)
+  plus the local quant matrix (190 files: F16, Q8_0, Q6_K, Q5_K_M, Q4_K_M,
+  13.14 GiB; ~22.2 GiB total) are **local, not committed**. The reference
+  snapshot used for validation is the pinned `TelegramMessenger/TinyASR`
+  snapshot; weights and GGUFs live under a local model cache outside the
+  repository. Quant/bench/WER measurement reports and logs are local
+  validation artifacts (not committed).
+- Sample audio: `samples/fleurs-<code>.wav` (60 validation clips added + 8
+  reused; CC-BY-4.0 provenance table in `samples/README.md`, per-clip JSON
+  provenance stored with local validation artifacts, not committed).
+- Validation evidence (local logs/dumps, not committed): reference and C++
+  validation logs, Gate A/B preflight logs, transcript/sanity summaries,
+  worst-observed drift JSON, model/provenance tables, and generated tensor
+  dumps under `build/validate/tinyasr/<variant>/<case>/{ref,cpp}`.
+
+## Commands
+
+Run from the repo root on the CPU host; weights, snapshot and GGUFs are local
+and not committed. Ensure `uv` is on `PATH` on the validation host.
+
+Reference dumps (manifest-driven; set `TRANSCRIBE_TINYASR_WEIGHTS_DIR` to a
+directory containing `<pack>.safetensors` when using a local snapshot):
+
+```bash
+export TRANSCRIBE_TINYASR_WEIGHTS_DIR=<safetensors-dir>
+uv run scripts/validate.py ref --family tinyasr --variant tinyasr-en-ru-uk \
+  --model <pinned-TinyASR-snapshot>
+
+# single-case sanity check of the reference adapter
+uv run --project scripts/envs/tinyasr scripts/dump_reference_tinyasr_hf.py \
+  decode --variant tinyasr-ja --model <pinned-TinyASR-snapshot> \
+  --audio samples/fleurs-ja.wav --language ja --out build/tinyasr-ref
+```
+
+Conversion (all 38 packs; use `--variant tinyasr-<pack>` for one pack):
+
+```bash
+uv run --project scripts/envs/tinyasr scripts/convert-tinyasr.py \
+  --snapshot <pinned-TinyASR-snapshot> \
+  --checkpoints-dir "$TRANSCRIBE_TINYASR_WEIGHTS_DIR" \
+  --models-dir models --all
+```
+
+Preflight gates (Gate A expected WARN on all 38 because the HF repo has no
+root config/preprocessor and no GGUF exists yet; Gate B passed 38/38):
+
+```bash
+uv run scripts/preflight.py --family tinyasr --variant <variant> --gate A
+uv run scripts/preflight.py --family tinyasr --variant <variant> --gate B \
+  --gguf models/<variant>/<variant>-F32.gguf
+```
+
+Numerical validation (reference -> C++ -> compare; streaming manifest cases
+declare `cpp_args: ["--stream-chunk-ms", "80"]`, so `validate.py cpp` drives
+the C++ streaming path without family-specific logic). The integration run
+regenerated C++ dumps for all 38 manifests and compared against the existing
+reference dumps:
+
+```bash
+for manifest in tests/golden/tinyasr/*.manifest.json; do
+  v=$(basename "$manifest" .manifest.json)
+  uv run scripts/validate.py cpp --family tinyasr --variant "$v" \
+    --gguf models/$v/$v-F32.gguf
+  uv run scripts/validate.py compare --family tinyasr --variant "$v"
+done
+# or per variant from scratch: uv run scripts/validate.py all --family tinyasr \
+#   --variant <variant> --model <pinned-TinyASR-snapshot> \
+#   --gguf models/<variant>/<variant>-F32.gguf
+```
+
+Tests and hygiene:
+
+```bash
+ctest --test-dir build --output-on-failure        # 111 total, 0 failed, 78 skipped
+scripts/ci/clang-format.sh --check                # 416 files, clean
+uv run scripts/lib/test_quant_policy_sync.py      # 6/6 over 149 tensor names
+```
+
+Batch parity (both architectures were checked on F32 with four varied FLEURS
+clips per model; byte-identical transcripts and bit-exact `enc.final` CPU
+outputs at batch sizes 2 and 4):
+
+```bash
+uv run scripts/batch_parity.py --model models/<variant>/<variant>-F32.gguf \
+  --list <wav-list.txt> --batch-sizes 2,4 --backend cpu
+```
+
+Local quantization, benchmark and bounded WER evidence (Stages 5–7 partial;
+not publication-ready):
+
+```bash
+# quant matrix for every pack (F16, Q8_0, Q6_K, Q5_K_M, Q4_K_M alongside F32)
+for g in models/tinyasr-*/tinyasr-*-F32.gguf; do
+  uv run scripts/quantize-all.py "$g"
+done
+# results: 190 quantized GGUFs (13.14 GiB); 228/228 CLI smokes pass
+# (190 normal + 38 streaming Q8_0); Zapformer enc.<s>.proj.weight stays F32.
+
+# representative CPU benchmark on the local GB10 rig (not M4 Max / Ryzen)
+build/bin/transcribe-bench --backend cpu --threads 4 --iters 5 --warmup 1 \
+  --model models/tinyasr-en-ru-uk/tinyasr-en-ru-uk-F32.gguf \
+  --sample samples/jfk.wav
+# bounded WER/CER check: FLEURS test first 128 utterances for ru, zh, ja, ka
+# (reference vs C++ F32: 512/512 byte-identical; Q8_0/Q4_K_M spot-check on ru).
+
+# full-split FLEURS test ref-dtype WER/CER gate (6 representative configs,
+# 4,746 utterances, batch 1 & batch 8 sorted by length, CPU threads=1; scored
+# with `uv run scripts/wer/score.py <report.jsonl> --language <lang>`):
+# all 18 runs complete with 0 errors, 0 missing/dup/bad/empty rows, 0 >35 s.
+```
+
+Full-split FLEURS test ref-dtype WER/CER results (representative acceptance
+set across Zipformer original, Zipformer dequantized, Zapformer dequantized,
+and Zapformer original; scored with `scripts/wer/score.py`):
+
+| Language | Variant | Metric | N | Ref | C++ F32 b1 (Δ) | C++ F32 b8 (Δ) | Exact (ref=b1=b8) |
+|----------|---------|--------|---|-----|----------------|----------------|-------------------|
+| `en` | `tinyasr-en-ru-uk` | WER | 647 | 8.46% | 8.46% (+0.0000 pp) | 8.46% (+0.0000 pp) | 647/647 |
+| `uk` | `tinyasr-en-ru-uk` | WER | 750 | 7.12% | 7.12% (+0.0000 pp) | 7.12% (+0.0000 pp) | 750/750 |
+| `ru` | `tinyasr-en-ru-uk` | WER | 775 | 6.85% | 6.85% (+0.0000 pp) | 6.85% (+0.0000 pp) | 775/775 |
+| `zh` | `tinyasr-zh` | CER | 945 | 9.78% | 9.78% (+0.0000 pp) | 9.78% (+0.0000 pp) | 945/945 |
+| `ja` | `tinyasr-ja` | CER | 650 | 7.94% | 7.94% (+0.0000 pp) | 7.94% (+0.0000 pp) | 650/650 |
+| `ka` | `tinyasr-ka-hy` | WER | 979 | 16.12% | 16.12% (+0.0000 pp) | 16.12% (+0.0000 pp) | 979/979 |
+
+Full-split WER for the remaining 34 packs (and uncovered rows such as `hy`), per-quant full-split WER,
+the Stage 6 publication matrix (Apple M4 Max + AMD Ryzen 7 PRO 4750U) and
+Stage 8 ship docs/catalog/HF uploads remain open.
+
+## Capability Validation
+
+Table columns follow the porting contract: `Target` is the Stage 1 scope
+decision, `Status` is the observed Stage 4 outcome.
+
+| Capability | Mode | Command / test | Expected observable | Target | Status |
+|------------|------|----------------|---------------------|--------|--------|
+| Transcribe | Explicit language hint, all 38 packs / both architectures | `validate.py cpp` + `validate.py compare` over all 38 manifests (equivalent to `validate.py all --family tinyasr --variant <variant> --gguf models/<variant>/<variant>-F32.gguf`) | Exact reference text and tensor suites within tolerance | MUST PASS | **PASS** — 137/137 manifest cases (99 full-context, 38 streaming) had exact reference transcripts and 137/137 tensor suites passed within finalized `tests/tolerances/tinyasr.json` (0 failed variants across 38 packs; evidence: local integration logs, not committed). All 12 Zipformer CLI smoke 56/56 exact and all 26 Zapformer full+stream CLI smoke passed (local validation logs, not committed). |
+| Transcribe | No hint (default row 0) | `validate.py all --family tinyasr --variant tinyasr-en-ru-uk --gguf models/tinyasr-en-ru-uk/tinyasr-en-ru-uk-F32.gguf --model <pinned-TinyASR-snapshot>` (`jfk` case with `language: null`); CLI with no `--language` | Exact reference text/tensors for default row 0 | MUST PASS | **PASS** — `tinyasr-en-ru-uk/jfk` exact transcript/tensors; default row 0 is also exercised by no-hint CLI full/stream smokes; unknown hints return `TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE` (implementation and CLI spot checks). |
+| Streaming | Cached first pass, both architectures | `validate.py all` streaming cases (38 cases, one per variant, manifest `dump_args: ["--streaming"]` + `cpp_args: ["--stream-chunk-ms", "80"]`); CLI `--stream-chunk-ms 80` | Exact streaming reference text and cache probes | MUST PASS | **PASS** — 38/38 streaming cases exact transcripts and tensor suites; Zipformer `stream.{0,1}.{embed_cache,key,final}` and Zapformer `stream.{0,1}.{key,final}` within finalized tolerances (evidence: local integration logs, not committed; Zapformer sliding-window semantics in `forward-map-zapformer.md` §4). |
+| Batch (offline) | Multiple workers/items | `uv run scripts/batch_parity.py --model models/<variant>/<variant>-F32.gguf --list <wav-list.txt> --batch-sizes 2,4 --backend cpu` | Byte-identical transcripts and stable CPU encoder outputs | MUST PASS | **PASS** — `tinyasr-en-es-it-pt` (Zipformer RNN-T) and `tinyasr-nl-sv-no-da-is-af` (Zapformer), F32, 4 varied FLEURS clips each: batch sizes 2 and 4 byte-identical to serial (`PARITY OK`); `enc.final` single-shot vs batch `enc.final.b{0..3}` bit-exact on all 4 clips for both models (local validation artifacts, not committed). `run_batch()` uses independent graphs (≤2 parallel workers) with a serial fallback. |
+| Language hint mapping | Row selection + lang_embed/lang_dec | `validate.py all` manifests with explicit tags and CLI spot checks (`--language zh`, `ar-EG`, `uz-Cyrl`, `ja-Kana`, `hy`, etc.) | Correct row mask/transcript per hint; default row 0 | MUST PASS | **PASS** — 98 explicit full-context cases cover every configured language row except `si`/`sq` (no FLEURS configs; 92 distinct explicit tags), including script/regional rows (`ja-Hira`/`ja-Kana`, `zh-Hans`/`zh-Hant`, `hi-Deva`/`mr-Deva`, `sr_latn`, Arabic regional rows, `uz-Latn`/`uz-Cyrl`/`uz-Latin-Russian`); CLI spot checks verify base aliases (e.g. `zh`, `hy`, `no`, `ar-EG`, `uz-Cyrl`) resolve to the first matching row; exact transcripts/tensors in local integration logs; catalogue in local reference transcripts (not committed). |
+| Timestamps | Token/word timing from TDT durations | — | Deferred; durations decoded internally but not exposed/validated | OUT OF SCOPE — deferred to stretch after core v1; would need timestamp output implemented and validated | ACCEPTED GAP — TDT duration logits drive frame advancement internally, but capabilities expose `timestamps=false`/`word_timestamps=false`; no timestamp output is produced or validated. |
+| EOU head | End-of-utterance head (`en-ru-uk`, `en-es-it-pt`) | — | Deferred; optional `eou_head` weights not loaded in v1 | OUT OF SCOPE — deferred until validated; needs optional head loading/validation | ACCEPTED GAP — optional `eou_head.dequantized.safetensors` files are present upstream for these two packs but are not loaded or validated in v1. |
+| `tinylid` | Spoken language identification | — | Separate LANGID role/family deliverable | OUT OF SCOPE — separate model, see [docs/langid.md](../../langid.md) | SKIP — not exposed by this ASR runtime; separate LANGID role/model deliverable. |
+| `tinypar` | Paragraph segmentation | — | Separate paragraph model deliverable | OUT OF SCOPE — separate model | SKIP — not exposed by this ASR runtime; separate paragraph model deliverable. |
+| Translation / diarization / language detection | — | — | Not supported by ASR packs | OUT OF SCOPE — capability absent | SKIP — not exposed by runtime; model capability flags are false and the loader rejects translate/language-detect/diarization capabilities. |
+| Native INT4 `.tzf.gz` runtime | - | - | GPL-3.0 runtime format not used; converter emits GGUF (F32 + standard quants) | OUT OF SCOPE - runtime-specific format; would need a native-format importer or GGUF escape path | ACCEPTED GAP - native `.tzf.gz` INT4 loader is not implemented (GPL-3.0 `dkaraush/tinyasr` runtime not used); supported artifacts are F32 GGUF plus standard GGUF quants (F16/Q8_0/Q6_K/Q5_K_M/Q4_K_M). |
+
+Acceptance dataset: LibriSpeech test-clean is not applicable to most packs;
+the oracle uses targeted sample cases (FLEURS validation clips and repo
+recordings) per variant. Representative transcripts and measured reference
+outputs are recorded in local reference results and transcript tables (not
+committed). A full-split FLEURS test ref-dtype WER/CER gate across 6 representative
+configs (`en`, `uk`, `ru`, `zh`, `ja`, `ka`; 4,746 utterances, 15.04 h, 0
+excluded >35 s; 0.0000 pp delta and 4,746/4,746 exact raw and normalized
+transcripts for both batch 1 and batch 8 vs the pinned HF reference) plus a
+bounded 128-utterance Q8_0/Q4_K_M spot-check on `ru` are recorded in local WER
+artifacts (not committed); full-split WER sweeps for the remaining packs and
+publication benchmarks/ship docs remain future work.
+
+## Notes
+
+- **Provenance / credit:** canonical semantics and weights come from
+  Apache-2.0 `TelegramMessenger/TinyASR` @ `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`
+  (`train/` only; the GPL-3.0 `dkaraush/tinyasr` runtime was not read or
+  copied). The Zipformer assembly, language masking, greedy TDT/RNN-T search,
+  probe naming and converter/fixture/quant-policy slices extend
+  [PR #350](https://github.com/handy-computer/transcribe.cpp/pull/350) by
+  `vitarg` (`Add TinyASR en-ru-uk support on CPU`, head
+  `530b7e65b4c01c7473a102f1443cc8de65075206`, an AI-written draft that
+  explicitly invites takeover). The en-ru-uk weight SHA-256 matches the PR
+  manifest. The reference revision and adapter were then generalized to both
+  architectures and all 38 packs; PR #350's en-ru-uk-only hardcoding is not
+  retained. Credit also belongs to the canonical HF recipe authors and to the
+  in-tree GigaAM Zapformer encoder as a structural ggml reference (MIT).
+- **AI disclosure:** intake, reference adapter, oracle dumps, converter, C++
+  runtime/tests, fixtures, docs and validation logs were produced with AI
+  coding-agent assistance. Human review and maintainer sign-off are
+  required before any commit, PR, upload or publication. No commits, pushes,
+  PRs, public comments or uploads were made; all changes remain uncommitted.
+  No numbers here are fabricated; only commands actually run and outputs
+  observed are recorded.
+- **Runtime constraints:** CPU-only in v1. `load_weights()` rejects any
+  non-CPU primary backend (`TRANSCRIBE_ERR_BACKEND`, log `tinyasr: CPU device
+  required`) because the predictor/joiner read host F32 weights; no
+  CUDA/Metal/Vulkan parity is claimed. Offline full-context is capped at
+  **35 s** per utterance (`max_audio_ms = 35000`, 1750 subsampled frames;
+  longer audio returns `TRANSCRIBE_ERR_INPUT_TOO_LONG`). Cancellation is
+  supported; timestamps are not (`TRANSCRIBE_TIMESTAMPS_NONE`).
+- **Architecture/checkpoint caveats:** 3 Zipformer packs (`en-es-it-pt`,
+  `en-fa`, `en-km`) are RNN-T without LSTM/duration/lang_dec; optional
+  `lang_dec.weight` exists in 6 Zipformer packs and in all Zapformer packs
+  and is applied to predictor output before the joiner; alias packs
+  (`ar`, `zh`, `hi-mr-ur`, `id-ms`, `pl-cs-sk`, `tr-az`) trim dead `<unused>`
+  blocks to active vocab with `active_lang_blocks=1`; `uz` drops dead block 1
+  (`ru`) and remaps `lang_embed` rows as described above. Zapformer streaming
+  uses a non-causal `ZapConv2dSubsampling` with a sliding
+  `2*chunk+19`-mel-window adapter matching the reference (`chunk=16` top-rate
+  frames); Zipformer streaming uses its causal cached stem window
+  `2*chunk+13` mel frames with chunk sizes 16/32 per pack, and finalization
+  adds 1 s of silence in both.
+- **Deferred capabilities:** timestamps, EOU head (`en-ru-uk`,
+  `en-es-it-pt`), `tinylid`, `tinypar`, translation/diarization/language
+  detection, and native `.tzf.gz` are out of scope for v1 (see table). Local
+  quant matrix, representative GB10 CPU benchmarks, bounded 128-utterance
+  FLEURS WER/CER checks (incl. `ru` quant spot-check), and the 6-config
+  full-split FLEURS test ref-dtype WER/CER gate (4,746/4,746 exact at batch 1
+  and batch 8) are recorded in local validation artifacts (not committed);
+  full-split WER sweeps for the remaining packs/languages, per-quant
+  full-split WER, publication-rig benchmarks and ship docs/catalog/HF
+  publication remain open.
+- **Audio/licensing:** all `samples/fleurs-*.wav` clips are CC-BY-4.0 from
+  `google/fleurs` (60 validation-split clips: 55 newly fetched + 5 from the
+  first pass; 8 existing test-split clips reused, 68 total; provenance JSONs
+  stored with local validation artifacts and tabulated in `samples/README.md`).
+  Fallback rows `tt`/`ba` use `fleurs-ru.wav` and `tk` uses `fleurs-tr.wav`
+  and are out-of-domain (flagged in sanity check); `si`/`sq` rows are omitted
+  because FLEURS has no config. Oracle oddities worth noting:
+  `gu-bn-pa-si-or-as` mixes Indic scripts from its merged shared vocab;
+  `am` streaming starts with an English fragment; `ka` streaming omits the
+  first phrase; `uz` Latin orthography differs slightly from the FLEURS
+  reference while Cyrillic is close and English is exact; Arabic alias rows
+  decode identical transcripts on identical audio; Japanese script rows
+  switch scripts correctly.
+- **Preflight/log notes:** Gate A logs report 38 WARN / 0 FAIL (expected
+  warnings for missing HF root config/preprocessor and no GGUF at intake
+  time; `tokenizer_alignment` PASS 38/38). Every intake records this repository
+  layout in `intake_gaps` (`sources.frontend`), so the WARNs are tied to
+  documented, accepted gaps. Gate B was re-run after active-vocab
+  reconciliation: 38 PASS / 0 WARN / 0 FAIL. Raw logs are local validation
+  artifacts (not committed).

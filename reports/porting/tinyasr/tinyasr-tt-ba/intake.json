@@ -1,0 +1,238 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "tinyasr",
+  "hf_repo": "TelegramMessenger/TinyASR",
+  "hf_revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "sources": {
+    "manifest": {
+      "kind": "hf_file",
+      "path": "checkpoints/manifest.json",
+      "status": "found",
+      "detail": "tt-ba.tzf.gz arch=zapformer origin=original bytes=274593604 sha256=cc4c612db023b99a50321b836cff2ef791d59fa29248db10abe0224e150919f0"
+    },
+    "config": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/tt-ba/config.json",
+      "status": "found"
+    },
+    "train_recipe": {
+      "kind": "reference_code",
+      "path": "train/zapformer_v10",
+      "status": "found",
+      "detail": "Pinned Apache-2.0 PyTorch modules from the HF snapshot; harness shims k2/icefall."
+    },
+    "tokenizer": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/tt-ba/tokens.json",
+      "status": "found",
+      "detail": "runtime_vocab_tokens_json=3104 active_vocab=3104 dead_vocab=0 active_lang_blocks=0 checkpoint_vocab_rows=3104 trimmed_vocab_rows=0 dropped_vocab_blocks=0 tokenizer_dirs=['tt'] own_json=absent"
+    },
+    "safetensors_header": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/tt-ba/model.safetensors",
+      "status": "found",
+      "detail": "574 tensors dtypes={'F32': 574} sha256=cc4c612db023b99a50321b836cff2ef791d59fa29248db10abe0224e150919f0"
+    },
+    "frontend": {
+      "kind": "reference_code",
+      "path": "train/zapformer_v10/asr_datamodule.py",
+      "status": "manual",
+      "detail": "OnTheFlyFeatures(Fbank(FbankConfig(num_mel_bins=80))) -> Lhotse Fbank defaults (Povey window, snip_edges=false)."
+    },
+    "tokenizer_code": {
+      "kind": "reference_code",
+      "path": "train/support/v5tok.py",
+      "status": "manual",
+      "detail": "Shared 32-token prefix + language blocks (or merged shared vocab when lang_size=0); id 12 EOU."
+    }
+  },
+  "variants": [
+    {
+      "name": "tinyasr-tt-ba",
+      "files": [
+        "checkpoints/float32/tt-ba/config.json",
+        "checkpoints/float32/tt-ba/tokens.json",
+        "checkpoints/float32/tt-ba/model.safetensors"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "architecture": "zapformer",
+      "format": "TZF7",
+      "n_stacks": 4,
+      "encoder_dim": [
+        256,
+        384,
+        512,
+        384
+      ],
+      "num_encoder_layers": [
+        3,
+        4,
+        12,
+        4
+      ],
+      "downsampling_factor": [
+        1,
+        2,
+        4,
+        2
+      ],
+      "num_heads": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "query_head_dim": [
+        48,
+        48,
+        48,
+        48
+      ],
+      "value_head_dim": [
+        64,
+        64,
+        64,
+        64
+      ],
+      "pos_head_dim": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "cnn_module_kernel": [
+        31,
+        31,
+        0,
+        31
+      ],
+      "n_langs": 2,
+      "shared": 3104,
+      "lang_size": 0,
+      "vocab": 3104,
+      "runtime_vocab": 3104,
+      "dead_vocab": 0,
+      "active_lang_blocks": 0,
+      "checkpoint_vocab_rows": 3104,
+      "trimmed_vocab_rows": 0,
+      "dropped_vocab_blocks": 0,
+      "model_vocab": 3104,
+      "decoder_dim": 512,
+      "joiner_dim": 512,
+      "context": 6,
+      "blank": 0,
+      "left_context": 128,
+      "chunk": 16,
+      "tdt_duration_head": true,
+      "lang_dec": true,
+      "weight_origin": "original",
+      "output_downsampling_factor": 2,
+      "dec_conv2_k": 4,
+      "first_block_all": 1
+    },
+    "varying_across_variants": [
+      "architecture",
+      "chunk",
+      "context",
+      "dec_conv2_k",
+      "downsampling_factor",
+      "encoder_dim",
+      "first_block_all",
+      "lang_dec",
+      "lang_size",
+      "model_vocab",
+      "n_langs",
+      "num_encoder_layers",
+      "output_downsampling_factor",
+      "shared",
+      "tdt_duration_head",
+      "vocab",
+      "weight_origin"
+    ]
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "weights_header",
+    "evidence": "All 574 tensors in the pinned safetensors header are F32 (weight_origin=original; sha256=cc4c612db023b99a50321b836cff2ef791d59fa29248db10abe0224e150919f0).",
+    "details": {
+      "header_distribution": {
+        "F32": 574
+      },
+      "weight_origin": "original",
+      "sha256": "cc4c612db023b99a50321b836cff2ef791d59fa29248db10abe0224e150919f0",
+      "bytes": 274593604
+    }
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "povey",
+    "normalization": "none",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": "htk"
+  },
+  "tokenizer": {
+    "type": "sentencepiece",
+    "vocab_size": 3104,
+    "special_tokens": {
+      "blank": 0,
+      "sos_eos": 1,
+      "unk": 2,
+      "eou": 12
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": "5ea0dfac3e098074c70c499097d16cbcbb52d9e4a60f7c02e9773e65ac55ddd9"
+  },
+  "capabilities": {
+    "languages": [
+      "tt",
+      "ba"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [],
+    "streaming": true,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "FLEURS",
+      "language": null,
+      "metric": "wer",
+      "score": null,
+      "source": "TelegramMessenger/TinyASR README publisher table (per-language FLEURS/Common Voice 17 scores); local oracle baseline uses sample cases",
+      "notes": "Publisher reports per-language WER/CER in README; scores are runtime-specific and not copied here as gate values."
+    }
+  ],
+  "reference_framework": "author_repo_tinyasr",
+  "reference_rationale": "The pinned Hugging Face snapshot's Apache-2.0 train/ PyTorch modules (train/zapformer_v10) implement the exact forward pass for this checkpoint. The separate dkaraush/tinyasr runtime is GPL-3.0 and is not referenced.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "zapformer architecture; pinned upstream train/zapformer_v10 modules are the canonical Apache-2.0 reference.",
+    "Lhotse Fbank: 16 kHz mono, 80 mel bins, 400-sample Povey window, hop 160, snip_edges=false/reflected padding, 20-7600 Hz, preemphasis 0.97, no dither or normalization.",
+    "Full-context and cached streaming passes use distinct attention masks, convolution caches and finalization padding; verify both independently.",
+    "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
+    "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
+    "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
+    "Checkpoint includes lang_dec.weight (per-language decoder vector, TZF4); add its row to decoder output before the joiner.",
+    "Timestamps/word alignment, EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1; the ASR runtime exposes transcript tokens/text only.",
+    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "The GPL-3.0 dkaraush/tinyasr runtime is NOT used as a code reference; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
+  ],
+  "intake_gaps": [
+    {
+      "field": "sources.frontend",
+      "reason": "The Hugging Face repository has no root config.json, preprocessor_config.json, or tokenizer_config.json. Per-pack config/tokens live under checkpoints/float32/<pack>/ and the frontend is defined by train/<architecture>_*/asr_datamodule.py (Lhotse Fbank: Povey window, 400-sample win, 160 hop, FFT 512, 20-7600 Hz, snip_edges=false). Preflight Gate A dtype_consistency and frontend_config WARNs stem from this repository layout; the declared values are verified against the per-pack config and recipe code instead, so the warnings are accepted."
+    }
+  ]
+}

@@ -190,6 +190,16 @@ Cohere Transcribe 2 (`cohere_v2`) has two family-scoped rules:
   so a future family that reuses the `down_proj` spelling is not bumped
   by accident.
 
+TinyASR (`tinyasr`) keeps the language tables (`lang_embed.weight`,
+`lang_dec.weight`), the Zapformer relative-position table
+(`enc.*.sa.rel_pos.weight`) and the Zapformer per-stack projection weights
+(`enc.<s>.proj.weight`), plus gates, learned scales and biases, in F32.
+The subsampler kernels, depthwise kernels and predictor convolutions use
+the convolution policy. Dense projections (including Zapformer conv
+`in_proj`/`out_proj`) and the Zipformer LSTM matrices follow the linear
+policy. The host decoder expands its compressed matrices to F32 once at
+load time.
+
 Small auxiliary tensors a loader reads through an F32-only `GET_F32`
 slot (sinusoidal/positional tables, learned frontend scalars, RoPE-style
 inverse-frequency tables) route into the `Norm` bucket so every preset

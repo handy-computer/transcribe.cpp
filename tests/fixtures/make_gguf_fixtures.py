@@ -2482,6 +2482,496 @@ def _cohere_v2_gguf() -> bytes:
     return _build_full_gguf(GGUF_MAGIC, _cohere_v2_kv(), tensors)
 
 
+# ---------------------------------------------------------------------------
+# TinyASR synthetic fixtures (generalized metadata contract).
+#
+# Tensor names/layout follow the generalized converter contract (see
+# scripts/convert-tinyasr.py): training-only simple_* projections are
+# absent, and both architectures use the metadata arrays/derived keys
+# emitted by the converter. The zipformer slice was adapted from PR #350
+# by vitarg (credit), extended to the generalized contract and with a
+# Zapformer v10 fixture added here. Files are sparse: only the header,
+# KV section and tensor directory are written; tensor data is zero.
+# ---------------------------------------------------------------------------
+
+_TINYASR_STACK_KEYS = (
+    "encoder_dim",
+    "num_encoder_layers",
+    "downsampling_factor",
+    "num_heads",
+    "query_head_dim",
+    "value_head_dim",
+    "pos_head_dim",
+    "feedforward_dim",
+    "cnn_module_kernel",
+)
+
+_TINYASR_ZIP_HP = {
+    "n_stacks": 6,
+    "encoder_dim": [192, 256, 384, 512, 384, 256],
+    "num_encoder_layers": [2, 2, 3, 3, 3, 2],
+    "downsampling_factor": [1, 2, 4, 8, 4, 2],
+    "num_heads": [4, 4, 4, 8, 4, 4],
+    "query_head_dim": [32, 32, 32, 32, 32, 32],
+    "value_head_dim": [12, 12, 12, 12, 12, 12],
+    "pos_head_dim": [4, 4, 4, 4, 4, 4],
+    "feedforward_dim": [512, 768, 1024, 1536, 1024, 768],
+    "cnn_module_kernel": [31, 31, 15, 15, 15, 31],
+    "decoder_dim": 512,
+    "joiner_dim": 512,
+    "pos_dim": 48,
+    "context": 2,
+    "left_context": 128,
+    "chunk": 16,
+    "shared": 32,
+    "lang_size": 1024,
+    "n_langs": 3,
+    "vocab": 3104,
+    "runtime_vocab": 3104,
+    "dead_vocab": 0,
+    "active_lang_blocks": 3,
+    "blank": 0,
+}
+
+_TINYASR_ZAP_HP = {
+    "n_stacks": 4,
+    "encoder_dim": [256, 384, 512, 384],
+    "num_encoder_layers": [3, 4, 12, 4],
+    "downsampling_factor": [1, 2, 4, 2],
+    "num_heads": [4, 4, 4, 4],
+    "query_head_dim": [48, 48, 48, 48],
+    "value_head_dim": [64, 64, 64, 64],
+    "pos_head_dim": [4, 4, 4, 4],
+    "feedforward_dim": [1024, 1536, 1536, 1536],
+    "cnn_module_kernel": [31, 31, 0, 31],
+    "decoder_dim": 512,
+    "joiner_dim": 512,
+    "pos_dim": 128,
+    "num_freqs": 64,
+    "context": 6,
+    "dec_conv2_k": 4,
+    "output_downsampling_factor": 2,
+    "first_block_all": 1,
+    "left_context": 128,
+    "chunk": 16,
+    "shared": 2080,
+    "lang_size": 0,
+    "n_langs": 1,
+    "vocab": 2080,
+    "runtime_vocab": 2080,
+    "dead_vocab": 0,
+    "active_lang_blocks": 0,
+    "blank": 0,
+    "runtime_arch": 1,
+}
+
+
+def _tinyasr_tokens(vocab: int) -> list[str]:
+    tokens = ["<blk>", "<sos/eos>", "<unk>", "\u2581"] + [f"t{i}" for i in range(4, vocab)]
+    tokens[12] = '"'
+    return tokens
+
+
+def _tinyasr_kvs(
+    arch: str,
+    variant: str,
+    languages: list[str],
+    hp: dict,
+    *,
+    blank: int | None = None,
+    token_types_override: list[int] | None = None,
+    own_rows: list[str] | None = None,
+) -> list[bytes]:
+    vocab = hp["vocab"]
+    tokens = _tinyasr_tokens(vocab)
+    token_types = (
+        token_types_override
+        if token_types_override is not None
+        else [3, 3, 2] + [1] * (vocab - 3)
+    )
+    token_types[12] = 3  # EOI/EOU control token
+    scalars = {
+        k: int(v)
+        for k, v in hp.items()
+        if k not in _TINYASR_STACK_KEYS
+        and k not in ("languages", "flags", "chunk_note")
+        and isinstance(v, int)
+    }
+    if blank is not None:
+        scalars["blank"] = blank
+    scalars.setdefault("checkpoint_vocab_rows", vocab)
+    scalars.setdefault("trimmed_vocab_rows", 0)
+    scalars.setdefault("dropped_vocab_blocks", 0)
+    scalar_keys = (
+        "active_lang_blocks",
+        "blank",
+        "checkpoint_vocab_rows",
+        "chunk",
+        "context",
+        "dead_vocab",
+        "dec_conv2_k",
+        "decoder_dim",
+        "dropped_vocab_blocks",
+        "first_block_all",
+        "joiner_dim",
+        "lang_size",
+        "left_context",
+        "n_langs",
+        "n_stacks",
+        "num_freqs",
+        "output_downsampling_factor",
+        "pos_dim",
+        "runtime_arch",
+        "runtime_vocab",
+        "shared",
+        "trimmed_vocab_rows",
+        "vocab",
+    )
+    flags = {
+        "has_lang_dec": arch == "zapformer",
+        "has_lstm": arch == "zipformer",
+        "has_duration_head": True,
+        "tdt": True,
+        "has_decoder_conv2": arch == "zapformer",
+    }
+    kvs = [
+        _pack_kv_string("general.architecture", "tinyasr"),
+        _pack_kv_string("general.name", f"TinyASR {variant.removeprefix('tinyasr-')}"),
+        _pack_kv_string("general.basename", "tinyasr"),
+        _pack_kv_string("general.organization", "TelegramMessenger"),
+        _pack_kv_string("general.license", "apache-2.0"),
+        _pack_kv_string("general.repo_url", "https://huggingface.co/TelegramMessenger/TinyASR"),
+        _pack_kv_uint32("general.file_type", 0),
+        _pack_kv_array_string("general.languages", languages),
+        _pack_kv_string("stt.variant", variant),
+        _pack_kv_bool("stt.capability.streaming", True),
+        _pack_kv_bool("stt.capability.timestamps", False),
+        _pack_kv_bool("stt.capability.word_timestamps", False),
+        _pack_kv_bool("stt.capability.translate", False),
+        _pack_kv_bool("stt.capability.lang_detect", False),
+        _pack_kv_bool("stt.capability.speaker_diarization", False),
+        _pack_kv_uint32("stt.frontend.sample_rate", 16000),
+        _pack_kv_uint32("stt.frontend.num_mels", 80),
+        _pack_kv_uint32("stt.frontend.hop_length", 160),
+        _pack_kv_uint32("stt.frontend.n_fft", 512),
+        _pack_kv_uint32("stt.frontend.win_length", 400),
+        _pack_kv_string("stt.frontend.window", "povey"),
+        _pack_kv_string("stt.frontend.normalize", "none"),
+        _pack_kv_float32("stt.frontend.pre_emphasis", 0.97),
+        _pack_kv_float32("stt.frontend.dither", 0.0),
+        _pack_kv_string("stt.tinyasr.arch", arch),
+    ]
+    for key in scalar_keys:
+        if key in scalars:
+            kvs.append(_pack_kv_uint32(f"stt.tinyasr.{key}", scalars[key]))
+    for key in _TINYASR_STACK_KEYS:
+        kvs.append(_pack_kv_array_int32(f"stt.tinyasr.{key}", hp[key]))
+    for key in sorted(flags):
+        kvs.append(_pack_kv_bool(f"stt.tinyasr.{key}", flags[key]))
+    if own_rows is None:
+        own_rows = [""] * len(languages)
+    if len(own_rows) != len(languages):
+        raise ValueError("own_rows length must match languages")
+    for i, chars in enumerate(own_rows):
+        kvs.append(_pack_kv_string(f"stt.tinyasr.own.{i}", chars))
+    kvs += [
+        _pack_kv_string("tokenizer.ggml.model", "bpe"),
+        _pack_kv_array_string("tokenizer.ggml.tokens", tokens),
+        _pack_kv_array_int32("tokenizer.ggml.token_type", token_types),
+        _pack_kv_uint32("tokenizer.ggml.blank_token_id", scalars["blank"]),
+        _pack_kv_uint32("tokenizer.ggml.bos_token_id", 1),
+        _pack_kv_uint32("tokenizer.ggml.eos_token_id", 1),
+        _pack_kv_uint32("tokenizer.ggml.unknown_token_id", 2),
+    ]
+    return kvs
+
+
+def _tinyasr_zipformer_descriptors() -> list[tuple[str, list[int]]]:
+    hp = _TINYASR_ZIP_HP
+    out: list[tuple[str, list[int]]] = []
+
+    def add(name: str, pt_shape) -> None:
+        if isinstance(pt_shape, int):
+            pt_shape = (pt_shape,)
+        ne = [1] if not pt_shape else list(reversed(pt_shape))
+        if len(name.encode("utf-8")) > 63:
+            raise ValueError(f"fixture name too long: {name}")
+        out.append((name, ne))
+
+    d0 = hp["encoder_dim"][0]
+    ddim = hp["decoder_dim"]
+    jdim = hp["joiner_dim"]
+    vocab = hp["vocab"]
+    add("encoder_embed.conv.0.weight", (8, 1, 3, 3))
+    add("encoder_embed.conv.0.bias", (8,))
+    add("encoder_embed.conv.4.weight", (32, 8, 3, 3))
+    add("encoder_embed.conv.4.bias", (32,))
+    add("encoder_embed.conv.7.weight", (128, 32, 3, 3))
+    add("encoder_embed.conv.7.bias", (128,))
+    add("encoder_embed.convnext.depthwise_conv.weight", (128, 1, 7, 7))
+    add("encoder_embed.convnext.depthwise_conv.bias", (128,))
+    add("encoder_embed.convnext.pointwise_conv1.weight", (384, 128, 1, 1))
+    add("encoder_embed.convnext.pointwise_conv1.bias", (384,))
+    add("encoder_embed.convnext.pointwise_conv2.weight", (128, 384, 1, 1))
+    add("encoder_embed.convnext.pointwise_conv2.bias", (128,))
+    add("encoder_embed.out.weight", (d0, 2432))
+    add("encoder_embed.out.bias", (d0,))
+    add("encoder_embed.out_norm.bias", (d0,))
+    add("encoder_embed.out_norm.log_scale", ())
+    add("lang_embed.weight", (16, d0))
+
+    for s in range(hp["n_stacks"]):
+        d = hp["encoder_dim"][s]
+        h = hp["num_heads"][s]
+        f = hp["feedforward_dim"][s]
+        k = hp["cnn_module_kernel"][s]
+        qd = hp["query_head_dim"][s]
+        vd = hp["value_head_dim"][s]
+        pd = hp["pos_head_dim"][s]
+        if s > 0:
+            add(f"enc.{s}.downsample.bias", (hp["downsampling_factor"][s],))
+            add(f"enc.{s}.out_combiner.bypass_scale", (d,))
+        for j in range(hp["num_encoder_layers"][s]):
+            p = f"enc.{s}.{j}."
+            add(p + "bypass.bypass_scale", (d,))
+            add(p + "bypass_mid.bypass_scale", (d,))
+            add(p + "bypass_scale", (d,))
+            add(p + "norm.bias", (d,))
+            add(p + "norm.log_scale", ())
+            add(p + "attn.in_proj.weight", (h * (2 * qd + pd), d))
+            add(p + "attn.in_proj.bias", (h * (2 * qd + pd),))
+            add(p + "attn.linear_pos.weight", (h * pd, hp["pos_dim"]))
+            add(p + "nlin.in_proj.weight", (3 * (3 * d // 4), d))
+            add(p + "nlin.in_proj.bias", (3 * (3 * d // 4),))
+            add(p + "nlin.out_proj.weight", (d, 3 * d // 4))
+            add(p + "nlin.out_proj.bias", (d,))
+            for n in (1, 2, 3):
+                width = f * (n + 2) // 4
+                add(p + f"ff{n}.in_proj.weight", (width, d))
+                add(p + f"ff{n}.in_proj.bias", (width,))
+                add(p + f"ff{n}.out_proj.weight", (d, width))
+                add(p + f"ff{n}.out_proj.bias", (d,))
+            for n in (1, 2):
+                add(p + f"sa{n}.in_proj.weight", (h * vd, d))
+                add(p + f"sa{n}.in_proj.bias", (h * vd,))
+                add(p + f"sa{n}.out_proj.weight", (d, h * vd))
+                add(p + f"sa{n}.out_proj.bias", (d,))
+                conv = p + f"conv{n}."
+                add(conv + "in_proj.weight", (2 * d, d))
+                add(conv + "in_proj.bias", (2 * d,))
+                add(conv + "out_proj.weight", (d, d))
+                add(conv + "out_proj.bias", (d,))
+                add(conv + "dw.causal_conv.weight", (d, 1, k // 2 + 1))
+                add(conv + "dw.causal_conv.bias", (d,))
+                add(conv + "dw.chunkwise_conv.weight", (d, 1, k))
+                add(conv + "dw.chunkwise_conv.bias", (d,))
+                add(conv + "dw.chunkwise_conv_scale", (2, d, k))
+    add("enc.downsample_output.bias", (2,))
+    add("decoder.embedding.weight", (vocab, ddim))
+    add("decoder.conv.weight", (ddim, 4, hp["context"]))
+    add("decoder.lstm.weight_ih_l0", (4 * ddim, ddim))
+    add("decoder.lstm.weight_hh_l0", (4 * ddim, ddim))
+    add("decoder.lstm.bias_ih_l0", (4 * ddim,))
+    add("decoder.lstm.bias_hh_l0", (4 * ddim,))
+    add("decoder.lstm_gate_m.g", ())
+    add("decoder.lstm_proj.weight", (ddim, ddim))
+    add("joiner.encoder_proj.weight", (jdim, max(hp["encoder_dim"])))
+    add("joiner.encoder_proj.bias", (jdim,))
+    add("joiner.decoder_proj.weight", (jdim, ddim))
+    add("joiner.decoder_proj.bias", (jdim,))
+    add("joiner.output_linear.weight", (vocab, jdim))
+    add("joiner.output_linear.bias", (vocab,))
+    add("joiner.duration_linear.weight", (5, jdim))
+    add("joiner.duration_linear.bias", (5,))
+    return out
+
+
+def _tinyasr_zapformer_descriptors() -> list[tuple[str, list[int]]]:
+    hp = _TINYASR_ZAP_HP
+    out: list[tuple[str, list[int]]] = []
+
+    def add(name: str, pt_shape) -> None:
+        if isinstance(pt_shape, int):
+            pt_shape = (pt_shape,)
+        ne = [1] if not pt_shape else list(reversed(pt_shape))
+        if len(name.encode("utf-8")) > 63:
+            raise ValueError(f"fixture name too long: {name}")
+        out.append((name, ne))
+
+    d0 = hp["encoder_dim"][0]
+    ddim = hp["decoder_dim"]
+    jdim = hp["joiner_dim"]
+    vocab = hp["vocab"]
+    add("encoder_embed.conv.0.weight", (16, 1, 3, 3))
+    add("encoder_embed.conv.0.bias", (16,))
+    add("encoder_embed.conv.3.weight", (64, 16, 3, 3))
+    add("encoder_embed.conv.3.bias", (64,))
+    add("encoder_embed.conv.5.weight", (128, 64, 3, 3))
+    add("encoder_embed.conv.5.bias", (128,))
+    add("encoder_embed.convnext.depthwise_conv.weight", (128, 1, 7, 7))
+    add("encoder_embed.convnext.depthwise_conv.bias", (128,))
+    add("encoder_embed.convnext.pointwise_conv1.weight", (384, 128, 1, 1))
+    add("encoder_embed.convnext.pointwise_conv1.bias", (384,))
+    add("encoder_embed.convnext.pointwise_conv2.weight", (128, 384, 1, 1))
+    add("encoder_embed.convnext.pointwise_conv2.bias", (128,))
+    add("encoder_embed.out.weight", (d0, 2432))
+    add("encoder_embed.out.bias", (d0,))
+    add("enc.out_norm.eps", ())
+    add("enc.out_norm.scale", ())
+    add("lang_embed.weight", (16, d0))
+    add("lang_dec.weight", (16, ddim))
+
+    for s in range(hp["n_stacks"]):
+        d = hp["encoder_dim"][s]
+        h = hp["num_heads"][s]
+        ff = hp["feedforward_dim"][s]
+        k = hp["cnn_module_kernel"][s]
+        qd = hp["query_head_dim"][s]
+        vd = hp["value_head_dim"][s]
+        pd = hp["pos_head_dim"][s]
+        add(f"enc.{s}.proj.weight", (d, d0 * hp["downsampling_factor"][s]))
+        add(f"enc.{s}.residual_scales", (hp["num_encoder_layers"][s] + 1,))
+        add(f"enc.{s}.input_scale", (1,))
+        for j in range(hp["num_encoder_layers"][s]):
+            p = f"enc.{s}.{j}."
+            add(p + "norm.ballast_frames", ())
+            add(p + "norm.ballast_rms", ())
+            add(p + "norm.offset", ())
+            add(p + "norm.scale", ())
+            add(p + "ff1.in_proj.weight", (ff, d))
+            add(p + "ff1.in_proj.bias", (ff,))
+            add(p + "ff1.out_proj.weight", (d, ff))
+            add(p + "ff1.out_proj.bias", (d,))
+            if k > 0:
+                add(p + "ff2.in_proj.weight", (ff, d))
+                add(p + "ff2.in_proj.bias", (ff,))
+                add(p + "ff2.out_proj.weight", (d, ff))
+                add(p + "ff2.out_proj.bias", (d,))
+            add(p + "sa.in_norm.eps", ())
+            add(p + "sa.in_norm.scale", ())
+            add(p + "sa.qkp_in_proj.weight", (h * (2 * qd + pd), d))
+            add(p + "sa.qkp_in_proj.bias", (h * (2 * qd + pd),))
+            add(p + "sa.vg_in_proj.weight", (3 * h * vd, d))
+            add(p + "sa.vg_in_proj.bias", (3 * h * vd,))
+            add(p + "sa.out_proj.weight", (d, h * vd))
+            add(p + "sa.out_proj.bias", (d,))
+            add(p + "sa.rel_pos.weight", (h, pd, 2 * hp["num_freqs"]))
+            add(p + "sa.wmean.weights", (h * vd,))
+            if k > 0:
+                add(p + "conv.in_proj.weight", (2 * d, d))
+                add(p + "conv.in_proj.bias", (2 * d,))
+                add(p + "conv.out_proj.weight", (d, d))
+                add(p + "conv.out_proj.bias", (d,))
+                add(p + "conv.dw.weight", (d, 1, k))
+                add(p + "conv.wmean.weights", (d,))
+
+    add("decoder.embedding.weight", (vocab, ddim))
+    k1 = hp["context"] - hp["dec_conv2_k"] + 1
+    add("decoder.conv.weight", (ddim, 4, k1))
+    add("decoder.conv2_dw.weight", (ddim, 1, hp["dec_conv2_k"]))
+    add("decoder.conv2_dw.bias", (ddim,))
+    add("decoder.conv2_in.weight", (ddim, ddim))
+    add("decoder.conv2_in.bias", (ddim,))
+    add("decoder.conv2_out.weight", (ddim, ddim // 2))
+    add("decoder.conv2_gate.g", ())
+    add("joiner.encoder_proj.weight", (jdim, max(hp["encoder_dim"])))
+    add("joiner.encoder_proj.bias", (jdim,))
+    add("joiner.decoder_proj.weight", (jdim, ddim))
+    add("joiner.decoder_proj.bias", (jdim,))
+    add("joiner.output_linear.weight", (vocab, jdim))
+    add("joiner.output_linear.bias", (vocab,))
+    add("joiner.duration_linear.weight", (5, jdim))
+    add("joiner.duration_linear.bias", (5,))
+    return out
+
+
+def _pack_tensor_info_raw(
+    name: str, ne: list[int], dtype: int, data_offset: int
+) -> bytes:
+    body = _pack_string(name)
+    body += struct.pack("<I", len(ne))
+    for d in ne:
+        body += struct.pack("<q", d)
+    body += struct.pack("<i", dtype)
+    body += struct.pack("<Q", data_offset)
+    return body
+
+
+def _write_tinyasr_sparse(
+    path: Path, kv_blobs: list[bytes], descriptors: list[tuple[str, list[int]]]
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    directory = bytearray()
+    offset = 0
+    for name, ne in descriptors:
+        directory += _pack_tensor_info_raw(name, ne, GGML_TYPE_F32, offset)
+        offset += _ggml_pad(4 * math.prod(ne))
+    with path.open("wb") as out:
+        out.write(struct.pack("<4sIQQ", GGUF_MAGIC, GGUF_VERSION, len(descriptors), len(kv_blobs)))
+        out.write(b"".join(kv_blobs))
+        out.write(directory)
+        out.write(b"\x00" * ((-out.tell()) % GGUF_DEFAULT_ALIGNMENT))
+        data_start = out.tell()
+        out.truncate(data_start + offset)
+
+
+def _emit_tinyasr_fixtures(out_dir: Path) -> None:
+    zip_langs = ["en", "ru", "uk"]
+    zip_own = ["", "ёЁ", "єЄ"]  # sample per-row own.json values (en absent)
+    zip_kvs = _tinyasr_kvs("zipformer", "tinyasr-en-ru-uk", zip_langs, _TINYASR_ZIP_HP, own_rows=zip_own)
+    zip_desc = _tinyasr_zipformer_descriptors()
+    _write_tinyasr_sparse(out_dir / "arch_tinyasr.gguf", zip_kvs, zip_desc)
+
+    # Variant with a wrong duration-head shape: metadata-only load succeeds,
+    # full weight load must reject the shape.
+    bad_desc = [
+        (name, [512, 4] if name == "joiner.duration_linear.weight" else
+               ([4] if name == "joiner.duration_linear.bias" else ne))
+        for name, ne in zip_desc
+    ]
+    _write_tinyasr_sparse(out_dir / "arch_tinyasr_bad_shape.gguf", zip_kvs, bad_desc)
+
+    # Header-only invalid metadata variants (duplicate language tag / blank id).
+    # Language row order is metadata-defined for all packs; a duplicate tag is
+    # the invalid case the generalized loader rejects.
+    _write(
+        out_dir / "arch_tinyasr_bad_languages.gguf",
+        _build_header(
+            GGUF_MAGIC,
+            _tinyasr_kvs("zipformer", "tinyasr-en-ru-uk", ["en", "ru", "ru"], _TINYASR_ZIP_HP),
+        ),
+    )
+    _write(
+        out_dir / "arch_tinyasr_bad_blank.gguf",
+        _build_header(
+            GGUF_MAGIC,
+            _tinyasr_kvs("zipformer", "tinyasr-en-ru-uk", zip_langs, _TINYASR_ZIP_HP, blank=1,
+                         own_rows=zip_own),
+        ),
+    )
+
+    zap_hp = dict(_TINYASR_ZAP_HP)
+    zap_hp["n_langs"] = 1
+    zap_kvs = _tinyasr_kvs("zapformer", "tinyasr-am", ["am"], zap_hp, own_rows=["ሀሁ"])
+    _write_tinyasr_sparse(
+        out_dir / "arch_tinyasr_zapformer.gguf",
+        zap_kvs,
+        _tinyasr_zapformer_descriptors(),
+    )
+
+    # Header-only Zapformer geometry the runtime's fixed buffers cannot hold.
+    for suffix, key, value in (
+        ("context", "context", 17),
+        ("downsampling", "output_downsampling_factor", 3),
+        ("decoder_dim", "decoder_dim", 1024),
+        ("langs", "n_langs", 17),
+    ):
+        hp = dict(zap_hp)
+        hp[key] = value
+        kvs = _tinyasr_kvs("zapformer", "tinyasr-am", ["am"], hp, own_rows=["ሀሁ"])
+        _write(out_dir / f"arch_tinyasr_bad_zap_{suffix}.gguf", _build_header(GGUF_MAGIC, kvs))
+
+
 def emit_fixtures(out_dir: Path) -> None:
     # Recognized architecture; no tokenizer payload. The Parakeet handler
     # rejects this with TRANSCRIBE_ERR_GGUF in 2B because tokenizer load
@@ -2967,6 +3457,8 @@ def emit_fixtures(out_dir: Path) -> None:
     _write(out_dir / "arch_smart_turn.gguf", _smart_turn_gguf())
     _write(out_dir / "arch_smart_turn_bad_window.gguf", _smart_turn_gguf(max_audio_samples=3000))
     _write(out_dir / "arch_sava.gguf", _sava_gguf())
+
+    _emit_tinyasr_fixtures(out_dir)
 
 
 def main(argv: list[str]) -> int:

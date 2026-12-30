@@ -66,6 +66,82 @@ split, licensed **CC-BY-4.0**.
 | `fleurs-ru.wav` | 7.92 s | `ru_ru` | 1917 |
 | `fleurs-id.wav` | 8.58 s | `id_id` | 1909 |
 
+## TinyASR oracle clips (FLEURS validation)
+
+One short utterance per FLEURS language configuration used by the 38 TinyASR
+ASR packs, fetched from the FLEURS validation (dev) split for languages
+without an existing repo clip (the eight `fleurs-<code>.wav` clips in the
+Language ID section above were reused where their config matches).
+16 kHz mono PCM16; the table below records each clip's config and FLEURS id
+(per-clip provenance JSONs are kept with local validation artifacts and are
+not committed).
+
+Source: [google/fleurs](https://huggingface.co/datasets/google/fleurs),
+validation split, licensed **CC-BY-4.0**.
+
+| file | duration | config | FLEURS id |
+| --- | ---: | --- | --- |
+| `fleurs-af.wav` | 10.08 s | `af_za` | 796 |
+| `fleurs-am.wav` | 13.68 s | `am_et` | 1524 |
+| `fleurs-ar.wav` | 8.04 s | `ar_eg` | 1610 |
+| `fleurs-as.wav` | 8.52 s | `as_in` | 10069197733036396233 |
+| `fleurs-az.wav` | 12.18 s | `az_az` | 1001164909909643102 |
+| `fleurs-be.wav` | 13.92 s | `be_by` | 10036370007862814854 |
+| `fleurs-bg.wav` | 6.54 s | `bg_bg` | 1651 |
+| `fleurs-bn.wav` | 6.60 s | `bn_in` | 10040842285215808423 |
+| `fleurs-bs.wav` | 10.80 s | `bs_ba` | 10042024963401505302 |
+| `fleurs-cs.wav` | 6.24 s | `cs_cz` | 1531 |
+| `fleurs-da.wav` | 6.72 s | `da_dk` | 1566 |
+| `fleurs-el.wav` | 8.22 s | `el_gr` | 1560 |
+| `fleurs-et.wav` | 4.98 s | `et_ee` | 1554 |
+| `fleurs-fa.wav` | 9.54 s | `fa_ir` | 10049006222377318397 |
+| `fleurs-fi.wav` | 18.12 s | `fi_fi` | 10047391616305510130 |
+| `fleurs-gu.wav` | 6.30 s | `gu_in` | 1560 |
+| `fleurs-he.wav` | 5.16 s | `he_il` | 1651 |
+| `fleurs-hi.wav` | 6.42 s | `hi_in` | 1607 |
+| `fleurs-hr.wav` | 6.36 s | `hr_hr` | 1659 |
+| `fleurs-hu.wav` | 7.80 s | `hu_hu` | 10011453964663514159 |
+| `fleurs-hy.wav` | 10.08 s | `hy_am` | 1584 |
+| `fleurs-is.wav` | 7.32 s | `is_is` | 1572 |
+| `fleurs-it.wav` | 15.84 s | `it_it` | 10017639081645832204 |
+| `fleurs-ka.wav` | 15.24 s | `ka_ge` | 1529 |
+| `fleurs-kk.wav` | 12.30 s | `kk_kz` | 1003567887281500142 |
+| `fleurs-km.wav` | 9.54 s | `km_kh` | 1621 |
+| `fleurs-kn.wav` | 8.64 s | `kn_in` | 1530 |
+| `fleurs-ko.wav` | 4.68 s | `ko_kr` | 1648 |
+| `fleurs-ku.wav` | 7.32 s | `ckb_iq` | 1570 |
+| `fleurs-ky.wav` | 5.82 s | `ky_kg` | 10008952308856727947 |
+| `fleurs-lo.wav` | 4.32 s | `lo_la` | 1582 |
+| `fleurs-lt.wav` | 8.82 s | `lt_lt` | 1510 |
+| `fleurs-lv.wav` | 10.38 s | `lv_lv` | 1540 |
+| `fleurs-mk.wav` | 7.44 s | `mk_mk` | 1599 |
+| `fleurs-ml.wav` | 20.76 s | `ml_in` | 10132261924607763748 |
+| `fleurs-mn.wav` | 5.82 s | `mn_mn` | 1543 |
+| `fleurs-mr.wav` | 15.30 s | `mr_in` | 10020154943353133064 |
+| `fleurs-ms.wav` | 5.64 s | `ms_my` | 1582 |
+| `fleurs-my.wav` | 21.60 s | `my_mm` | 10031156686197511771 |
+| `fleurs-nl.wav` | 10.92 s | `nl_nl` | 1542 |
+| `fleurs-no.wav` | 4.68 s | `nb_no` | 1543 |
+| `fleurs-or.wav` | 7.86 s | `or_in` | 1609 |
+| `fleurs-pa.wav` | 4.38 s | `pa_in` | 1577 |
+| `fleurs-pl.wav` | 4.26 s | `pl_pl` | 1636 |
+| `fleurs-pt.wav` | 6.66 s | `pt_br` | 1578 |
+| `fleurs-ro.wav` | 6.24 s | `ro_ro` | 1598 |
+| `fleurs-sk.wav` | 6.84 s | `sk_sk` | 1642 |
+| `fleurs-sl.wav` | 5.46 s | `sl_si` | 1552 |
+| `fleurs-sr.wav` | 4.74 s | `sr_rs` | 1652 |
+| `fleurs-sv.wav` | 9.18 s | `sv_se` | 1574 |
+| `fleurs-ta.wav` | 6.18 s | `ta_in` | 1531 |
+| `fleurs-te.wav` | 3.84 s | `te_in` | 1577 |
+| `fleurs-tg.wav` | 6.48 s | `tg_tj` | 1612 |
+| `fleurs-th.wav` | 8.22 s | `th_th` | 10039824435567831360 |
+| `fleurs-tr.wav` | 9.06 s | `tr_tr` | 1578 |
+| `fleurs-uk.wav` | 6.30 s | `uk_ua` | 1560 |
+| `fleurs-ur.wav` | 6.72 s | `ur_pk` | 1657 |
+| `fleurs-uz.wav` | 3.12 s | `uz_uz` | 1554 |
+| `fleurs-vi.wav` | 8.52 s | `vi_vn` | 1578 |
+| `fleurs-yue.wav` | 4.92 s | `yue_hant_hk` | 1545 |
+
 ## Turn detection clips (Smart Turn v3.2 test set)
 
 Fixtures for the smart_turn (TURN) family's golden manifest

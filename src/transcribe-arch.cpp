@@ -75,6 +75,10 @@ namespace gigaam {
 extern const Arch arch;
 }
 
+namespace tinyasr {
+extern const Arch arch;
+}
+
 namespace granite {
 extern const Arch arch;
 }
@@ -133,7 +137,7 @@ const Arch * find_arch(const char * name) {
         &granite5_ctc::arch, &ecapa_tdnn::arch,
         &silero_vad::arch,   &smart_turn::arch,
         &sava::arch,         &nemotron3_diar::arch,
-        &cohere_v2::arch,
+        &cohere_v2::arch,    &tinyasr::arch,
     };
     constexpr size_t k_n = sizeof(k_archs) / sizeof(k_archs[0]);
 
