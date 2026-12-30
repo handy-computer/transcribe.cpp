@@ -347,11 +347,9 @@ publication benchmarks/ship docs remain future work.
   in-tree GigaAM Zapformer encoder as a structural ggml reference (MIT).
 - **AI disclosure:** intake, reference adapter, oracle dumps, converter, C++
   runtime/tests, fixtures, docs and validation logs were produced with AI
-  coding-agent assistance. Human review and maintainer sign-off are
-  required before any commit, PR, upload or publication. No commits, pushes,
-  PRs, public comments or uploads were made; all changes remain uncommitted.
-  No numbers here are fabricated; only commands actually run and outputs
-  observed are recorded.
+  coding-agent assistance. Human review and maintainer sign-off are still
+  pending. No numbers here are fabricated; only commands actually run and
+  outputs observed are recorded.
 - **Runtime constraints:** CPU-only in v1. `load_weights()` rejects any
   non-CPU primary backend (`TRANSCRIBE_ERR_BACKEND`, log `tinyasr: CPU device
   required`) because the predictor/joiner read host F32 weights; no
