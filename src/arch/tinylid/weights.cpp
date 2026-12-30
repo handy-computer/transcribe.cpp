@@ -1,4 +1,9 @@
 // arch/tinylid/weights.cpp - read_hparams + build_weights.
+//
+// Ported from TinyASR's TinyLID implementation
+// (https://github.com/dkaraush/tinyasr, Apache-2.0, pinned commit
+// c2e03f26442ab2e4b9e14c3919a85eede2f86d84). The upstream TinyASR sources
+// were also consulted while porting; this is not a clean-room implementation.
 
 #include "ggml.h"
 #include "gguf.h"
@@ -119,10 +124,7 @@ transcribe_status build_weights(ggml_context * ctx_meta, const HParams & hp, Wei
     }
     const int64_t d      = hp.d_model;
     const int64_t n_mels = hp.mel_n_mels;
-    const int64_t n_freq = hp.n_freq();
     const int64_t n_lab  = hp.n_labels;
-
-    GET_F32(w.mel_filters, "frontend.mel_filterbank", n_freq, n_mels);
 
     GET_CONV(w.conv1_w, "enc.conv.0.weight", 3, n_mels, d);
     GET_F32(w.conv1_b, "enc.conv.0.bias", d);

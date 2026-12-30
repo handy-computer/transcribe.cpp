@@ -1,6 +1,11 @@
 // arch/tinylid/tinylid.h - TinyLID spoken-language identification family
 // (Whisper-tiny encoder + attention pooling + linear head, LANGID role).
 //
+// Ported from TinyASR's TinyLID implementation
+// (https://github.com/dkaraush/tinyasr, Apache-2.0, pinned commit
+// c2e03f26442ab2e4b9e14c3919a85eede2f86d84). The upstream TinyASR sources
+// were also consulted while porting; this is not a clean-room implementation.
+//
 // INTERNAL to src/arch/tinylid/.
 
 #pragma once
@@ -67,8 +72,6 @@ struct LayerWeights {
 };
 
 struct Weights {
-    ggml_tensor * mel_filters = nullptr;
-
     ggml_tensor * conv1_w = nullptr;  // ne=[3, n_mels, d_model]
     ggml_tensor * conv1_b = nullptr;
     ggml_tensor * conv2_w = nullptr;  // ne=[3, d_model, d_model]

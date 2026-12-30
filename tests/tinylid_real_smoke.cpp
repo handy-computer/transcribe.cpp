@@ -7,6 +7,7 @@
 #include "wav.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,12 +82,19 @@ int main() {
     CHECK(transcribe_langid_label_index(m, "es") >= 0);
     CHECK(transcribe_langid_label_index(m, "fr") >= 0);
     CHECK(transcribe_langid_label_index(m, "nl") >= 0);
-    // Aliases for codes spelled differently across families.
-    CHECK(transcribe_langid_label_index(m, "ckb") == transcribe_langid_label_index(m, "ku-Sorani"));
-    CHECK(transcribe_langid_label_index(m, "kmr") == transcribe_langid_label_index(m, "ku-Kurmanji"));
-    CHECK(transcribe_langid_label_index(m, "nb") == transcribe_langid_label_index(m, "no"));
-    CHECK(transcribe_langid_label_index(m, "fil") == transcribe_langid_label_index(m, "tl"));
-    CHECK(transcribe_langid_label_index(m, "iw") == transcribe_langid_label_index(m, "he"));
+    // Aliases for codes spelled differently across families. Check both
+    // sides resolve to a real label so a broken alias table cannot pass as
+    // (-1 == -1).
+    const int32_t ckb = transcribe_langid_label_index(m, "ckb");
+    const int32_t kmr = transcribe_langid_label_index(m, "kmr");
+    const int32_t nb  = transcribe_langid_label_index(m, "nb");
+    const int32_t fil = transcribe_langid_label_index(m, "fil");
+    const int32_t iw  = transcribe_langid_label_index(m, "iw");
+    CHECK(ckb >= 0 && ckb == transcribe_langid_label_index(m, "ku-Sorani"));
+    CHECK(kmr >= 0 && kmr == transcribe_langid_label_index(m, "ku-Kurmanji"));
+    CHECK(nb >= 0 && nb == transcribe_langid_label_index(m, "no"));
+    CHECK(fil >= 0 && fil == transcribe_langid_label_index(m, "tl"));
+    CHECK(iw >= 0 && iw == transcribe_langid_label_index(m, "he"));
 
     transcribe_langid_session_params sp;
     transcribe_langid_session_params_init(&sp);
@@ -98,6 +106,11 @@ int main() {
         { "fleurs-es.wav", "es" },
         { "fleurs-fr.wav", "fr" },
         { "fleurs-de.wav", "de" },
+        // Held-out clips outside the FLEURS golden set.
+        { "jfk.wav",       "en" },
+        { "german.wav",    "de" },
+        { "ja.wav",        "ja" },
+        { "ru.wav",        "ru" },
     };
     for (const auto & c : cases) {
         std::vector<float> pcm;

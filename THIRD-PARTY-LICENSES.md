@@ -24,6 +24,13 @@ pinned artifact handling and F32 conversion. Its license text is
 It is not linked into native binaries. Model-weight attribution and licenses
 are separate; see [`docs/models/phonon-2.md`](docs/models/phonon-2.md).
 
+The TinyLID family in `src/arch/tinylid/` is ported from the author's TinyASR
+TinyLID runtime (https://github.com/dkaraush/tinyasr, Apache-2.0, pinned
+commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`). The upstream TinyASR
+sources were also consulted while porting, so this port is not a clean-room
+implementation. The TinyLID model weights (`models/tinylid.bin.gz` in
+`TelegramMessenger/TinyASR`) are Apache-2.0 at the pinned revision.
+
 ---
 
 ## ggml

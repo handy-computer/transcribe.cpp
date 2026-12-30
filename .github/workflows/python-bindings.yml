@@ -32,6 +32,9 @@ on:
       - "scripts/convert-gigaam-v4.py"
       - "scripts/dump_reference_gigaam_v4_hf.py"
       - "scripts/test_gigaam_v4.py"
+      - "scripts/convert-tinylid.py"
+      - "scripts/test_convert_tinylid.py"
+      - "scripts/dump_reference_tinylid_author.py"
       - "tests/**"
       - "ggml/**"
       - "CMakeLists.txt"
@@ -50,6 +53,9 @@ on:
       - "scripts/convert-gigaam-v4.py"
       - "scripts/dump_reference_gigaam_v4_hf.py"
       - "scripts/test_gigaam_v4.py"
+      - "scripts/convert-tinylid.py"
+      - "scripts/test_convert_tinylid.py"
+      - "scripts/dump_reference_tinylid_author.py"
       - "tests/**"
       - "ggml/**"
       - "CMakeLists.txt"
@@ -102,6 +108,8 @@ jobs:
         run: uv run scripts/test_convert_gigaam.py
       - name: GigaAM-v4 source pin, converter and dumper
         run: uv run scripts/test_gigaam_v4.py
+      - name: TinyLID converter parsing, dequantization and aliases
+        run: uv run scripts/test_convert_tinylid.py
 
   python-shared:
     runs-on: blacksmith-2vcpu-ubuntu-2404

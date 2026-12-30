@@ -31,7 +31,9 @@ Surprises worth feeding back into the docs and tooling.
   `t_enc` rows before slicing; the post-norm `enc.norm.out` is the matching
   `valid`-row tensor. Drift is dominated by the C++ F64 mixed-radix mel FFT
   vs the author F32 FFT and accumulation order; top-1 matches on all eight
-  FLEURS clips.
+  FLEURS clips. Layer-2/norm-out absolute drift (max ~4.8) is amplified by
+  outlier activations and is not fully isolated yet; tolerances remain
+  pending human sign-off.
 - **LANGID role differences.** The role masks logits to the allowed set and
   applies a softmax; upstream `restrict()` can transfer a language's
   probability to a sister language, which is intentionally not reproduced.

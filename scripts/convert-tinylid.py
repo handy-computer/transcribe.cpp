@@ -9,10 +9,10 @@ quantization belongs to tools/transcribe-quantize.
 
 Usage:
 
-    uv run --project scripts/envs/tinyasr scripts/convert-tinylid.py \
+    uv run --project scripts/envs/tinylid scripts/convert-tinylid.py \
       /path/to/tinylid.bin --variant tinylid
 
-    uv run --project scripts/envs/tinyasr scripts/convert-tinylid.py \
+    uv run --project scripts/envs/tinylid scripts/convert-tinylid.py \
       TelegramMessenger/TinyASR --variant tinylid
 """
 

@@ -1,5 +1,10 @@
 // arch/tinylid/model.cpp - TinyLID family handler (LANGID role):
 // load, forward pass, and the LANGID ops table.
+//
+// Ported from TinyASR's TinyLID implementation
+// (https://github.com/dkaraush/tinyasr, Apache-2.0, pinned commit
+// c2e03f26442ab2e4b9e14c3919a85eede2f86d84). The upstream TinyASR sources
+// were also consulted while porting; this is not a clean-room implementation.
 
 #include "conformer/conformer.h"
 #include "ggml-backend.h"

@@ -12,7 +12,7 @@
     "",
     "DRIFT SOURCES",
     "- Frontend FFT precision: the author uses F32 twiddles/power while C++ uses an F64 mixed-radix FFT; mel max drift is ~1.8e-5.",
-    "- Activation differences amplify through the four pre-LN layers: the author's fast polynomial GELU approximation differs from ggml's ggml_gelu_erf, and fp32 accumulation order differs. Large outlier activations in layer 2 (values up to ~58) make absolute max drift large (observed ~4.8), while mean drift stays ~0.02.",
+    "- Activation differences amplify through the four pre-LN layers: the author uses an Abramowitz-Stegun erf approximation and SIMD FMA accumulation, while C++ uses ggml_gelu_erf and ggml's CPU accumulation order. Large outlier activations in layer 2 (values up to ~58) make absolute max drift large (observed ~4.8), while mean drift stays ~0.02. The exact source of the layer-2 amplification is not yet isolated; top-1 matches the author runtime on all eight committed FLEURS clips.",
     "- The top-1 label matches the author runtime on all eight committed FLEURS clips (en, de, fr, es, ja, zh, ru, id).",
     "",
     "Sign-off: pending human review (Stage 4 Step 5)."

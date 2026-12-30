@@ -1,6 +1,7 @@
 # TinyLID (language ID)
 
-Status: supported (LANGID role). Ported from TinyASR's `tinylid` model
+Status: implemented (LANGID role); tolerance sign-off pending human review.
+Ported from TinyASR's `tinylid` model
 (`dkaraush/tinyasr` `c2e03f26`, `TelegramMessenger/TinyASR` revision
 `0b8ad96c`).
 
@@ -69,7 +70,7 @@ Label aliases: `ckb=ku-Sorani`, `kmr=ku-Kurmanji`, `nb=no`, `fil=tl`,
 Conversion (F32 reference; quantize afterwards):
 
 ```bash
-uv run --project scripts/envs/tinyasr scripts/convert-tinylid.py \
+uv run --project scripts/envs/tinylid scripts/convert-tinylid.py \
   /path/to/tinylid.bin --out models/tinylid/tinylid-F32.gguf
 build/bin/transcribe-quantize models/tinylid/tinylid-F32.gguf \
   models/tinylid/tinylid-Q8_0.gguf --quant Q8_0
@@ -91,6 +92,7 @@ Tests:
 build/bin/transcribe_tinylid_smoke
 TRANSCRIBE_TINYLID_GGUF=$PWD/models/tinylid/tinylid-F32.gguf \
   build/bin/transcribe_tinylid_real_smoke
+uv run scripts/test_convert_tinylid.py
 ```
 
 Numerical validation against the author Rust runtime (all eight committed
@@ -104,7 +106,7 @@ uv run scripts/validate.py all --family tinylid --variant tinylid
 
 | Capability | Mode | Command / test | Expected observable | Target | Status |
 |------------|------|----------------|---------------------|--------|--------|
-| Language ID | open set | `transcribe-cli -m models/tinylid/tinylid-F32.gguf samples/fleurs-*.wav` | top-1 en/es/fr/de on the committed FLEURS clips | MUST PASS | PASS — F32 top-1 matches the Rust reference on en/es/fr/de; p within ~0.003 |
+| Language ID | open set | `transcribe-cli -m models/tinylid/tinylid-F32.gguf samples/fleurs-*.wav` | top-1 en/es/fr/de on the committed FLEURS clips | MUST PASS | PASS — F32 top-1 matches the Rust reference on en/es/fr/de; p within ~0.003; held-out jfk/german/ja/ru clips also match in `transcribe_tinylid_real_smoke` |
 | Language ID | allowed set | `transcribe_tinylid_real_smoke` (`en,es,fr,nl` on `fleurs-en.wav`) | `en`, 4 candidates, high `allowed_mass` | MUST PASS | PASS |
 | Alias table | labels | `transcribe_tinylid_real_smoke` | `ckb/kmr/nb/fil/iw` resolve to their model codes | MUST PASS | PASS |
 | Determinism / threads | CPU | `transcribe_tinylid_smoke` | same ranking and logits within 1e-4 across 1 and 4 threads | MUST PASS | PASS |
