@@ -181,7 +181,7 @@ struct transcribe_model {
     // The generic source-language gate: true when `lang` is advertised in
     // caps.languages or is one of the family's aliases, and always when
     // the model advertises no languages (the gate is inert then).
-    bool accepts_language(const char * lang) const;
+    virtual bool accepts_language(const char * lang) const;
 
   private:
     // Backing storage for the languages chain. Kept private so the only

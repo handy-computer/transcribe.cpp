@@ -653,7 +653,17 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_silero_vad_misaligned.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_smart_turn.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_smart_turn_bad_window.gguf
-    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_sava.gguf)
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_sava.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer_q8.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer_bad_rel_pos.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer_bad_bias.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer_bad_out_ds.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer_bad_ds.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_even_kernel.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_layers.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_other_family.gguf)
 
 find_program(TRANSCRIBE_UV uv)
 
@@ -904,6 +914,25 @@ if(TRANSCRIBE_UV)
 
     add_test(NAME transcribe_parakeet_smoke COMMAND transcribe_parakeet_smoke)
     set_tests_properties(transcribe_parakeet_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+endif()
+
+# -----------------------------------------------------------------------------
+# TinyASR synthetic fixture smoke
+# -----------------------------------------------------------------------------
+
+if(TRANSCRIBE_UV)
+    add_executable(transcribe_tinyasr_smoke
+        tinyasr_smoke.cpp)
+    target_link_libraries(transcribe_tinyasr_smoke PRIVATE transcribe ggml)
+    target_include_directories(transcribe_tinyasr_smoke PRIVATE
+        ${CMAKE_SOURCE_DIR}/src)
+    target_compile_definitions(transcribe_tinyasr_smoke PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_tinyasr_smoke)
+    add_dependencies(transcribe_tinyasr_smoke fixtures)
+    add_test(NAME transcribe_tinyasr_smoke COMMAND transcribe_tinyasr_smoke)
+    set_tests_properties(transcribe_tinyasr_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
 endif()
 
@@ -1805,6 +1834,21 @@ transcribe_apply_warnings(transcribe_debug_dump_unit)
 add_test(NAME transcribe_debug_dump_unit
     COMMAND transcribe_debug_dump_unit)
 
+# TinyASR text cleanup: first-letter capitalization, quote removal, and
+# dropping punctuation-only results.
+add_executable(transcribe_tinyasr_text_unit
+    tinyasr_text_unit.cpp)
+
+target_link_libraries(transcribe_tinyasr_text_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_tinyasr_text_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_tinyasr_text_unit)
+
+add_test(NAME transcribe_tinyasr_text_unit
+    COMMAND transcribe_tinyasr_text_unit)
+
 # -----------------------------------------------------------------------------
 # Mel frontend unit tests (precomputed window + filterbank)
 # -----------------------------------------------------------------------------
@@ -1973,4 +2017,31 @@ if(TRANSCRIBE_BUILD_EXAMPLES)
                 -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-langid-smoke
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_langid_smoke.cmake)
     endif()
+endif()
+
+# TinyASR real-model structural and public-ABI transcript smokes.
+# Gated on TRANSCRIBE_TINYASR_GGUF at runtime (exit 77 when unset).
+if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
+    add_executable(transcribe_tinyasr_real_smoke
+        tinyasr_real_smoke.cpp)
+    target_link_libraries(transcribe_tinyasr_real_smoke PRIVATE transcribe ggml)
+    target_include_directories(transcribe_tinyasr_real_smoke PRIVATE
+        ${CMAKE_SOURCE_DIR}/src)
+    transcribe_apply_warnings(transcribe_tinyasr_real_smoke)
+    add_test(NAME transcribe_tinyasr_real_smoke
+        COMMAND transcribe_tinyasr_real_smoke)
+    set_tests_properties(transcribe_tinyasr_real_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
+    add_executable(transcribe_tinyasr_e2e_smoke
+        tinyasr_e2e_smoke.cpp)
+    target_link_libraries(transcribe_tinyasr_e2e_smoke
+        PRIVATE transcribe transcribe-common-example)
+    target_compile_definitions(transcribe_tinyasr_e2e_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_tinyasr_e2e_smoke)
+    add_test(NAME transcribe_tinyasr_e2e_smoke
+        COMMAND transcribe_tinyasr_e2e_smoke)
+    set_tests_properties(transcribe_tinyasr_e2e_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
 endif()

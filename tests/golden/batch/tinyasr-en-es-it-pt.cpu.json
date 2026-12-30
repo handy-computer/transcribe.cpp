@@ -1,0 +1,12 @@
+{
+  "model": "models/tinyasr-en-es-it-pt/tinyasr-en-es-it-pt-F32.gguf",
+  "backend": "cpu",
+  "language": "en",
+  "texts": {
+    "samples/jfk.wav": "And so, my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.",
+    "samples/fleurs-en.wav": "However, due to the slow communication channels, styles in the West could lag behind by 25 to 30 years.",
+    "samples/wer/fleurs-en/fleurs-en-1003119935936341070.wav": "However, due to the slow communication channels, styles in the West could lag behind by 25 to 30 years.",
+    "samples/wer/fleurs-en/fleurs-en-10052240106321793346.wav": "All nouns alongside the world say for you always begin with a capital letter, even in the middle of a sentence.",
+    "samples/wer/fleurs-en/fleurs-en-10167324587744183095.wav": "To the north and within Easy Reach is a romantic and fascinating town of Centra in which was made famous to foreigners after a glowing account of its splendereous recorded by Lord Byron."
+  }
+}

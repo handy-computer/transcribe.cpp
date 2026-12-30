@@ -32,6 +32,8 @@ on:
       - "scripts/convert-gigaam-v4.py"
       - "scripts/dump_reference_gigaam_v4_hf.py"
       - "scripts/test_gigaam_v4.py"
+      - "scripts/convert-tinyasr.py"
+      - "scripts/test_convert_tinyasr.py"
       - "tests/**"
       - "ggml/**"
       - "CMakeLists.txt"
@@ -50,6 +52,8 @@ on:
       - "scripts/convert-gigaam-v4.py"
       - "scripts/dump_reference_gigaam_v4_hf.py"
       - "scripts/test_gigaam_v4.py"
+      - "scripts/convert-tinyasr.py"
+      - "scripts/test_convert_tinyasr.py"
       - "tests/**"
       - "ggml/**"
       - "CMakeLists.txt"
@@ -102,6 +106,8 @@ jobs:
         run: uv run scripts/test_convert_gigaam.py
       - name: GigaAM-v4 source pin, converter and dumper
         run: uv run scripts/test_gigaam_v4.py
+      - name: TinyASR converter mapping and config flattening
+        run: uv run scripts/test_convert_tinyasr.py
 
   python-shared:
     runs-on: blacksmith-2vcpu-ubuntu-2404

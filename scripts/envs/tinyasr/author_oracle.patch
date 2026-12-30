@@ -1,0 +1,248 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 23592e8..03aac17 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -24,3 +24,5 @@ opt-level = 3
+ lto = "thin"
+ codegen-units = 1
+ panic = "abort"
++
++[workspace]
+diff --git a/examples/dump.rs b/examples/dump.rs
+new file mode 100644
+index 0000000..2298945
+--- /dev/null
++++ b/examples/dump.rs
+@@ -0,0 +1,35 @@
++use std::env;
++use tinyasr::model::Model;
++use tinyasr::text;
++
++fn main() {
++    let a: Vec<String> = env::args().collect();
++    if a.len() < 6 {
++        eprintln!("usage: dump <model.tzf> <pcm.f32> <samples> <out-dir|-> <lang> [beam]");
++        std::process::exit(2);
++    }
++    let mut model = Model::from_file(std::path::Path::new(&a[1])).expect("load model");
++    let raw = std::fs::read(&a[2]).expect("read pcm");
++    let pcm: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
++    let n: usize = a[3].parse().unwrap();
++    let out = &a[4];
++    let debug = out != "-";
++    let lang = a[5].parse().unwrap();
++    let beam: usize = a.get(6).and_then(|s| s.parse().ok()).unwrap_or(4);
++    if debug {
++        std::fs::create_dir_all(out).expect("mkdir out");
++        model.set_debug_dump_dir(Some(out));
++    }
++    let (enc, te) = model.encode_audio(&pcm[..n.min(pcm.len())], lang).expect("encode");
++    let toks = model.search(&enc, te, lang, beam, true, None);
++    let ws = text::balance_quotes(text::words(&model.pieces, &toks, 0.0));
++    let text = ws.iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" ");
++    if debug {
++        std::fs::write(std::path::Path::new(out).join("transcript.txt"), &text).expect("write transcript");
++    } else {
++        println!("TEXT\t{}", text);
++    }
++    for t in &toks {
++        println!("{}\t{}\t{}", t.frame, t.id, t.logp);
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 1928d30..f1acca1 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -44,10 +44,10 @@ extern crate alloc;
+ 
+ mod compat;
+ mod context;
+-mod fbank;
++pub mod fbank;
+ mod kernels;
+ pub mod lid;
+-mod model;
++pub mod model;
+ #[cfg(feature = "c-api")]
+ mod ffi;
+ mod file;
+@@ -58,7 +58,7 @@ mod onnx;
+ mod par;
+ mod pool;
+ mod session;
+-mod text;
++pub mod text;
+ mod tinypar;
+ mod vad;
+ mod zapformer;
+diff --git a/src/model.rs b/src/model.rs
+index d9b2588..0babf4f 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1350,6 +1350,8 @@ pub struct Model {
+     /// "vad_off" text settings; default 0.5 / 0.35).
+     pub vad_on: f32,
+     pub vad_off: f32,
++    #[cfg(feature = "std")]
++    debug_dir: Option<String>,
+ }
+ 
+ /// A language of the model: its code and how its text is written, all from the model file (TZF3: "lang.K" = code,
+@@ -1788,9 +1790,30 @@ impl Model {
+             langs,
+             vad_on,
+             vad_off,
++            #[cfg(feature = "std")]
++            debug_dir: None,
+         })
+     }
+ 
++    /// Set the directory for reference tensor dumps (debug builds only).
++    #[cfg(feature = "std")]
++    pub fn set_debug_dump_dir(&mut self, dir: Option<&str>) {
++        self.debug_dir = dir.map(|s| s.to_string());
++        if let Some(z) = self.zap.as_mut() {
++            z.set_debug_dump_dir(dir);
++        }
++    }
++
++    #[cfg(feature = "std")]
++    fn debug_dump(&self, name: &str, data: &[f32], shape: &[usize]) {
++        let Some(dir) = &self.debug_dir else { return };
++        let base = std::path::Path::new(dir);
++        let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
++        std::fs::write(base.join(alloc::format!("{name}.f32")), &bytes).expect("write debug tensor");
++        let shape_text = shape.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(",");
++        std::fs::write(base.join(alloc::format!("{name}.shape")), shape_text).expect("write debug shape");
++    }
++
+     /// Stacks + output combination: x (t x dim0) at 50 Hz -> (ceil(t / 2) x 512) at 25 Hz.
+     fn encode(&self, x: Vec<f32>, t: usize, mut states: Option<&mut [Vec<LayerState>]>, masked: &[bool]) -> (Vec<f32>, usize) {
+         let mut outs: Vec<Vec<f32>> = Vec::new();
+@@ -1810,6 +1833,7 @@ impl Model {
+             }
+             let ls = states.as_deref_mut().map(|all| &mut all[s][..]);
+             st.forward(&mut cur, t, ls, left, masked, self.pos_dim);
++            self.debug_dump(&alloc::format!("enc.stage.{}.out", s), &cur, &[t, st.dim]);
+             outs.push(copy(&cur));
+         }
+         // full-dim output: the last stack, then the extra channels of earlier, wider stacks
+@@ -1833,6 +1857,7 @@ impl Model {
+             }
+         }
+         let r = downsample(&full, t, od, &self.out_down);
++        self.debug_dump("enc.out", &r.0, &[r.1, od]);
+         give(full);
+         give(cur);
+         outs.into_iter().for_each(give);
+@@ -1842,7 +1867,14 @@ impl Model {
+     /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
+     pub fn encode_full(&self, feats: &[f32], t: usize, lang: usize) -> (Vec<f32>, usize) {
+         if let Some(z) = &self.zap {
+-            return z.encode(feats, t, &self.lang_vec[lang], 0, 0);
++            let out = z.encode(feats, t, &self.lang_vec[lang], 0, 0);
++            #[cfg(feature = "std")]
++            if self.debug_dir.is_some() {
++                let ep = self.joiner.enc.apply(&out.0, out.1);
++                let jd = ep.len() / out.1.max(1);
++                self.debug_dump("enc.projected", &ep, &[out.1, jd]);
++            }
++            return out;
+         }
+         let Some(emb) = &self.embed else {
+             return (Vec::new(), 0);
+@@ -1855,9 +1887,18 @@ impl Model {
+             drop(rows);
+             (emb.finish(&x, tc), tc)
+         };
++        self.debug_dump("enc.mel.in", feats, &[t, crate::fbank::BINS]);
++        self.debug_dump("enc.subsample.out", &e, &[tc, self.stacks[0].dim]);
+         let lv = &self.lang_vec[lang];
+         e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
+-        self.encode(e, tc, None, &[])
++        let (enc, te) = self.encode(e, tc, None, &[]);
++        #[cfg(feature = "std")]
++        if self.debug_dir.is_some() {
++            let ep = self.joiner.enc.apply(&enc, te);
++            let jd = ep.len() / te.max(1);
++            self.debug_dump("enc.projected", &ep, &[te, jd]);
++        }
++        (enc, te)
+     }
+ 
+     fn decoder_out(&self, ctx: &[u32], h: &[f32], lang: usize) -> Vec<f32> {
+diff --git a/src/zapformer.rs b/src/zapformer.rs
+index 7a54c72..dd7b65c 100644
+--- a/src/zapformer.rs
++++ b/src/zapformer.rs
+@@ -735,6 +735,8 @@ pub struct ZapEncoder {
+     pub enc_dim: usize,
+     ds_max: usize,
+     out_ds: usize,
++    #[cfg(feature = "std")]
++    debug_dir: Option<alloc::string::String>,
+ }
+ 
+ impl ZapEncoder {
+@@ -819,7 +821,32 @@ impl ZapEncoder {
+         let out_norm = RmsNorm::load(w, "encoder.out_norm")?;
+         let embed = ZapEmbed::load(w, d0)?;
+ 
+-        Ok(Self { embed, stacks, out_norm, d0, enc_dim, ds_max, out_ds })
++        Ok(Self {
++            embed,
++            stacks,
++            out_norm,
++            d0,
++            enc_dim,
++            ds_max,
++            out_ds,
++            #[cfg(feature = "std")]
++            debug_dir: None,
++        })
++    }
++
++    #[cfg(feature = "std")]
++    pub fn set_debug_dump_dir(&mut self, dir: Option<&str>) {
++        self.debug_dir = dir.map(|s| s.to_string());
++    }
++
++    #[cfg(feature = "std")]
++    fn debug_dump(&self, name: &str, data: &[f32], shape: &[usize]) {
++        let Some(dir) = &self.debug_dir else { return };
++        let base = std::path::Path::new(dir);
++        let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
++        std::fs::write(base.join(alloc::format!("{name}.f32")), &bytes).expect("write debug tensor");
++        let shape_text = shape.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(",");
++        std::fs::write(base.join(alloc::format!("{name}.shape")), shape_text).expect("write debug shape");
+     }
+ 
+     /// Encode fbank features `(t x 80)` -> `(t_out x enc_dim)`.
+@@ -832,6 +859,8 @@ impl ZapEncoder {
+         if tc == 0 {
+             return (Vec::new(), 0);
+         }
++        self.debug_dump("enc.mel.in", feats, &[t, 80]);
++        self.debug_dump("enc.subsample.out", &e, &[tc, self.d0]);
+         let d0 = self.d0;
+         e.chunks_exact_mut(d0).for_each(|r| add(r, lang_vec));
+ 
+@@ -846,8 +875,9 @@ impl ZapEncoder {
+         }
+ 
+         let left_chunks = if chunk_size > 0 { left_frames / chunk_size } else { 0 };
+-        for st in &self.stacks {
++        for (s, st) in self.stacks.iter().enumerate() {
+             st.forward(&mut e, t_pad, d0, chunk_size, left_chunks);
++            self.debug_dump(&alloc::format!("enc.stage.{s}.out"), &e, &[t_pad, d0]);
+         }
+ 
+         // Output downsample_by(out_ds) + truncate to ceil(tc / out_ds) + out_norm
+@@ -855,6 +885,7 @@ impl ZapEncoder {
+         let enc_dim = self.enc_dim;
+         e.truncate(t_out * enc_dim);
+         self.out_norm.apply(&mut e, enc_dim);
++        self.debug_dump("enc.out", &e, &[t_out, enc_dim]);
+         (e, t_out)
+     }
+ }

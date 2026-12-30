@@ -59,8 +59,41 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
     // Whisper use the llama.cpp-style dec.token_embd.weight. head.bias
     // stays in Norm (it's a 1D per-logit offset after the matmul; loader
     // requires F32).
-    if (name == "dec.embed.token.weight" || name == "dec.token_embd.weight") {
+    if (name == "dec.embed.token.weight" || name == "dec.token_embd.weight" || name == "decoder.embedding.weight" ||
+        name == "joiner.output_linear.weight") {
         return Bucket::Embed;
+    }
+
+    // TinyASR: bypass scales, chunkwise edge scales, norm log-scales, relative
+    // position projections and the language embedding are read into host F32
+    // constants or multiplied directly into F32 activations, not passed to
+    // ggml_mul_mat. Its decoder token embedding and joiner output head take the
+    // Embed bump; its conv modules and ConvNeXt depthwise kernel are
+    // non-block-quantizable conv tensors (kept F32/F16).
+    if (ends_with(name, ".bypass_scale") || ends_with(name, ".chunkwise_conv_scale") || ends_with(name, ".log_scale") ||
+        ends_with(name, ".self_attn_weights.linear_pos.weight") || name == "lang_embed.weight" ||
+        ends_with(name, ".conv2_gate.g") || ends_with(name, ".lstm_gate_m.g")) {
+        return Bucket::Norm;
+    }
+    // TinyASR Zapformer: rel_pos is transposed before ggml_mul_mat (block
+    // quants cannot be transposed), weighted_mean and the norm/ballast scalars
+    // are read into host F32 constants, and lang_dec is the decoder language
+    // table. All stay F32 so quantized packs build and run.
+    if (name == "lang_dec.weight" ||
+        (starts_with(name, "encoder.") &&
+         (ends_with(name, ".self_attn.rel_pos.weight") || ends_with(name, ".weighted_mean.weights") ||
+          ends_with(name, ".norm.scale") || ends_with(name, ".norm.eps") || ends_with(name, ".norm.offset") ||
+          ends_with(name, ".out_norm.scale") || ends_with(name, ".out_norm.eps") ||
+          ends_with(name, ".norm.ballast_rms") || ends_with(name, ".norm.ballast_frames") ||
+          ends_with(name, ".in_norm.scale") || ends_with(name, ".in_norm.eps") || ends_with(name, ".residual_scales") ||
+          ends_with(name, ".input_scale")))) {
+        return Bucket::Norm;
+    }
+    if (starts_with(name, "encoder_embed.convnext.depthwise_conv.weight") ||
+        (contains(name, ".conv_module") &&
+         (ends_with(name, ".causal_conv.weight") || ends_with(name, ".chunkwise_conv.weight") ||
+          ends_with(name, ".depthwise_conv.weight")))) {
+        return Bucket::Conv;
     }
 
     // Cohere Transcribe 2.0 (cohere_v2): the word-timestamp heads, the CTC

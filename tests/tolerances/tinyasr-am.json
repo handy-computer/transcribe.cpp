@@ -1,0 +1,74 @@
+{
+  "_comment": [
+    "TinyASR Zapformer TDT per-tensor tolerances for compare_tensors.py.",
+    "",
+    "CORRECTNESS REGIME",
+    "- Reference: dkaraush/tinyasr @ c2e03f26442ab2e4b9e14c3919a85eede2f86d84, author Rust runtime on original FP32 checkpoint tensors in a TZF3 container (Zapformer proj weights carry export_tzf_zapformer.py's full_dim**-0.5/0.3 fold), whole clip, beam=4. Dumper: scripts/dump_reference_tinyasr_author.py.",
+    "- C++: ggml CPU f32 compute, weights stored as F32 in tinyasr-am-F32.gguf; --backend cpu --threads 1.",
+    "- Frontend: production C++ Povey fbank; reference author Fbank.",
+    "",
+    "ENTRY SOURCING",
+    "- Finalized from observed CPU/f32 drift with the same recipe as tests/tolerances/tinyasr.json: max(1.5*observed, 1e-4*p99_ref, 1e-6) for max; max(1.5*observed, 1e-5*rms_ref, 1e-6) for mean.",
+    "",
+    "DRIFT SOURCES",
+    "- Frontend FFT precision (F32 author twiddles/power vs C++ F64 radix-2) and accumulation order through four Zapformer stacks; drift grows through the stage residual links and the 512-wide final projection.",
+    "",
+    "Sign-off: pending human review (Stage 4 Step 5)."
+  ],
+  "enc.mel.in": {
+    "max_abs": 0.0015942384719848633,
+    "mean_abs": 0.00011716979018960468,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  },
+  "enc.out": {
+    "max_abs": 0.003331247717142105,
+    "mean_abs": 0.0001311906695474479,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  },
+  "enc.projected": {
+    "max_abs": 0.0899614691734314,
+    "mean_abs": 0.00483684281109434,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  },
+  "enc.stage.0.out": {
+    "max_abs": 0.005906224250793457,
+    "mean_abs": 0.0007446336557028885,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  },
+  "enc.stage.1.out": {
+    "max_abs": 0.014147087931632996,
+    "mean_abs": 0.0018963597429884724,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  },
+  "enc.stage.2.out": {
+    "max_abs": 0.012380048632621765,
+    "mean_abs": 0.0017886645206334271,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  },
+  "enc.stage.3.out": {
+    "max_abs": 0.13263273239135742,
+    "mean_abs": 0.005374031981920565,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  },
+  "enc.subsample.out": {
+    "max_abs": 6.213830947875968e-05,
+    "mean_abs": 3.1482794436364547e-06,
+    "_seen_in": [
+      "tinyasr-am"
+    ]
+  }
+}
