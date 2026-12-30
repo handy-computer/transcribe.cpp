@@ -150,12 +150,14 @@ struct TinyAsrConstant {
 };
 
 struct TinyAsrStreamState {
-    std::vector<float>        pcm;           // recent audio; full stream until the offline cap
-    int64_t                   pcm_base = 0;  // global sample index of pcm[0]
-    std::vector<float>        feats;         // ready fbank frames, time-major [frames, 80]
-    int32_t                   n_feat_ready = 0;
-    int64_t                   chunks       = 0;
-    int64_t                   received     = 0;
+    std::vector<float>        pcm;                       // recent audio; full stream until the offline cap
+    int64_t                   pcm_base = 0;              // global sample index of pcm[0]
+    std::vector<float>        feats;                     // ready fbank frames, time-major [frames, 80]
+    int64_t                   feat_base            = 0;  // global index of feats[0]
+    int32_t                   n_feat_ready         = 0;
+    int64_t                   next_redecode_sample = 0;  // Zipformer2 live re-decode throttle
+    int64_t                   chunks               = 0;
+    int64_t                   received             = 0;
     std::vector<int32_t>      ids;
     std::vector<int32_t>      token_frames;
     TinyAsrStreamDecoder *    decoder    = nullptr;

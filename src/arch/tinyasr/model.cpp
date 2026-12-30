@@ -680,12 +680,20 @@ transcribe_status stream_feed(transcribe_session *       session,
             }
             return TRANSCRIBE_ERR_ABORTED;
         }
+        const int64_t chunk_end_samples = (state.chunks + 1) * static_cast<int64_t>(step) * 160;
         if (!gm->hp.zapformer) {
             // Zipformer2: re-decode the open prefix with greedy search; the
             // finalize pass replaces it with the full-context beam result.
+            // Throttle re-decodes to at most 1/3 of wall time so a slow CPU
+            // does not fall behind the live stream (upstream refresh/gap).
+            if (chunk_end_samples < state.next_redecode_sample) {
+                ++state.chunks;
+                continue;
+            }
             if (state.n_feat_ready < 25) {
                 break;
             }
+            const int64_t t_redecode = ggml_time_us();
             if (const auto st = run_tinyasr_encoder(*gc, *gm, state.feats.data(), state.n_feat_ready, state.language);
                 st != TRANSCRIBE_OK) {
                 return st;
@@ -695,19 +703,27 @@ transcribe_status stream_feed(transcribe_session *       session,
             if (!decode_tinyasr(*gm, gc->enc_projected, gc->enc_frames, state.language, 1, decoded, err)) {
                 return TRANSCRIBE_ERR_BACKEND;
             }
-            state.ids          = std::move(decoded.tokens);
-            state.token_frames = std::move(decoded.frames);
+            const int64_t dt_us        = ggml_time_us() - t_redecode;
+            const int64_t equiv        = dt_us * kSampleRate / 1000000;
+            const int64_t min_gap      = std::max<int64_t>(static_cast<int64_t>(step) * 160, 2 * equiv);
+            state.next_redecode_sample = chunk_end_samples + min_gap;
+            state.ids                  = std::move(decoded.tokens);
+            state.token_frames         = std::move(decoded.frames);
         } else {
             // Zapformer: causal chunk-masked sliding window over at most
             // 2 * (left_context + chunk) + 16 fbank frames. The current chunk
             // sits at offset (start - wstart) inside the window, with the
             // remaining frames acting as right-context lookahead.
-            const int64_t start         = state.chunks * step;
-            const int64_t right         = start + win;
-            const int64_t max_f         = 2 * static_cast<int64_t>(left) + 2 * static_cast<int64_t>(chunk) + 16;
-            const int64_t wstart        = right > max_f ? right - max_f : 0;
+            const int64_t start       = state.chunks * step;
+            const int64_t right       = start + win;
+            const int64_t max_f       = 2 * static_cast<int64_t>(left) + 2 * static_cast<int64_t>(chunk) + 16;
+            const int64_t wstart      = right > max_f ? right - max_f : 0;
+            const int64_t local_start = wstart - state.feat_base;
+            if (local_start < 0) {
+                return TRANSCRIBE_ERR_BACKEND;
+            }
             const int     window_frames = static_cast<int>(right - wstart);
-            const float * window        = state.feats.data() + static_cast<size_t>(wstart) * kMels;
+            const float * window        = state.feats.data() + static_cast<size_t>(local_start) * kMels;
             if (const auto st = run_tinyasr_zapformer_stream_window(*gc, *gm, window, window_frames, state.language);
                 st != TRANSCRIBE_OK) {
                 return st;
@@ -735,12 +751,26 @@ transcribe_status stream_feed(transcribe_session *       session,
         result_dirty = true;
     }
 
+    if (gm->hp.zapformer) {
+        // Keep only the fbank frames the next sliding window can still read;
+        // the transcript token history itself stays linear in stream length.
+        const int64_t next_start  = state.chunks * step;
+        const int64_t next_right  = next_start + win;
+        const int64_t next_max_f  = 2 * static_cast<int64_t>(left) + 2 * static_cast<int64_t>(chunk) + 16;
+        const int64_t next_wstart = next_right > next_max_f ? next_right - next_max_f : 0;
+        if (next_wstart > state.feat_base) {
+            const int64_t have = state.n_feat_ready - state.feat_base;
+            const int64_t drop = std::min(next_wstart - state.feat_base, have);
+            if (drop > 0) {
+                state.feats.erase(state.feats.begin(), state.feats.begin() + static_cast<std::ptrdiff_t>(drop * kMels));
+                state.feat_base += drop;
+            }
+        }
+    }
+
     const int64_t committed_samples = state.chunks * step * 160;
     gc->stream_audio_input_us       = state.received * 1000 / 16;
     gc->stream_audio_committed_us   = std::min(state.received, committed_samples) * 1000 / 16;
-    gc->n_committed_tokens          = static_cast<int>(state.ids.size());
-    gc->n_committed_words           = 0;
-    gc->n_committed_segments        = 0;
     if (update != nullptr) {
         update->input_received_ms  = state.received / 16;
         update->audio_committed_ms = gc->stream_audio_committed_us / 1000;
