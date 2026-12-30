@@ -113,6 +113,17 @@ NORM = [
     "enc.blocks.3.attn.q_norm.weight",      # cohere_v2 encoder per-head q_norm
     "dec.blocks.0.self_attn.k_norm.weight", # cohere_v2 decoder per-head k_norm
     "enc.final_norm.weight",                # cohere_v2 encoder output RMSNorm
+    "enc.layers.0.norm1.weight",            # tinylid pre-LN block norm (numbered norm1)
+    "enc.layers.0.norm2.weight",            # tinylid pre-LN block norm (numbered norm2)
+    "enc.norm_out.weight",                  # tinylid final encoder LN (norm_ prefix)
+    "enc.pool.weight",                      # tinylid attention-pool query vector
+    "enc.pool_norm.weight",                 # tinylid pooled-vector LN (_norm.weight suffix)
+    "prj.out_norm.weight",                  # granite_nar projector LN (_norm.weight suffix)
+    "dec.layer.5.norm1.weight",             # canary decoder LN (numbered norm1)
+    "dec.layer.5.norm2.weight",             # canary decoder LN (numbered norm2)
+    "dec.layer.5.norm3.weight",             # canary decoder LN (numbered norm3)
+    "enc.after_norm.weight",                # sensevoice trailing LN (_norm.weight suffix)
+    "tp_encoders.tp_norm.weight",           # sensevoice tp LN (_norm.weight suffix)
 ]
 
 # Conv bucket: 2D / depthwise / 1x1 pointwise conv kernels. The loader has no
@@ -136,6 +147,8 @@ CONV = [
     "vad.proj.weight",                      # parakeet-ultra VAD head 1x1 conv
     "vad.ctx.weight",                       # parakeet-ultra VAD head k=5 conv
     "diar.upsample.conv.weight",            # nemotron3_diar subpixel Conv1d (k=3)
+    "enc.conv.0.weight",                    # tinylid conv stem (.conv. rule)
+    "enc.conv.1.weight",                    # tinylid conv stem (.conv. rule)
 ]
 
 # Linear / Embed: ggml_mul_mat operands and the decoder token embedding.
@@ -204,11 +217,7 @@ KNOWN_DRIFT = [
     "enc.blocks.3.conv_bn.weight",          # Norm (granite_nar conv_bn)
     "enc.blocks.3.conv_bn.running_mean",    # Norm (granite_nar BN running stat)
     "enc.blocks.3.conv_bn.running_var",     # Norm (granite_nar BN running stat)
-    "prj.out_norm.weight",                  # Norm (granite_nar projector LN)
     "prj.layer_norms.2.weight",             # Norm (granite_nar per-layer LN)
-    "dec.layer.5.norm1.weight",             # Norm (canary decoder LN)
-    "dec.layer.5.norm2.weight",             # Norm (canary decoder LN)
-    "dec.layer.5.norm3.weight",             # Norm (canary decoder LN)
     "dec.norm.weight",                      # Norm (canary final decoder LN)
     "prj.query",                            # Norm (granite_nar projector query)
     "prj.window_positions",                 # Norm (granite_nar window bias)
@@ -216,8 +225,6 @@ KNOWN_DRIFT = [
     "frontend.cmvn.scale",                  # Norm (sensevoice CMVN)
     "enc.embed.weight",                     # Norm (sensevoice prefix-token table)
     "lang.embed.weight",                    # Norm (gigaam multilingual language-slot table)
-    "enc.after_norm.weight",                # Norm (sensevoice trailing LN)
-    "tp_encoders.tp_norm.weight",           # Norm (sensevoice tp LN)
     "enc.embedder.comp.log_k",              # Norm (moonshine-streaming asinh scalar)
     "dec.time_embed.inv_freq",              # Norm (voxtral-realtime time-embed table)
     "enc.blocks.3.conv_pointwise1.weight",  # ConvPw/Linear by shape (granite_nar underscore form)

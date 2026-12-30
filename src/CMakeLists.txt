@@ -86,6 +86,8 @@ add_library(transcribe
     arch/ecapa_tdnn/graph.cpp
     arch/ecapa_tdnn/model.cpp
     arch/ecapa_tdnn/weights.cpp
+    arch/tinylid/model.cpp
+    arch/tinylid/weights.cpp
     arch/silero_vad/decoder.cpp
     arch/silero_vad/encoder.cpp
     arch/silero_vad/model.cpp

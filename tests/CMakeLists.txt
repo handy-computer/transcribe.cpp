@@ -649,6 +649,7 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_q8_0_as_f16.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_bad_hop0.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_bad_win_gt_fft.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinylid_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_silero_vad.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_silero_vad_misaligned.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_smart_turn.gguf
@@ -969,6 +970,14 @@ if(TRANSCRIBE_UV)
     transcribe_apply_warnings(transcribe_ecapa_tdnn_smoke)
     add_dependencies(transcribe_ecapa_tdnn_smoke fixtures)
     add_test(NAME transcribe_ecapa_tdnn_smoke COMMAND transcribe_ecapa_tdnn_smoke)
+
+    add_executable(transcribe_tinylid_smoke tinylid_smoke.cpp)
+    target_link_libraries(transcribe_tinylid_smoke PRIVATE transcribe)
+    target_compile_definitions(transcribe_tinylid_smoke PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+    transcribe_apply_warnings(transcribe_tinylid_smoke)
+    add_dependencies(transcribe_tinylid_smoke fixtures)
+    add_test(NAME transcribe_tinylid_smoke COMMAND transcribe_tinylid_smoke)
 endif()
 
 # -----------------------------------------------------------------------------
@@ -1723,6 +1732,18 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     add_test(NAME transcribe_ecapa_tdnn_real_smoke
         COMMAND transcribe_ecapa_tdnn_real_smoke)
     set_tests_properties(transcribe_ecapa_tdnn_real_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
+    add_executable(transcribe_tinylid_real_smoke
+        tinylid_real_smoke.cpp)
+    target_link_libraries(transcribe_tinylid_real_smoke
+        PRIVATE transcribe transcribe-common-example)
+    target_compile_definitions(transcribe_tinylid_real_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_tinylid_real_smoke)
+    add_test(NAME transcribe_tinylid_real_smoke
+        COMMAND transcribe_tinylid_real_smoke)
+    set_tests_properties(transcribe_tinylid_real_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
 
     # silero_vad on the VAD role: reference segments of jfk.wav, no speech

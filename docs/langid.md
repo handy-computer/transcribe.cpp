@@ -2,8 +2,10 @@
 
 A LANGID model (`transcribe_model_roles()` has `TRANSCRIBE_ROLE_LANGID`)
 identifies the spoken language of a clip and returns its labels ranked by
-probability. API: `include/transcribe/langid.h`. The shipped model is
-[VoxLingua107 ECAPA-TDNN](models/lang-id-voxlingua107-ecapa.md), 107 labels.
+probability. API: `include/transcribe/langid.h`. Shipped models include
+[VoxLingua107 ECAPA-TDNN](models/lang-id-voxlingua107-ecapa.md) (107 labels)
+and TinyLID (`tinylid`, 79 labels, see
+[`docs/porting/families/tinylid.md`](porting/families/tinylid.md)).
 
 ```c
 #include "transcribe/langid.h"
