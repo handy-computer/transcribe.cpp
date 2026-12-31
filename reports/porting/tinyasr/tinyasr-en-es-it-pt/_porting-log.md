@@ -139,3 +139,43 @@ Surprises worth feeding back into the docs and tooling.
   output is within 5e-4 of the official `streaming_forward`, and tokens are
   equal in 54 of 55 cases with the author's per-language letter rule applied to
   the reference. The other (`af`) diverges at a 1e-5 logit tie.
+
+## Source audit + tighter fbank + beam decision (2026-12-31)
+
+- **Lhotse fbank now matches the author Fbank bit-for-bit.** `src/transcribe-kaldi-fbank.cpp`
+  uses f64-derived tables rounded to f32, a 256-point f32 complex FFT with
+  precomputed f32 twiddles, f32 mean/preemphasis (including `w[0] -= 0.97*w[0]`),
+  compact mel weights, and `-ffp-contract=off` for the translation unit.
+  `enc.mel.in` drift is 0.0 on both `en-es-it-pt` and `am`; the mel tolerance
+  entries are tightened to a `1e-5` max / `1e-6` mean cross-platform guard.
+  Encoder drift is unchanged and attributed to ggml accumulation order.
+- **Audio.cpp-derived decoder/text divergences fixed against author source.**
+  Decoder grouped-conv width is 4 groups always (config check relaxed to
+  `decoder_dim % 4`); EOU token 12 stays in the allowed decoding set and is
+  filtered from text/stream tokens (other `<dup:...:">` quote pieces are not
+  banned); text cleanup now follows `text::words` + `text::balance_quotes`
+  (split on `▁`, attach punctuation, position-aware guillemet pairing, no
+  straight-quote erase/count-based guillemet erase/trailing trim/uppercase
+  table). `uppercase.inc` was removed and `tinyasr_text_unit` updated.
+- **Beam search deviation resolved.** Multi-token-per-frame beam remains the
+  default for packs without a duration head; the author one-token-per-frame
+  `beam_rnnt` loses 0.36 pp WER on FLEURS en (8.99% vs 8.63%) and produces 3
+  empty rows instead of 1. Decision recorded in the family doc and
+  `decoder.cpp`; ablation artifacts in `reports/wer/2026-12-31-rerun/beam-ablation/`.
+
+## Sign-off (2026-12-31)
+
+- **Tolerances reviewed and accepted.** Zipformer2 and Zapformer tolerance
+  files carry named drift mechanisms (author-exact fbank with 0.0 mel drift;
+  remaining drift from ggml accumulation order through the encoder stacks) and
+  pass `validate.py all` for both variants.
+- **Capabilities reviewed and accepted.** Capability Validation rows are
+  resolved (PASS for transcribe/auto/punctuation/timestamps/batch/streaming;
+  SKIP with scope notes for language detection, segments, translate, EOU, and
+  Silero VAD).
+- **Quant dispositions accepted.** F16 8.64%, Q8_0 8.57%, Q6_K 8.61%,
+  Q5_K_M 8.58%, Q4_K_M 8.66% vs F32 8.63% on FLEURS en (647 utterances); all
+  within ±0.03pp of F32, text differences grow monotonically with compression
+  and are punctuation-heavy. Summary updated to ACCEPTED.
+- **Still open:** Stage 6 reference-host benchmarks (Apple M4 Max and AMD
+  Ryzen 7 PRO 4750U rigs).

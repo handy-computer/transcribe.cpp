@@ -35,9 +35,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace transcribe {
+
+// One author-exact lhotse mel filter: weights start at bin `first`.
+struct LhotseMel {
+    int                first = 0;
+    std::vector<float> weights;
+};
 
 struct KaldiFbankParams {
     int                n_mels          = 0;      // 80
@@ -106,10 +113,13 @@ class KaldiFbankFrontend {
                   int           n_threads,
                   float *       out) const;
 
-    KaldiFbankParams   params_;
-    int                padded_n_fft_ = 0;  // next_pow2(win_length)
-    std::vector<float> mel_fb_;            // [n_mels, padded_n_fft/2 + 1]
-    std::vector<float> window_;            // [win_length]
+    KaldiFbankParams                     params_;
+    int                                  padded_n_fft_ = 0;  // next_pow2(win_length)
+    std::vector<float>                   mel_fb_;            // [n_mels, padded_n_fft/2 + 1]
+    std::vector<float>                   window_;            // [win_length]
+    // Author-exact lhotse filterbank/FFT tables (see build_lhotse_author_mel).
+    std::vector<LhotseMel>               lhotse_mel_;
+    std::vector<std::pair<float, float>> lhotse_tw_;
 };
 
 }  // namespace transcribe

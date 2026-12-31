@@ -2608,7 +2608,7 @@ def _tinyasr_tensor_descriptors(kernel: int = 3) -> list[tuple[str, list[int]]]:
         ("joiner.encoder_proj.weight", [d, 4]),
         ("joiner.encoder_proj.bias", [4]),
         ("decoder.embedding.weight", [128, 5]),
-        ("decoder.conv.weight", [2, 1, 128]),
+        ("decoder.conv.weight", [2, 4, 128]),
         ("joiner.decoder_proj.weight", [128, 4]),
         ("joiner.decoder_proj.bias", [4]),
         ("joiner.output_linear.weight", [4, 5]),

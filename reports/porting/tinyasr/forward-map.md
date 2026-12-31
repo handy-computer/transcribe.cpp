@@ -12,7 +12,7 @@ at the end cover the Zipformer/Zapformer split.
 
 | Stage | Reference location | Output shape | Gate tensor | ggml / C++ pattern | In-tree analog |
 |-------|--------------------|--------------|-------------|--------------------|----------------|
-| Kaldi log-mel | `src/fbank.rs` `Fbank::{new,frame,frames}` (Povey `hann^0.85`, snip_edges=false, 20..7600 Hz, log(FLT_EPSILON)) | `[T_mel, 80]` | `enc.mel.in` | Host `KaldiFbankFrontend` with `lhotse=true`; uploaded as `[80, T_mel]` input | `sensevoice` / `funasr_nano` shared Kaldi fbank |
+| Kaldi log-mel | `src/fbank.rs` `Fbank::{new,frame,frames}` (Povey `hann^0.85`, snip_edges=false, 20..7600 Hz, log(FLT_EPSILON)) | `[T_mel, 80]` | `enc.mel.in` | Host `KaldiFbankFrontend` with `lhotse=true` (author-exact f32 FFT path; mel drift 0.0); uploaded as `[80, T_mel]` input | `sensevoice` / `funasr_nano` shared Kaldi fbank |
 
 ## Encoder
 
@@ -30,7 +30,7 @@ at the end cover the Zipformer/Zapformer split.
 |-------|--------------------|--------------|-------------|--------------------|----------------|
 | Stateless predictor conv | `src/model.rs` `Model::{decoder_y,decoder_out}` + `decoder.embedding.weight`, `decoder.conv.weight` | `[1, decoder_dim]` per token | Transcript gate (`transcript.json`, exact on jfk) | Host grouped convolution over blank/token history, LSTM/conv2/language-dec optional branches in `decoder.cpp` | `parakeet` transducer predictor (host TDT/RNNT loop) |
 | Joiner + beam/greedy | `src/model.rs` `Model::{beam_rnnt,greedy,search}` | token ids + frames | Transcript gate | Host `tanh(enc_proj + dec_proj)` + output projection over allowed language IDs, beam=4: `beam_tdt` with a duration head, several tokens per frame without one (see family note) | `parakeet` TDT/RNNT decoding loop |
-| Text cleanup | `src/model.rs` `search` -> `src/text.rs` (`words`, `balance_quotes`) | UTF-8 text | `transcript.json` | `decode_tinyasr_text` strips `<dup:...>`, quote/soft punctuation cleanup, uppercase initial | family-specific |
+| Text cleanup | `src/model.rs` `search` -> `src/text.rs` (`words`, `balance_quotes`) | UTF-8 text | `transcript.json` | `decode_tinyasr_text` follows `words` + position-aware `balance_quotes`; drops EOU token 12, keeps duplicate quote pieces | family-specific |
 
 ## Generation / KV Path
 
@@ -63,8 +63,9 @@ at the end cover the Zipformer/Zapformer split.
   decoder graph; the encoder gate is the numerical gate, the transcript is the
   behavioral gate.
 - The reference oracle runs the author Rust runtime with the original FP32
-  checkpoint tensors in a TZF3 container; its Fbank uses F32 twiddles while the
-  C++ port uses an F64 radix-2 FFT (named drift source in the tolerance file).
+  checkpoint tensors in a TZF3 container. The C++ lhotse fbank now matches the
+  author Fbank bit-for-bit (`enc.mel.in` drift 0.0); the remaining numerical
+  drift is ggml accumulation order through the encoder stacks.
 
 ## Variant Notes
 

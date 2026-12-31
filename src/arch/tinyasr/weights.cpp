@@ -683,7 +683,7 @@ bool validate_tinyasr_tensors(const TinyAsrModel & model) {
     require("joiner.encoder_proj.weight", { max_encoder_dim, hp.joiner_dim });
     require("joiner.encoder_proj.bias", { hp.joiner_dim });
     require("decoder.embedding.weight", { hp.decoder_dim, hp.vocab_size });
-    require("decoder.conv.weight", { 2, hp.decoder_dim / 128, hp.decoder_dim });
+    require("decoder.conv.weight", { 2, 4, hp.decoder_dim });
     require("joiner.decoder_proj.weight", { hp.decoder_dim, hp.joiner_dim });
     require("joiner.decoder_proj.bias", { hp.joiner_dim });
     require("joiner.output_linear.weight", { hp.joiner_dim, hp.vocab_size });
@@ -860,7 +860,7 @@ transcribe_status read_tinyasr_header(const gguf_context *       gguf,
         hp.pos_head_dims.size() != stacks || hp.cnn_module_kernels.size() != stacks || !context_ok ||
         hp.languages.empty() || hp.shared_tokens <= hp.blank_id || hp.blank_id < 0 ||
         hp.vocab_size < hp.shared_tokens || !token_blocks_ok || hp.decoder_dim <= 0 || hp.joiner_dim <= 0 ||
-        (!hp.zapformer && hp.pos_dim <= 0) || hp.decoder_dim % 128 != 0 || hp.downsampling_factors.front() != 1 ||
+        (!hp.zapformer && hp.pos_dim <= 0) || hp.decoder_dim % 4 != 0 || hp.downsampling_factors.front() != 1 ||
         !positive(hp.num_encoder_layers) || !positive(hp.downsampling_factors) || !positive(hp.encoder_dims) ||
         !positive(hp.num_heads) || !positive(hp.query_head_dims) || !positive(hp.value_head_dims) ||
         !positive(hp.pos_head_dims) || hp.chunk <= 0 || hp.left_context < 0 || !kernel_ok || !depth_ok ||
@@ -876,10 +876,13 @@ transcribe_status read_tinyasr_header(const gguf_context *       gguf,
     }
     token_raw = tokens;
     token_piece.resize(tokens.size());
-    banned.resize(tokens.size());
+    banned.assign(tokens.size(), 0);
     for (size_t i = 0; i < tokens.size(); ++i) {
         token_piece[i] = token_text(tokens[i]);
-        banned[i]      = token_piece[i] == "\"" ? 1 : 0;
+        // Author TinyASR treats token 12 as the end-of-utterance marker, not
+        // text (src/text.rs EOU_TOKEN); duplicate quote pieces in the
+        // per-language blocks stay ordinary punctuation.
+        banned[i]      = i == 12 ? 1 : 0;
     }
 
     variant = "tinyasr";
@@ -902,7 +905,7 @@ transcribe_status fill_tinyasr_host(TinyAsrModel & model) {
     const size_t vocab = static_cast<size_t>(model.hp.vocab_size);
     const size_t ddim  = static_cast<size_t>(model.hp.decoder_dim);
     const size_t jdim  = static_cast<size_t>(model.hp.joiner_dim);
-    const size_t width = model.hp.zapformer ? 4 : ddim / 128;
+    const size_t width = 4;
     const size_t k2    = model.hp.dec_conv2_k > 1 ? static_cast<size_t>(model.hp.dec_conv2_k) : 0;
     const size_t k1 =
         k2 > 0 ? static_cast<size_t>(model.hp.context_size) - (k2 - 1) : static_cast<size_t>(model.hp.context_size);

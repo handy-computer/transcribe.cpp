@@ -135,7 +135,7 @@ struct TinyAsrModel final : public transcribe_model {
 
     std::vector<std::string> token_piece;          // per id, "<...>" stripped
     std::vector<std::string> token_raw;            // original token strings
-    std::vector<uint8_t>     banned;               // straight double quote is banned
+    std::vector<uint8_t>     banned;               // end-of-utterance token (id 12), not text
     std::vector<float>       language_embeddings;  // [language, encoder_dim]
 
     TinyAsrHostDecoder decoder;

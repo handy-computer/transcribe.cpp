@@ -6,10 +6,10 @@
 // stays at its frame and a blank leaves it; with one, both beam and greedy
 // decoding pick from {0, 1, 2, 3, 4} frames.
 //
-// Decoder layout, beam search and text cleanup follow audio.cpp's TinyASR
-// implementation (https://github.com/0xShug0/audio.cpp, Copyright 2026
-// ShugoAI LLC, Apache-2.0). The upstream TinyASR sources were also consulted
-// while porting; this is not a clean-room implementation.
+// Decoder layout, beam search and text cleanup follow the author TinyASR
+// implementation (dkaraush/tinyasr, Apache-2.0): model.rs Decoding/search and
+// text.rs words/balance_quotes. The initial port was derived from audio.cpp;
+// this file has been audited against the author source.
 
 #include "tinyasr.h"
 #include "transcribe-unicode.h"
@@ -39,9 +39,6 @@
 namespace transcribe::tinyasr {
 namespace {
 
-#include "uppercase.inc"
-
-constexpr int64_t kContextGroups      = 128;
 constexpr int32_t kMaxSymbolsPerFrame = 10;  // beam search without a duration head
 // Limits of the author runtime: zero-duration tokens in a row before a TDT
 // pack moves on, and greedy tokens per frame without a duration head.
@@ -90,83 +87,6 @@ void matvec(const float * W, const float * x, int out, int in_dim, float * y) {
         y[i]              = dot_f32(row, x, in_dim);
     }
 #endif
-}
-
-std::string trim_ascii(const std::string & input) {
-    size_t begin = 0;
-    size_t end   = input.size();
-    auto   space = [](char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-    };
-    while (begin < end && space(input[begin])) {
-        ++begin;
-    }
-    while (end > begin && space(input[end - 1])) {
-        --end;
-    }
-    return input.substr(begin, end - begin);
-}
-
-void erase_all(std::string & text, const char * piece) {
-    const std::string pattern(piece);
-    for (size_t at = text.find(pattern); at != std::string::npos; at = text.find(pattern, at)) {
-        text.erase(at, pattern.size());
-    }
-}
-
-size_t count_piece(const std::string & text, const char * piece) {
-    const std::string pattern(piece);
-    size_t            result = 0;
-    for (size_t at = text.find(pattern); at != std::string::npos; at = text.find(pattern, at + pattern.size())) {
-        ++result;
-    }
-    return result;
-}
-
-const TinyAsrUpperEntry * find_uppercase(uint32_t cp) {
-    const auto * begin = kTinyAsrUppercase;
-    const auto * end   = begin + sizeof(kTinyAsrUppercase) / sizeof(kTinyAsrUppercase[0]);
-    const auto * it    = std::lower_bound(
-        begin, end, cp, [](const TinyAsrUpperEntry & entry, uint32_t value) { return entry.cp < value; });
-    return it != end && it->cp == cp ? it : nullptr;
-}
-
-bool has_letter_or_number(const std::string & text) {
-    try {
-        for (const uint32_t cp : transcribe::unicode::cpts_from_utf8(text)) {
-            const auto flags = transcribe::unicode::flags_from_cpt(cp);
-            if (flags.is_letter() || flags.is_number()) {
-                return true;
-            }
-        }
-    } catch (const std::exception &) {
-        return false;
-    }
-    return false;
-}
-
-std::string uppercase_initial(const std::string & text) {
-    if (text.empty()) {
-        return text;
-    }
-    size_t   offset = 0;
-    uint32_t cp     = 0;
-    try {
-        cp = transcribe::unicode::cpt_from_utf8(text, offset);
-    } catch (const std::exception &) {
-        return text;
-    }
-    const TinyAsrUpperEntry * entry = find_uppercase(cp);
-    if (entry == nullptr) {
-        return text;
-    }
-    std::string out;
-    out.reserve(text.size());
-    for (uint8_t i = 0; i < entry->len; ++i) {
-        out += transcribe::unicode::cpt_to_utf8(entry->upper[i]);
-    }
-    out.append(text.begin() + static_cast<std::ptrdiff_t>(offset), text.end());
-    return out;
 }
 
 struct PredictorState {
@@ -283,7 +203,7 @@ struct DecoderRunner {
                                                     model.decoder.conv2_gate * residual[static_cast<size_t>(out)];
             }
         } else {
-            const int64_t width      = model.hp.zapformer ? 4 : dim / kContextGroups;
+            const int64_t width      = 4;
             const float * kernel_all = model.decoder.context_kernel.data();
             for (int64_t out = 0; out < dim; ++out) {
                 const int64_t first  = out / width * width;
@@ -372,9 +292,11 @@ struct DecoderRunner {
     }
 };
 
-// `end_marker` admits the straight double quote. The packs emit it as an end
-// of utterance token; callers that allow it must remove it from the result.
-std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t language, bool end_marker) {
+// Author allowed set: shared block + English (block 0 when first_block_all) +
+// the language's own block, minus pieces containing a letter another language
+// owns. The end-of-utterance token (id 12) stays in the set; it is dropped from
+// the text/token output, not from decoding.
+std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t language) {
     const int64_t         shared  = model.hp.shared_tokens;
     const int64_t         per     = model.hp.tokens_per_language;
     const int64_t         n_langs = static_cast<int64_t>(model.hp.languages.size());
@@ -440,7 +362,7 @@ std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t la
     std::vector<int32_t> allowed;
     allowed.reserve(static_cast<size_t>(shared + 2 * per));
     for (int32_t id = 0; id < shared && id < model.hp.vocab_size; ++id) {
-        if ((end_marker || !model.banned[static_cast<size_t>(id)]) && script_ok(id)) {
+        if (script_ok(id)) {
             allowed.push_back(id);
         }
     }
@@ -452,8 +374,7 @@ std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t la
         const int64_t start = shared + index * per;
         for (int64_t i = 0; i < per; ++i) {
             const int64_t id = start + i;
-            if (id >= 0 && id < model.hp.vocab_size && (end_marker || !model.banned[static_cast<size_t>(id)]) &&
-                script_ok(static_cast<int32_t>(id))) {
+            if (id >= 0 && id < model.hp.vocab_size && script_ok(static_cast<int32_t>(id))) {
                 allowed.push_back(static_cast<int32_t>(id));
             }
         }
@@ -630,9 +551,12 @@ bool decode_beam_tdt(DecoderRunner &            runner,
 }
 
 // Beam search for packs without a duration head. A token stays on its frame
-// and a blank moves on by one, so a frame can emit several tokens. The author's
-// beam_rnnt allows one per frame; on FLEURS English that drops whole clips and
-// costs 0.36 pp WER, so this search deliberately differs.
+// and a blank moves on by one, so a frame can emit several tokens (up to
+// kMaxSymbolsPerFrame). The author's beam_rnnt is modified_beam_search with
+// at most one token per frame; on FLEURS English that drops whole clips and
+// costs 0.36 pp WER (8.99% vs 8.63% for the same beam=4), so multi-token per
+// frame stays the default here. See docs/porting/families/tinyasr.md (Beam
+// search) and reports/wer/2026-12-31-rerun/beam-ablation/.
 bool decode_beam_rnnt(DecoderRunner &            runner,
                       const std::vector<float> & projected,
                       int                        frames,
@@ -713,7 +637,7 @@ bool decode_tinyasr(const TinyAsrModel &       model,
                     std::string &              err) {
     out.tokens.clear();
     out.frames.clear();
-    const std::vector<int32_t> allowed = allowed_for_language(model, language, /*end_marker=*/true);
+    const std::vector<int32_t> allowed = allowed_for_language(model, language);
     DecoderRunner              runner(model, allowed, language);
     const int32_t              blank = model.hp.blank_id;
     const int64_t              jdim  = model.hp.joiner_dim;
@@ -747,7 +671,7 @@ struct TinyAsrStreamDecoder {
 
     TinyAsrStreamDecoder(const TinyAsrModel & m, int32_t language) :
         model(m),
-        allowed(allowed_for_language(m, language, /*end_marker=*/false)),
+        allowed(allowed_for_language(m, language)),
         runner(m, allowed, language),
         blank(m.hp.blank_id) {
         state = runner.reset_state();
@@ -804,8 +728,12 @@ bool tinyasr_stream_decoder_feed(TinyAsrStreamDecoder * decoder,
         if (is_blank) {
             decoder->run = 0;
         } else {
-            tokens.push_back(label);
-            token_frames.push_back(static_cast<int32_t>(decoder->time));
+            // The end-of-utterance token advances the predictor but is not text.
+            if (label < 0 || label >= static_cast<int32_t>(decoder->model.banned.size()) ||
+                !decoder->model.banned[static_cast<size_t>(label)]) {
+                tokens.push_back(label);
+                token_frames.push_back(static_cast<int32_t>(decoder->time));
+            }
             decoder->runner.predict_token(decoder->state, label);
             const int32_t limit = decoder->model.decoder.has_duration ? kMaxZeroDuration : kGreedyMaxPerFrame;
             decoder->run        = duration == 0 ? decoder->run + 1 : 0;
@@ -819,42 +747,137 @@ bool tinyasr_stream_decoder_feed(TinyAsrStreamDecoder * decoder,
     return true;
 }
 
-std::string decode_tinyasr_text(const TinyAsrModel & model, const std::vector<int32_t> & tokens) {
-    std::string text;
-    for (const int32_t id : tokens) {
-        if (id >= 0 && id < static_cast<int32_t>(model.token_piece.size())) {
-            text += model.token_piece[static_cast<size_t>(id)];
+namespace {
+
+bool cp_is_alnum(uint32_t cp) {
+    const auto flags = transcribe::unicode::flags_from_cpt(cp);
+    return flags.is_letter() || flags.is_number();
+}
+
+// Bytes of the leading run of non-alphanumeric codepoints (author text::balance_quotes edge).
+size_t edge_front_bytes(const std::string & text) {
+    size_t offset = 0;
+    while (offset < text.size()) {
+        const size_t start = offset;
+        uint32_t     cp    = 0;
+        try {
+            cp = transcribe::unicode::cpt_from_utf8(text, offset);
+        } catch (const std::exception &) {
+            return text.size();
+        }
+        if (cp_is_alnum(cp)) {
+            return start;
         }
     }
-    const std::string marker = "\xE2\x96\x81";
-    for (size_t at = text.find(marker); at != std::string::npos; at = text.find(marker, at + 1)) {
-        text.replace(at, marker.size(), " ");
+    return text.size();
+}
+
+// Bytes of the trailing run of non-alphanumeric codepoints.
+size_t edge_back_bytes(const std::string & text) {
+    size_t offset   = 0;
+    size_t last_end = 0;
+    while (offset < text.size()) {
+        uint32_t cp = 0;
+        try {
+            cp = transcribe::unicode::cpt_from_utf8(text, offset);
+        } catch (const std::exception &) {
+            break;
+        }
+        if (cp_is_alnum(cp)) {
+            last_end = offset;
+        }
     }
-    // Reference finish_segment cleanup: no straight quotes, balanced guillemets,
-    // trim trailing soft punctuation.
-    erase_all(text, "\"");
+    return text.size() - last_end;
+}
+
+std::string replace_all(std::string text, const std::string & from, const std::string & to) {
+    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+        text.replace(at, from.size(), to);
+    }
+    return text;
+}
+
+// Author text::balance_quotes: fix quote direction from position first, then
+// drop unmatched marks and empty words.
+std::vector<std::string> balance_quotes(std::vector<std::string> words) {
     const std::string left  = "\xC2\xAB";
     const std::string right = "\xC2\xBB";
-    if (count_piece(text, left.c_str()) != count_piece(text, right.c_str())) {
-        erase_all(text, left.c_str());
-        erase_all(text, right.c_str());
+    for (auto & word : words) {
+        const size_t prefix = edge_front_bytes(word);
+        word                = replace_all(word.substr(0, prefix), right, left) + word.substr(prefix);
+        const size_t suffix = word.size() - edge_back_bytes(word);
+        word                = word.substr(0, suffix) + replace_all(word.substr(suffix), left, right);
     }
-    text                    = trim_ascii(text);
-    const char * trailing[] = { " ", ",", ":", ";", "\xE2\x80\x94", "-" };
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (const char * piece : trailing) {
-            const size_t n = std::strlen(piece);
-            if (text.size() >= n && text.compare(text.size() - n, n, piece) == 0) {
-                text.resize(text.size() - n);
-                changed = true;
+    std::vector<size_t> open;
+    for (size_t i = 0; i < words.size(); ++i) {
+        std::string kept;
+        size_t      offset = 0;
+        while (offset < words[i].size()) {
+            const size_t start = offset;
+            uint32_t     cp    = 0;
+            try {
+                cp = transcribe::unicode::cpt_from_utf8(words[i], offset);
+            } catch (const std::exception &) {
+                kept.append(words[i], start, words[i].size() - start);
+                break;
+            }
+            if (cp == 0xAB) {
+                open.push_back(i);
+                kept.append(words[i], start, offset - start);
+            } else if (cp == 0xBB) {
+                if (!open.empty()) {
+                    open.pop_back();
+                    kept.append(words[i], start, offset - start);
+                }
+            } else {
+                kept.append(words[i], start, offset - start);
             }
         }
+        words[i] = std::move(kept);
     }
-    if (!has_letter_or_number(text)) {
-        return {};
+    for (const size_t i : open) {
+        const size_t at = words[i].rfind(left);
+        if (at != std::string::npos) {
+            words[i].erase(at, left.size());
+        }
     }
-    return uppercase_initial(text);
+    words.erase(std::remove_if(words.begin(), words.end(), [](const std::string & w) { return w.empty(); }),
+                words.end());
+    return words;
+}
+
+}  // namespace
+
+std::string decode_tinyasr_text(const TinyAsrModel & model, const std::vector<int32_t> & tokens) {
+    constexpr int32_t        kEouToken = 12;
+    const std::string        marker    = "\xE2\x96\x81";
+    std::vector<std::string> words;
+    for (const int32_t id : tokens) {
+        if (id < 0 || id >= static_cast<int32_t>(model.token_piece.size()) || id == kEouToken) {
+            continue;
+        }
+        const std::string & piece = model.token_piece[static_cast<size_t>(id)];
+        if (!words.empty() && piece.compare(0, marker.size(), marker) != 0) {
+            words.back() += piece;
+        } else {
+            std::string word = piece;
+            for (size_t at = word.find(marker); at != std::string::npos; at = word.find(marker, at)) {
+                word.erase(at, marker.size());
+            }
+            words.push_back(std::move(word));
+        }
+    }
+    words.erase(std::remove_if(words.begin(), words.end(), [](const std::string & w) { return w.empty(); }),
+                words.end());
+    words = balance_quotes(std::move(words));
+    std::string text;
+    for (const std::string & word : words) {
+        if (!text.empty()) {
+            text += ' ';
+        }
+        text += word;
+    }
+    return text;
 }
 
 }  // namespace transcribe::tinyasr

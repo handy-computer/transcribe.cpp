@@ -94,42 +94,96 @@ std::vector<float> build_htk_mel_filterbank(int   sample_rate,
     return fb;
 }
 
-// Lhotse mel filterbank, same layout as above. The slopes are linear in mel
-// rather than in Hz, and float32 breakpoints match the reference.
-std::vector<float> build_lhotse_mel_filterbank(int sample_rate, int padded_n_fft, int n_mels) {
-    const auto mel = [](float hz) {
-        return 1127.0f * std::log(1.0f + hz / 700.0f);
-    };
-    const int   n_freq = padded_n_fft / 2 + 1;
-    const float low    = mel(kMelLowFreq);
-    const float high   = mel(static_cast<float>(sample_rate) * 0.5f - kLhotseHighMargin);
-    const float step   = (high - low) / static_cast<float>(n_mels + 1);
-
-    std::vector<float> fb(static_cast<size_t>(n_mels) * n_freq, 0.0f);
-    for (int m = 0; m < n_mels; ++m) {
-        const float left   = low + static_cast<float>(m) * step;
-        const float center = low + static_cast<float>(m + 1) * step;
-        const float right  = low + static_cast<float>(m + 2) * step;
-        for (int b = 0; b < n_freq; ++b) {
-            const float point = mel(static_cast<float>(b * sample_rate) / static_cast<float>(padded_n_fft));
-            if (point > left && point < right) {
-                fb[static_cast<size_t>(m) * n_freq + b] =
-                    point <= center ? (point - left) / (center - left) : (right - point) / (right - center);
-            }
-        }
-    }
-    return fb;
-}
-
-// Symmetric Povey window: hann^0.85.
+// Symmetric Povey window: hann^0.85. Computed in f64 and rounded once to f32,
+// matching the author TinyASR Fbank (src/fbank.rs).
 std::vector<float> build_povey_window(int N) {
     std::vector<float> w(static_cast<size_t>(N), 1.0f);
     for (int i = 0; N > 1 && i < N; ++i) {
-        const float hann =
-            0.5f - 0.5f * std::cos(2.0f * static_cast<float>(M_PI) * static_cast<float>(i) / static_cast<float>(N - 1));
-        w[static_cast<size_t>(i)] = std::pow(hann, 0.85f);
+        const double hann = 0.5 - 0.5 * std::cos(2.0 * M_PI * static_cast<double>(i) / static_cast<double>(N - 1));
+        w[static_cast<size_t>(i)] = static_cast<float>(std::pow(hann, 0.85));
     }
     return w;
+}
+
+// Author Fbank mel geometry: breakpoints and weights in f64, weights rounded to
+// f32, stored compactly from the first bin of each filter.
+std::vector<LhotseMel> build_lhotse_author_mel(int sample_rate, int padded_n_fft, int n_mels) {
+    const auto mel_scale = [](double f) {
+        return 1127.0 * std::log(1.0 + f / 700.0);
+    };
+    const double           lo    = mel_scale(20.0);
+    const double           hi    = mel_scale(static_cast<double>(sample_rate) * 0.5 - kLhotseHighMargin);
+    const double           delta = (hi - lo) / static_cast<double>(n_mels + 1);
+    std::vector<LhotseMel> mel;
+    mel.reserve(static_cast<size_t>(n_mels));
+    for (int b = 0; b < n_mels; ++b) {
+        const double l = lo + static_cast<double>(b) * delta;
+        const double c = lo + static_cast<double>(b + 1) * delta;
+        const double r = lo + static_cast<double>(b + 2) * delta;
+        LhotseMel    entry;
+        entry.first = -1;
+        for (int i = 0; i < padded_n_fft / 2; ++i) {
+            const double m = mel_scale(static_cast<double>(i) * static_cast<double>(sample_rate) /
+                                       static_cast<double>(padded_n_fft));
+            if (m > l && m < r) {
+                if (entry.first < 0) {
+                    entry.first = i;
+                }
+                entry.weights.push_back(static_cast<float>(m <= c ? (m - l) / (c - l) : (r - m) / (r - c)));
+            }
+        }
+        mel.push_back(std::move(entry));
+    }
+    return mel;
+}
+
+// Author Fbank twiddles: 256 pairs from f64 angles, rounded to f32.
+std::vector<std::pair<float, float>> build_lhotse_author_twiddles(int padded_n_fft) {
+    const int                            half = padded_n_fft / 2;
+    std::vector<std::pair<float, float>> tw;
+    tw.reserve(static_cast<size_t>(half));
+    for (int k = 0; k < half; ++k) {
+        const double a = -2.0 * M_PI * static_cast<double>(k) / static_cast<double>(padded_n_fft);
+        tw.emplace_back(static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
+    }
+    return tw;
+}
+
+// Author real-input 512-point FFT: 256-point complex FFT with even samples in
+// the real part and odd samples in the imaginary part, then recombination.
+// All arithmetic is f32, matching src/fbank.rs.
+void lhotse_fft_half(const std::pair<float, float> * tw, float * re, float * im, int half) {
+    int j = 0;
+    for (int i = 1; i < half; ++i) {
+        int bit = half >> 1;
+        while (j & bit) {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
+        }
+    }
+    const int full = half * 2;
+    for (int len = 2; len <= half; len <<= 1) {
+        const int step = full / len;
+        for (int s = 0; s < half; s += len) {
+            for (int k = 0; k < len / 2; ++k) {
+                const float c  = tw[k * step].first;
+                const float d  = tw[k * step].second;
+                const int   a  = s + k;
+                const int   b  = s + k + len / 2;
+                const float xr = re[b] * c - im[b] * d;
+                const float xi = re[b] * d + im[b] * c;
+                re[b]          = re[a] - xr;
+                im[b]          = im[a] - xi;
+                re[a] += xr;
+                im[a] += xi;
+            }
+        }
+    }
 }
 
 // Symmetric kaldi hamming window: 0.54 - 0.46·cos(2πn/(N-1)).
@@ -196,8 +250,9 @@ KaldiFbankFrontend::KaldiFbankFrontend(KaldiFbankParams params) :
     params_(std::move(params)),
     padded_n_fft_(next_pow2(params_.win_length)) {
     if (params_.lhotse) {
-        mel_fb_ = build_lhotse_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels);
-        window_ = build_povey_window(params_.win_length);
+        lhotse_mel_ = build_lhotse_author_mel(params_.sample_rate, padded_n_fft_, params_.n_mels);
+        lhotse_tw_  = build_lhotse_author_twiddles(padded_n_fft_);
+        window_     = build_povey_window(params_.win_length);
     } else {
         mel_fb_ =
             build_htk_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels, kMelLowFreq, kMelHighFreq);
@@ -224,6 +279,89 @@ void KaldiFbankFrontend::mel_rows(const float * pcm,
     const int rows    = frame_end - frame_begin;
     const int workers = std::max(1, std::min(n_threads > 0 ? n_threads : default_n_threads(), rows));
     const int per     = (rows + workers - 1) / workers;
+
+    // Lhotse mode reproduces the author TinyASR Fbank (src/fbank.rs) exactly:
+    // f64 tables rounded to f32, f32 mean/preemphasis, 256-point complex FFT
+    // with f32 twiddles, and f32 power/mel accumulation.
+    if (params_.lhotse) {
+        const int half = padded_n_fft_ / 2;
+        run_on_threads(workers, [&](int tid) {
+            const int          begin = std::min(frame_end, frame_begin + tid * per);
+            const int          end   = std::min(frame_end, begin + per);
+            std::vector<float> frame(static_cast<size_t>(win_length), 0.0f);
+            std::vector<float> re(static_cast<size_t>(half), 0.0f);
+            std::vector<float> im(static_cast<size_t>(half), 0.0f);
+            std::vector<float> power(static_cast<size_t>(half), 0.0f);
+            constexpr float    kMelEpsilon = 1.1920928955078125e-07f;
+            for (int t = begin; t < end; ++t) {
+                const int64_t start = static_cast<int64_t>(t) * hop_length - frame_pad();
+                for (int j = 0; j < win_length; ++j) {
+                    int64_t s = start + j;
+                    while (s < 0 || s >= signal_end) {
+                        s = s < 0 ? -s - 1 : 2 * signal_end - 1 - s;
+                    }
+                    frame[static_cast<size_t>(j)] = pcm[s - pcm_base] * upscale;
+                }
+                float sum = 0.0f;
+                for (int j = 0; j < win_length; ++j) {
+                    sum += frame[static_cast<size_t>(j)];
+                }
+                const float mean = sum / static_cast<float>(win_length);
+                for (int j = 0; j < win_length; ++j) {
+                    frame[static_cast<size_t>(j)] -= mean;
+                }
+                for (int j = win_length - 1; j >= 1; --j) {
+                    frame[static_cast<size_t>(j)] -= kPreemphasis * frame[static_cast<size_t>(j - 1)];
+                }
+                frame[0] -= kPreemphasis * frame[0];
+                std::fill(re.begin(), re.end(), 0.0f);
+                std::fill(im.begin(), im.end(), 0.0f);
+                for (int k = 0; k < win_length / 2; ++k) {
+                    re[static_cast<size_t>(k)] =
+                        frame[static_cast<size_t>(2 * k)] * window_[static_cast<size_t>(2 * k)];
+                    im[static_cast<size_t>(k)] =
+                        frame[static_cast<size_t>(2 * k + 1)] * window_[static_cast<size_t>(2 * k + 1)];
+                }
+                lhotse_fft_half(lhotse_tw_.data(), re.data(), im.data(), half);
+                const float x0 = re[0] + im[0];
+                power[0]       = x0 * x0;
+                for (int k = 1; k < half / 2; ++k) {
+                    const int   nk                 = half - k;
+                    const float zr                 = re[static_cast<size_t>(k)];
+                    const float zi                 = im[static_cast<size_t>(k)];
+                    const float znr                = re[static_cast<size_t>(nk)];
+                    const float zni                = im[static_cast<size_t>(nk)];
+                    const float er                 = 0.5f * (zr + znr);
+                    const float ei                 = 0.5f * (zi - zni);
+                    const float orr                = 0.5f * (zi + zni);
+                    const float oi                 = 0.5f * (znr - zr);
+                    const float c                  = lhotse_tw_[static_cast<size_t>(k)].first;
+                    const float s                  = lhotse_tw_[static_cast<size_t>(k)].second;
+                    const float tr                 = orr * c - oi * s;
+                    const float ti                 = orr * s + oi * c;
+                    const float ar                 = er + tr;
+                    const float ai                 = ei + ti;
+                    const float br                 = er - tr;
+                    const float bi                 = ti - ei;
+                    power[static_cast<size_t>(k)]  = ar * ar + ai * ai;
+                    power[static_cast<size_t>(nk)] = br * br + bi * bi;
+                }
+                const int q                   = half / 2;
+                power[static_cast<size_t>(q)] = re[static_cast<size_t>(q)] * re[static_cast<size_t>(q)] +
+                                                im[static_cast<size_t>(q)] * im[static_cast<size_t>(q)];
+                float * mel_row               = out + static_cast<size_t>(t - frame_begin) * n_mels;
+                for (int m = 0; m < n_mels; ++m) {
+                    const LhotseMel & filter = lhotse_mel_[static_cast<size_t>(m)];
+                    float             energy = 0.0f;
+                    for (size_t i = 0; i < filter.weights.size(); ++i) {
+                        energy += filter.weights[i] * power[static_cast<size_t>(filter.first) + i];
+                    }
+                    mel_row[m] = std::log(std::max(energy, kMelEpsilon));
+                }
+            }
+        });
+        return;
+    }
     run_on_threads(workers, [&](int tid) {
         const int begin = std::min(frame_end, frame_begin + tid * per);
         const int end   = std::min(frame_end, begin + per);

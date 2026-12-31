@@ -1,9 +1,9 @@
 # TinyASR
 
 Status: reference oracle, F32 converter, C++ Zipformer2 runtime, smoke tests,
-and full-split FLEURS WER sweep complete (Stages 1-5 & 7); awaiting human
-sign-off on tolerances, capabilities, and quant dispositions, plus reference-host
-benchmarks (Stage 6).
+and full-split FLEURS WER sweep complete (Stages 1-5 & 7); tolerances,
+capabilities, and quant dispositions reviewed and accepted. Reference-host
+benchmarks (Stage 6) remain open.
 
 ## Identity
 
@@ -137,7 +137,7 @@ C++ ref-dtype FLEURS gate (full 647 utterances): batch-1 WER 8.63%
 b1-vs-b8 text differences via the lazy CPU worker pool in `run_batch`.
 
 Quant matrix (Stage 5 + Stage 7 full FLEURS en test, 647 utterances, batch 8,
-CPU; quant dispositions pending human review — see
+CPU; quant dispositions reviewed and accepted — see
 `reports/wer/tinyasr-en-es-it-pt.fleurs-en.summary.md`):
 
 | Preset | Size | CLI smoke (jfk) | Full FLEURS en WER (647 utt) |
@@ -168,7 +168,7 @@ uv run scripts/bench/run.py --models tinyasr-en-es-it-pt --backends cpu --sample
 
 One row per advertised capability. Stage 1 drafts the rows with `Status:
 TODO`; Stage 4 fills in the observed `Status` after running each command.
-The non-forced `Target` values below still need human sign-off.
+The non-forced `Target` values below were reviewed and accepted (2026-12-31).
 
 | Capability | Mode | Command / test | Expected observable | Target | Status |
 |------------|------|----------------|---------------------|--------|--------|
@@ -200,7 +200,9 @@ The non-forced `Target` values below still need human sign-off.
   mean removal, 0.97 pre-emphasis, a Povey window (`hann^0.85`), 512-point
   FFT, 20..7600 Hz triangular mel filters using `1127*ln(1+hz/700)`, and
   natural log with a `FLT_EPSILON` floor. It is the `lhotse` mode of the
-  shared `src/transcribe-kaldi-fbank.cpp`.
+  shared `src/transcribe-kaldi-fbank.cpp`, which now reproduces the author
+  Fbank bit-for-bit (f64 tables rounded to f32, f32 256-point complex FFT,
+  no FMA contraction); `enc.mel.in` drift vs the oracle is 0.0.
 - **Tokenizer gotchas.** `tokens.json` has a shared 32-token prefix followed
   by one 1024-token SentencePiece/BPE block per language (4128 total for this
   variant). Token IDs depend on the language block offset; there are duplicate
@@ -219,10 +221,12 @@ The non-forced `Target` values below still need human sign-off.
   the last chunk with silence and keep the live transcript. Automatic
   language detection and EOU/VAD integration remain follow-up work (TinyLID is
   a separate spoken-LID model with the LANGID role).
-- **Beam search.** Packs with a duration head use the author's `beam_tdt`.
-  Packs without one (`en-es-it-pt`, `en-fa`, `en-km`) deliberately do not use
-  the author's `beam_rnnt`, which emits at most one token per frame. Allowing
-  several gives lower WER on `en-es-it-pt` F32 (FLEURS, beam 4):
+- **Beam search (decision closed).** Packs with a duration head use the
+  author's `beam_tdt`. Packs without one (`en-es-it-pt`, `en-fa`, `en-km`)
+  keep multi-token-per-frame beam search as the default rather than the
+  author's one-token-per-frame `beam_rnnt`; the deviation is intentional and
+  gated by the WER evidence below. Allowing several tokens per frame gives
+  lower WER on `en-es-it-pt` F32 (FLEURS, beam 4):
 
   | Language | Several per frame | Author's one per frame |
   | --- | --- | --- |
@@ -233,6 +237,7 @@ The non-forced `Target` values below still need human sign-off.
 
   In English the one-per-frame search also returns 3 empty transcripts
   instead of 1, the same rows that are empty in the reference baseline.
+  Ablation artifacts: `reports/wer/2026-12-31-rerun/beam-ablation/`.
 - **Reference oracle.** The author runtime is Rust (`dkaraush/tinyasr`,
   pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`). The dumper builds a
   TZF3 container holding the original F32 checkpoint tensors (no quantization;
@@ -244,13 +249,22 @@ The non-forced `Target` values below still need human sign-off.
   `enc.projected`; Zapformer packs expose the same names with four stages
   (`enc.stage.{0..3}.out`). The C++ encoders write the same names under
   `TRANSCRIBE_DUMP_DIR`.
-- **Known F32 drift profile.** The provisional tolerances are magnitude-aware
-  and fail on the first comparison: observed drift is small but above
-  `1e-4 * p99_abs` because the author frontend uses an F32 twiddle/power FFT
-  while the C++ port uses an F64 radix-2 FFT, and accumulation order differs
-  through the six Zipformer stacks (observed max_abs: mel `2.98e-3`,
-  enc.out `6.53e-3`, enc.projected `2.63e-2`; transcript exact). Stage 4 must
-  record the final widened tolerances and mechanism.
+- **Known F32 drift profile.** The frontend now matches the author Fbank
+  bit-for-bit (`enc.mel.in` drift 0.0 on both variants; mel tolerances are a
+  `1e-5`/`1e-6` cross-platform rounding guard). The remaining drift is ggml
+  accumulation order through the encoder stacks: observed max_abs for
+  Zipformer is enc.out `6.53e-3`, enc.projected `2.63e-2` (transcript exact),
+  and for Zapformer enc.out `2.22e-3`, enc.projected `6.00e-2`. Tolerance
+  entries for those tensors stay at the observed-drift recipe.
+- **Source audit.** The initial handler was ported from `audio.cpp`; it was
+  audited against `dkaraush/tinyasr` and aligned on: decoder grouped-conv
+  width (always 4 groups, so the config now only requires `decoder_dim % 4`),
+  EOU token 12 (kept in the allowed decoding set and stripped from text;
+  duplicate quote pieces in language blocks stay ordinary punctuation), and
+  text cleanup (`text::words` + position-aware `balance_quotes`, replacing the
+  audio.cpp straight-quote erase, count-based guillemet erase, trailing-mark
+  trim, and uppercase table). The multi-token beam deviation above is the one
+  remaining intentional behavioral difference.
 - **Converter mapping.** Training keys
   `encoder.encoders.<s>[.encoder].layers.<l>` map to `encoder.<s>.layer.<l>`;
   `conv_module*.depthwise_conv.*` maps to `conv_module*.*`; the unused
@@ -265,8 +279,10 @@ The non-forced `Target` values below still need human sign-off.
   oracle 8.96%; F32 8.63% (ref gate PASS, max allowed 8.97%); F16 8.64%,
   Q8_0 8.57%, Q6_K 8.61%, Q5_K_M 8.58%, Q4_K_M 8.66%. Text diffs vs F32:
   F16 2 (0 punctuation-only), Q8_0 77 (23), Q6_K 152 (42), Q5_K_M 160 (46),
-  Q4_K_M 215 (44). Quant dispositions remain PENDING HUMAN REVIEW; summary
-  at `reports/wer/tinyasr-en-es-it-pt.fleurs-en.summary.md`.
+  Q4_K_M 215 (44). Quant dispositions were reviewed and accepted: every
+  preset is within ±0.03pp of F32 WER, text differences grow monotonically
+  with compression and are punctuation-heavy; summary at
+  `reports/wer/tinyasr-en-es-it-pt.fleurs-en.summary.md`.
 - **Reference WER baseline.** `reports/wer/tinyasr-en-es-it-pt-REF.fleurs-en.{jsonl,score.json}`:
   8.96% WER on FLEURS en test (647 utterances, 3 empty beam=4 rows from the
   whole-clip oracle). The author README's FLEURS en score is 7.8% (delta

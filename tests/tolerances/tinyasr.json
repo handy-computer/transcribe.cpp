@@ -18,15 +18,17 @@
     "  recipe finalized = max(1.5 * observed C++ drift, provisional budget, 1e-6).",
     "",
     "DRIFT SOURCES (named)",
-    "- Frontend FFT precision: the author Fbank uses F32 twiddles/power while the",
-    "  C++ port uses an F64 radix-2 FFT; mel max drift 2.98e-3 on samples/jfk.wav.",
+    "- Frontend: the lhotse fbank path reproduces the author Fbank bit-for-bit",
+    "  (f64 tables rounded to f32, f32 256-point FFT, no FMA contraction);",
+    "  enc.mel.in drift is 0.0 on samples/jfk.wav. Its tolerance is a small",
+    "  cross-platform rounding guard, not a fitted drift budget.",
     "- Accumulation order through six Zipformer stacks: stage outputs drift a few",
     "  e-3 max; enc.out and enc.projected amplify through the final 512-wide",
     "  projection (observed enc.projected max 2.63e-2, mean 1.51e-3).",
     "- Transcript is exact on samples/jfk.wav.",
     "",
     "WIDENED VS STAGE 2 PROVISIONAL",
-    "- enc.mel.in: observed max 2.982e-03 mean 6.387e-06, final max 4.473e-03 mean 6.201e-05 (widened vs provisional: max 3.0x)",
+    "- enc.mel.in: observed max 0.000e+00 mean 0.000e+00, final max 1.000e-05 mean 1.000e-06 (cross-platform rounding guard)",
     "- enc.out: observed max 6.531e-03 mean 3.465e-04, final max 9.796e-03 mean 5.198e-04 (widened vs provisional: max 243.8x, mean 421.8x)",
     "- enc.projected: observed max 2.633e-02 mean 1.506e-03, final max 3.950e-02 mean 2.259e-03 (widened vs provisional: max 191.8x, mean 325.0x)",
     "- enc.stage.0.out: observed max 3.329e-03 mean 2.957e-04, final max 4.994e-03 mean 4.436e-04 (widened vs provisional: max 72.3x, mean 192.3x)",
@@ -37,11 +39,11 @@
     "- enc.stage.5.out: observed max 6.531e-03 mean 5.658e-04, final max 9.796e-03 mean 8.487e-04 (widened vs provisional: max 215.0x, mean 511.8x)",
     "- enc.subsample.out: observed max 6.831e-05 mean 8.910e-06, final max 1.025e-04 mean 1.337e-05 (widened vs provisional: max 1.9x, mean 7.6x)",
     "",
-    "Sign-off: pending human review (Stage 4 Step 5)."
+    "Sign-off: reviewed and accepted (2026-12-31); drift mechanisms named above."
   ],
   "enc.mel.in": {
-    "max_abs": 0.004473209381103516,
-    "mean_abs": 6.200877797420854e-05,
+    "max_abs": 1e-05,
+    "mean_abs": 1e-06,
     "_seen_in": [
       "tinyasr-en-es-it-pt"
     ]

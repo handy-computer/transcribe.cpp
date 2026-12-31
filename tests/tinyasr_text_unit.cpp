@@ -1,5 +1,7 @@
 // tinyasr_text_unit.cpp - text cleanup and language lookup for the TinyASR
-// family.
+// family. Text cleanup follows the author runtime's text.rs words() +
+// balance_quotes(): split on the word marker, drop the EOU token (id 12), and
+// fix/drop unmatched guillemets by position.
 
 #include "arch/tinyasr/tinyasr.h"
 
@@ -46,22 +48,48 @@ int main() {
     check_language({ "en", "es" }, "", -1);
     check_language({ "en", "es" }, "fr", -1);
 
-    check_text({ "<blk>", "\xE2\x96\x81hello", ",", " ", "world", "." }, { 1, 2, 3, 4, 5 }, "Hello, world.");
-    check_text({ "<blk>",
-                 "\xE2\x96\x81"
-                 "so",
-                 " \"it\"",
-                 "\xE2\x96\x81"
-                 "is",
-                 "," },
-               { 1, 2, 3, 4 }, "So it is");
-    check_text({ "<blk>", ",", ".", "-", " ", "\xE2\x80\x94" }, { 1, 2, 3, 4, 5 }, "");
-    check_text({ "<blk>", "\xD2\x91\xD0\xB0\xD0\xBD\xD0\xBE\xD0\xBA", "!" }, { 1, 2 },
-               "\xD2\x90\xD0\xB0\xD0\xBD\xD0\xBE\xD0\xBA!");
-    check_text({ "<blk>", "\xC9\x99tir", "!" }, { 1, 2 }, "\xC6\x8Ftir!");
-    check_text({ "<blk>", "\xC3\x9F",
-                 " "
-                 "a" },
-               { 1, 2 }, "SS a");
+    // Words split on the marker; punctuation attaches to the previous word.
+    check_text({ "", "\xE2\x96\x81hello", ",", " ", "world", "." }, { 1, 2, 3, 4, 5 }, "hello, world.");
+
+    // EOU token 12 is not text; duplicate quote tokens in language blocks stay.
+    std::vector<std::string> pieces(42, "");
+    pieces[1]  = "\xE2\x96\x81hi";
+    pieces[2]  = ",";
+    pieces[12] = "\"";
+    pieces[41] = "\"";
+    check_text(pieces, { 1, 2, 12 }, "hi,");
+    check_text(pieces, { 1, 41 }, "hi\"");
+
+    // No uppercase pass and no trailing-punctuation trim (author whole-clip path).
+    check_text({ "", "\xE2\x96\x81\xC9\x99tir", "!" }, { 1, 2 }, "\xC9\x99tir!");
+    check_text({ "", "\xE2\x96\x81hello", "," }, { 1, 2 }, "hello,");
+
+    // balance_quotes: unmatched marks drop; wrong direction is fixed by position.
+    check_text({ "", "\xE2\x96\x81\xD0\x9F\xD1\x80\xD0\xBE\xD0\xB5\xD0\xBA\xD1\x82",
+                 "\xE2\x96\x81\xC2\xAB\xD0\x9A\xD1\x82\xD0\xBE",
+                 "\xE2\x96\x81\xD1\x81\xD0\xB2\xD0\xB5\xD1\x80\xD1\x85\xD1\x83" },
+               { 1, 2, 3 },
+               "\xD0\x9F\xD1\x80\xD0\xBE\xD0\xB5\xD0\xBA\xD1\x82 \xD0\x9A\xD1\x82\xD0\xBE "
+               "\xD1\x81\xD0\xB2\xD0\xB5\xD1\x80\xD1\x85\xD1\x83");
+    check_text({ "", "\xE2\x96\x81\xD1\x84\xD0\xB8\xD0\xBB\xD1\x8C\xD0\xBC",
+                 "\xE2\x96\x81\xC2\xBB\xD0\x9E\xD0\xB4\xD0\xB8\xD1\x81\xD1\x81\xD0\xB5\xD1\x8F\xC2\xAB",
+                 "\xE2\x96\x81\xD1\x81\xD0\xBE\xD0\xB1\xD1\x80\xD0\xB0\xD0\xBB" },
+               { 1, 2, 3 },
+               "\xD1\x84\xD0\xB8\xD0\xBB\xD1\x8C\xD0\xBC "
+               "\xC2\xAB\xD0\x9E\xD0\xB4\xD0\xB8\xD1\x81\xD1\x81\xD0\xB5\xD1\x8F\xC2\xBB "
+               "\xD1\x81\xD0\xBE\xD0\xB1\xD1\x80\xD0\xB0\xD0\xBB");
+    check_text({ "", "\xE2\x96\x81\xC2\xAB\xD0\x94\xD0\xB0\xC2\xBB,",
+                 "\xE2\x96\x81\xD1\x81\xD0\xBA\xD0\xB0\xD0\xB7\xD0\xB0\xD0\xBB", "\xE2\x96\x81\xD0\xBE\xD0\xBD" },
+               { 1, 2, 3 },
+               "\xC2\xAB\xD0\x94\xD0\xB0\xC2\xBB, \xD1\x81\xD0\xBA\xD0\xB0\xD0\xB7\xD0\xB0\xD0\xBB \xD0\xBE\xD0\xBD");
+    check_text({ "", "\xE2\x96\x81\xD0\xA4\xD0\xB8\xD0\xBB\xD1\x8C\xD0\xBC",
+                 "\xE2\x96\x81\xD0\x9E\xD0\xB4\xD0\xB8\xD1\x81\xD1\x81\xD0\xB5\xD1\x8F\xC2\xBB",
+                 "\xE2\x96\x81\xD1\x81\xD0\xBE\xD0\xB1\xD1\x80\xD0\xB0\xD0\xBB" },
+               { 1, 2, 3 },
+               "\xD0\xA4\xD0\xB8\xD0\xBB\xD1\x8C\xD0\xBC \xD0\x9E\xD0\xB4\xD0\xB8\xD1\x81\xD1\x81\xD0\xB5\xD1\x8F "
+               "\xD1\x81\xD0\xBE\xD0\xB1\xD1\x80\xD0\xB0\xD0\xBB");
+    check_text({ "", "\xE2\x96\x81\xD1\x81\xD0\xBA\xD0\xB0\xD0\xB7\xD0\xB0\xD0\xBB", "\xE2\x96\x81\xC2\xAB",
+                 "\xE2\x96\x81\xD0\xB4\xD0\xB0" },
+               { 1, 2, 3 }, "\xD1\x81\xD0\xBA\xD0\xB0\xD0\xB7\xD0\xB0\xD0\xBB \xD0\xB4\xD0\xB0");
     return failures == 0 ? 0 : 1;
 }
