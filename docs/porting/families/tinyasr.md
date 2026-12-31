@@ -5,12 +5,10 @@ architectures (Zipformer v9a and Zapformer v10), built from the **released INT4
 runtime weights** (`models/<pack>.tzf.gz`, `runtime_sha256` verified): 137/137
 manifest cases within finalized tolerances with exact transcripts against the
 pinned HF reference adapter reading the same weights; ctest and clang-format
-clean. All 38 GGUFs live under `/home/evans/tinyasr/models-int4/` (local, one
-GGUF per pack, no second variant); the 10 previously-dequantized packs produce
+clean. One F32 GGUF per pack (local, not committed, no second variant); the 10 previously-dequantized packs produce
 tensor-identical GGUFs from the released model. CPU-only runtime. Full-split
-FLEURS test WER/CER was re-measured for the changed configs (`en`, `uk`, `ru`,
-`ka`); `zh`/`ja` tensors are unchanged from the previous dequantized
-checkpoint. Nothing has been published.
+FLEURS test (`en`, `uk`, `ru`, `zh`, `ja`, `ka`): reference, batch 1 and batch 8
+give identical transcripts (4,746/4,746). Nothing has been published.
 
 ## Identity
 
@@ -46,7 +44,7 @@ checkpoint. Nothing has been published.
   Apache-2.0 HF `train/` PyTorch modules and the in-repo PR #350 en-ru-uk
   Zipformer slice with credit (below).
 
-- **Weight origin (int4-weights branch):** every GGUF is dequantized from the
+- **Weight origin:** every GGUF is dequantized from the
   released INT4 runtime model `models/<pack>.tzf.gz` (all 38 packs; SHA-256
   checked against `runtime_sha256` in `checkpoints/manifest.json`) using
   upstream `train/model_io.py` + `train/dequantize.py --training-layout`
@@ -187,11 +185,9 @@ checkpoint. Nothing has been published.
   `tools/transcribe-quantize/policy.cpp`,
   `scripts/lib/test_quant_policy_sync.py`, `scripts/lib/gguf_common.py`.
 - Model weights/GGUFs: released INT4 runtime models (`models/<pack>.tzf.gz`
-  from the pinned HF snapshot) and converted F32 GGUFs under
-  `/home/evans/tinyasr/models-int4/tinyasr-<pack>/tinyasr-<pack>-F32.gguf`
-  (38 files, 9.05 GiB, **local, not committed**); one F32 GGUF per pack, no
-  second variant. Previous float32-master GGUFs live under
-  `/home/evans/tinyasr/models/` for comparison only. The reference snapshot
+  from the pinned HF snapshot) and converted F32 GGUFs
+  (`models/tinyasr-<pack>/tinyasr-<pack>-F32.gguf`, 38 files, 9.05 GiB,
+  **local, not committed**), one per pack. The reference snapshot
   used for validation is the pinned `TelegramMessenger/TinyASR` snapshot;
   weights and GGUFs live under a local model cache outside the repository.
   Quant/bench/WER measurement reports and logs are local validation artifacts
@@ -233,7 +229,7 @@ full snapshot, `--tzf` overrides a single file:
 uv run --project scripts/envs/tinyasr scripts/convert-tinyasr.py \
   --snapshot <pinned-TinyASR-snapshot> \
   --tzf-dir "$TRANSCRIBE_TINYASR_TZF_DIR" \
-  --models-dir /home/evans/tinyasr/models-int4 --all
+  --models-dir models --all
 ```
 
 Preflight gates (Gate A expected WARN on all 38 because the HF repo has no
@@ -284,6 +280,9 @@ Local quantization, benchmark and bounded WER evidence (Stages 5–7 partial;
 not publication-ready):
 
 ```bash
+# (quant matrix, benchmark and bounded check below ran on the earlier
+# float32-checkpoint GGUFs and were not repeated for the INT4-derived ones)
+
 # quant matrix for every pack (F16, Q8_0, Q6_K, Q5_K_M, Q4_K_M alongside F32)
 for g in models/tinyasr-*/tinyasr-*-F32.gguf; do
   uv run scripts/quantize-all.py "$g"
@@ -305,8 +304,8 @@ build/bin/transcribe-bench --backend cpu --threads 4 --iters 5 --warmup 1 \
 ```
 
 Full-split FLEURS test WER/CER results for the INT4-derived GGUFs
-(reference and C++ both read the released INT4 weights; batch 1, CPU
-threads=1, greedy; scored with `scripts/wer/score.py`; full split per
+(reference and C++ both read the released INT4 weights; batch 1 and batch 8,
+CPU threads=1, greedy; scored with `scripts/wer/score.py`; full split per
 config):
 
 | Language | Variant | Metric | N | Old F32-master WER/CER (C++ = ref) | New INT4 C++ (Ref, exact) | Published INT4 (beam=4, 400 clips) |
@@ -315,18 +314,15 @@ config):
 | `uk` | `tinyasr-en-ru-uk` | WER | 750 | 7.12% | 6.87% (exact 750/750) | 6.55% |
 | `ru` | `tinyasr-en-ru-uk` | WER | 775 | 6.85% | 6.75% (exact 775/775) | 5.11% |
 | `ka` | `tinyasr-ka-hy` | WER | 979 | 16.12% | 14.45% (exact 979/979) | 13.23% |
-| `zh` | `tinyasr-zh` | CER | 945 | 9.78% | unchanged (tensors identical to prior dequantized checkpoint, not re-run) | 9.97% |
-| `ja` | `tinyasr-ja` | CER | 650 | 7.94% | unchanged (tensors identical to prior dequantized checkpoint, not re-run) | 7.71% |
+| `zh` | `tinyasr-zh` | CER | 945 | 9.78% | 9.78% (exact 945/945) | 9.97% |
+| `ja` | `tinyasr-ja` | CER | 650 | 7.94% | 7.94% (exact 650/650) | 7.71% |
 
-The old F32-master WER/CER numbers (`en` 8.46%, `uk` 7.12%, `ru` 6.85%,
-`zh` 9.78%, `ja` 7.94%, `ka` 16.12%) were measured from the float32
-safetensors `checkpoints/float32/*`; the new `en`/`uk`/`ru`/`ka` numbers are
-from the released INT4-derived GGUFs on the same full-split manifests, CPU
-batch 1, greedy. The published column is the upstream README table (INT4
-runtime, beam=4, 400 clips) recorded for comparison only (the GPL runtime and
-its beam search are not our gate). `zh` and `ja` tensors are byte-identical to
-the previous dequantized checkpoints (see the 10-pack identity check) so no
-new WER run was needed.
+The old F32-master WER/CER numbers were measured from the float32 safetensors
+`checkpoints/float32/*`; the new numbers are from the released INT4-derived
+GGUFs on the same full-split manifests. `zh` and `ja` are unchanged because
+their tensors are byte-identical (see the 10-pack identity check). The published
+column is the upstream README table (INT4 runtime, beam=4, 400 clips), recorded
+for comparison only (the GPL runtime and its beam search are not our gate).
 
 Full-split WER for the remaining 34 packs (and uncovered rows such as `hy`), per-quant full-split WER,
 the Stage 6 publication matrix (Apple M4 Max + AMD Ryzen 7 PRO 4750U) and
@@ -359,8 +355,8 @@ committed). A full-split FLEURS test ref-dtype WER/CER gate across 6 representat
 configs (`en`, `uk`, `ru`, `zh`, `ja`, `ka`; 4,746 utterances, 15.04 h, 0
 excluded >35 s; 0.0000 pp delta and 4,746/4,746 exact raw and normalized
 transcripts for both batch 1 and batch 8 vs the pinned HF reference) plus a
-bounded 128-utterance Q8_0/Q4_K_M spot-check on `ru` are recorded in local WER
-artifacts (not committed); full-split WER sweeps for the remaining packs and
+bounded 128-utterance Q8_0/Q4_K_M spot-check on `ru` (run on the earlier
+float32-checkpoint GGUFs) are recorded in local WER artifacts (not committed); full-split WER sweeps for the remaining packs and
 publication benchmarks/ship docs remain future work.
 
 ## Notes
@@ -404,45 +400,43 @@ publication benchmarks/ship docs remain future work.
   ids are append-only, so already committed text never changes. Sessions
   shorter than 20 s never reset and stay byte-identical to the unsegmented
   streaming path. The upstream PyTorch model is trained on <=30 s audio and
-  degrades the same way when given minutes of audio in one pass (its
-  streaming run on the long `en` items matched ours byte-for-byte before
-  segmentation; full-context on the same items gave 39.02% WER vs 35.47%
-  streaming, and the upstream README uses VAD), so segmentation is required,
-  not a porting artifact. Long-form state is discarded between utterances; a
+  degrades when given minutes of audio in one pass: with the same INT4 weights
+  it scored 41.21% WER full-context and 21.72% streaming on the long `en` items
+  (8.79% per clip) and 26.46% / 33.14% CER on `ja` (9.15% per clip). The
+  unsegmented C++ streaming path gave the same 21.72% and 33.14%, and the
+  upstream README uses VAD, so segmentation is required, not a porting
+  artifact. Long-form state is discarded between utterances; a
   long run does not alter a following short run. Cancellation is supported on
   both paths; timestamps are not (`TRANSCRIBE_TIMESTAMPS_NONE`).
 - **Long-form accuracy (measured):** concatenated FLEURS test items (4 items
-  per model, 18 long clips per item) against the item reference, held out
-  from the pause-detector tuning (tuned on other FLEURS clips), compared with
-  the same per-clip decoding measured before the change:
+  per model, 18 long clips per item) against the item reference, held out from
+  the pause-detector tuning (tuned on other FLEURS clips), INT4-derived GGUFs.
+  "Per-clip" decodes the 18 source clips separately and joins the text.
+  "Unsegmented" is streaming before segmentation existed.
 
-  | model / language | long offline | per-clip offline | long streaming | per-clip streaming | unsegmented streaming (before) |
+  | model / language | long offline | per-clip offline | long streaming | per-clip streaming | unsegmented streaming |
   | --- | --- | --- | --- | --- | --- |
-  | `tinyasr-en-ru-uk` / `en` (Zipformer, WER) | 9.87% | 9.70% | 16.80% | 13.50% | 35.47% |
-  | `tinyasr-en-ru-uk` / `ru` (Zipformer, WER) | 7.53% | 7.75% | 10.96% | 11.34% | not measured |
-  | `tinyasr-en-ru-uk` / `uk` (Zipformer, WER) | 9.28% | 8.04% | 12.86% | 11.05% | not measured |
-  | `tinyasr-ja` / `ja` (Zapformer, CER) | 9.98% | 9.15% | 21.62% | 15.93% | 33.14% |
-  | `tinyasr-ka-hy` / `ka` (Zapformer, WER) | 18.18% | 16.67% | 24.87% | 21.43% | not measured |
+  | `tinyasr-en-ru-uk` / `en` (Zipformer, WER) | 10.65% | 8.79% | 14.53% | 13.54% | 21.72% |
+  | `tinyasr-en-ru-uk` / `ru` (Zipformer, WER) | 8.43% | 8.01% | 10.70% | 11.34% | not measured |
+  | `tinyasr-en-ru-uk` / `uk` (Zipformer, WER) | 9.41% | 7.73% | 12.86% | 10.43% | not measured |
+  | `tinyasr-ja` / `ja` (Zapformer, CER) | 9.98% | 9.15% | 21.62% | 16.54% | 33.14% |
+  | `tinyasr-ka-hy` / `ka` (Zapformer, WER) | 15.95% | 14.44% | 22.64% | 17.65% | not measured |
 
-  The long offline and per-clip offline rows use the same reference; per-clip
-  values for `en`/`ja` are the pre-change measurements (the short path is
-  unchanged), `ru`/`uk`/`ka` were measured in this run. Long streaming is a
-  pause reset every 20-30 s, so it stays near per-clip streaming instead of
-  collapsing like one unbroken stream. Full-split FLEURS WER above was
-  measured on <=35 s per-clip offline items and is unchanged. Short audio (all
-  38 packs, offline and streaming) is byte-identical to the pre-change
-  baseline.
-- **10-minute benchmark (GB10 CPU, 8 threads):** 600 s of concatenated
-  `tinyasr-en-ru-uk` audio: offline 14.7 s wall, streaming 38.9 s wall; peak
-  RSS for both ~745,040 KiB in the child-runner that also measures the
-  segments (short 35 s offline peak in the same runner was 429,016 KiB).
+  Splitting costs 0.4-1.9 pp offline compared with per-clip decoding. Long
+  streaming is within 1 pp of per-clip streaming on `en` and `ru` but 2.4 pp
+  behind on `uk` and about 5 pp behind on `ja` and `ka`. The pause detector
+  was tuned on limited data. Short audio (all 38 packs, offline and streaming)
+  is byte-identical to the build before segmentation.
+- **10-minute benchmark (GB10 CPU, 8 threads):** 600 s of audio through
+  `tinyasr-en-ru-uk`: offline 15.6 s wall, peak RSS 412,084 KiB; streaming
+  37.7 s wall, peak RSS 294,456 KiB (a 35 s offline clip peaks at 431,396 KiB).
 - **Architecture/checkpoint caveats:** 3 Zipformer packs (`en-es-it-pt`,
   `en-fa`, `en-km`) are RNN-T without LSTM/duration/lang_dec; optional
   `lang_dec.weight` exists in 6 Zipformer packs and in all Zapformer packs
   and is applied to predictor output before the joiner; alias packs
   (`ar`, `zh`, `hi-mr-ur`, `id-ms`, `pl-cs-sk`, `tr-az`) trim dead `<unused>`
-  blocks to active vocab with `active_lang_blocks=1`; `uz` drops dead block 1
-  (`ru`) and remaps `lang_embed` rows as described above. Zapformer streaming
+  blocks to active vocab with `active_lang_blocks=1`; the released `uz` model
+  already has the runtime 4128-row layout, so no remap is applied. Zapformer streaming
   uses a non-causal `ZapConv2dSubsampling` with a sliding
   `2*chunk+19`-mel-window adapter matching the reference (`chunk=16` top-rate
   frames); Zipformer streaming uses its causal cached stem window
@@ -451,8 +445,9 @@ publication benchmarks/ship docs remain future work.
 - **Deferred capabilities:** timestamps, EOU head (`en-ru-uk`,
   `en-es-it-pt`), `tinylid`, `tinypar`, translation/diarization/language
   detection, and native `.tzf.gz` are out of scope for v1 (see table). Local
-  quant matrix, representative GB10 CPU benchmarks, bounded 128-utterance
-  FLEURS WER/CER checks (incl. `ru` quant spot-check), and the 6-config
+  quant matrix, representative GB10 CPU benchmarks and bounded 128-utterance
+  FLEURS WER/CER checks (incl. `ru` quant spot-check), all on the earlier
+  float32-checkpoint GGUFs, and the 6-config
   full-split FLEURS test ref-dtype WER/CER gate (4,746/4,746 exact at batch 1
   and batch 8) are recorded in local validation artifacts (not committed);
   full-split WER sweeps for the remaining packs/languages, per-quant
@@ -467,8 +462,11 @@ publication benchmarks/ship docs remain future work.
   because FLEURS has no config. Oracle oddities worth noting:
   `gu-bn-pa-si-or-as` mixes Indic scripts from its merged shared vocab;
   `am` streaming starts with an English fragment; `ka` streaming omits the
-  first phrase; `uz` Latin orthography differs slightly from the FLEURS
-  reference while Cyrillic is close and English is exact; Arabic alias rows
+  first phrase; `uz` Latin output uses the new Uzbek
+  alphabet (`ş ç ö ğ`) while FLEURS writes `sh ch oʻ gʻ`, so the full `uz` test
+  split (862 utterances) scores 38.39% WER raw and 11.00% WER / 3.21% CER after
+  folding the two spellings (upstream publishes 10.1% / 2.4%, beam=4, 400
+  clips); Cyrillic output is close and English is exact; Arabic alias rows
   decode identical transcripts on identical audio; Japanese script rows
   switch scripts correctly.
 - **Preflight/log notes:** Gate A logs report 38 WARN / 0 FAIL (expected
