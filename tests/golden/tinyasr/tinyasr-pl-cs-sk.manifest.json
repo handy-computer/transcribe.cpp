@@ -18,7 +18,7 @@
     ]
   },
   "expected_dtype": "float32",
-  "dtype_source": "weights_header",
+  "dtype_source": "manual",
   "frontend": {
     "sample_rate": 16000,
     "n_mels": 80,
@@ -89,5 +89,12 @@
         "80"
       ]
     }
-  ]
+  ],
+  "weight_origin": "int4_tzf_dequantized",
+  "weight_source": {
+    "file": "models/pl-cs-sk.tzf.gz",
+    "format": "TZF6",
+    "sha256": "66ecf9a7b787e9dc77e8b1eb56357e38f309101ea8c531825b34961f8da891fd",
+    "manifest_weight_origin": "original"
+  }
 }

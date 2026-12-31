@@ -18,7 +18,7 @@
     ]
   },
   "expected_dtype": "float32",
-  "dtype_source": "weights_header",
+  "dtype_source": "manual",
   "frontend": {
     "sample_rate": 16000,
     "n_mels": 80,
@@ -83,5 +83,12 @@
         "80"
       ]
     }
-  ]
+  ],
+  "weight_origin": "int4_tzf_dequantized",
+  "weight_source": {
+    "file": "models/tr-az.tzf.gz",
+    "format": "TZF4",
+    "sha256": "8c24de3262e4615cb0734a32be7ebf9e48eaddf60d9a9bfd4f95d16bb0691a78",
+    "manifest_weight_origin": "dequantized"
+  }
 }

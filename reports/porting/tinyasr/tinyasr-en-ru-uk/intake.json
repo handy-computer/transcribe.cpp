@@ -30,8 +30,8 @@
     "safetensors_header": {
       "kind": "hf_file",
       "path": "checkpoints/float32/en-ru-uk/model.safetensors",
-      "status": "found",
-      "detail": "798 tensors dtypes={'F32': 798} sha256=e5c47d158af0c31fe0dde7471876b967f6b0cadb99964caa9e2e3108dc72f461"
+      "status": "accepted_gap",
+      "detail": "Legacy float32 checkpoint is not the GGUF weight source; GGUF weights are dequantized from the released INT4 runtime model en-ru-uk.tzf.gz (runtime_sha256 verified, format=TZF3)."
     },
     "frontend": {
       "kind": "reference_code",
@@ -44,15 +44,21 @@
       "path": "train/support/v5tok.py",
       "status": "manual",
       "detail": "Shared 32-token prefix + language blocks (or merged shared vocab when lang_size=0); id 12 EOU."
+    },
+    "runtime_model": {
+      "kind": "hf_file",
+      "path": "models/en-ru-uk.tzf.gz",
+      "status": "found",
+      "detail": "en-ru-uk.tzf.gz format=TZF3 bytes=5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53 expanded via train/dequantize.py --training-layout semantics; tensor_count=794 dropped_unsupported=['eou_head.att.bias', 'eou_head.att.weight', 'eou_head.d.0.bias', 'eou_head.d.0.weight', 'eou_head.e.0.bias', 'eou_head.e.0.weight', 'eou_head.out.0.bias', 'eou_head.out.0.weight', 'eou_head.out.2.bias', 'eou_head.out.2.weight', 'eou_head.pos'] transforms=['restored scalar parameter shapes', 'dropped unsupported eou_head tensors']"
     }
   },
   "variants": [
     {
       "name": "tinyasr-en-ru-uk",
       "files": [
+        "models/en-ru-uk.tzf.gz",
         "checkpoints/float32/en-ru-uk/config.json",
-        "checkpoints/float32/en-ru-uk/tokens.json",
-        "checkpoints/float32/en-ru-uk/model.safetensors"
+        "checkpoints/float32/en-ru-uk/tokens.json"
       ]
     }
   ],
@@ -147,7 +153,7 @@
       "chunk": 16,
       "tdt_duration_head": true,
       "lang_dec": false,
-      "weight_origin": "original",
+      "weight_origin": "int4_tzf_dequantized",
       "pos_dim": 48,
       "feedforward_dim": [
         512,
@@ -181,14 +187,32 @@
   "dtype": {
     "expected": "float32",
     "source": "weights_header",
-    "evidence": "All 798 tensors in the pinned safetensors header are F32 (weight_origin=original; sha256=e5c47d158af0c31fe0dde7471876b967f6b0cadb99964caa9e2e3108dc72f461).",
+    "evidence": "Weights expanded from the released INT4 runtime file models/en-ru-uk.tzf.gz (TZF3, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=original) was not the source. Expanded tensors are float32 (count=794; transforms=['restored scalar parameter shapes', 'dropped unsupported eou_head tensors']; dropped_unsupported=['eou_head.att.bias', 'eou_head.att.weight', 'eou_head.d.0.bias', 'eou_head.d.0.weight', 'eou_head.e.0.bias', 'eou_head.e.0.weight', 'eou_head.out.0.bias', 'eou_head.out.0.weight', 'eou_head.out.2.bias', 'eou_head.out.2.weight', 'eou_head.pos']).",
     "details": {
       "header_distribution": {
         "F32": 798
       },
-      "weight_origin": "original",
+      "weight_origin": "int4_tzf_dequantized",
       "sha256": "e5c47d158af0c31fe0dde7471876b967f6b0cadb99964caa9e2e3108dc72f461",
-      "bytes": 264887600
+      "bytes": 264887600,
+      "weight_source_file": "en-ru-uk.tzf.gz",
+      "weight_source_format": "TZF3",
+      "weight_source_sha256": "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+      "checkpoint_vocab_rows": 3104,
+      "trimmed_vocab_rows": 0,
+      "dropped_unsupported": [
+        "eou_head.att.bias",
+        "eou_head.att.weight",
+        "eou_head.d.0.bias",
+        "eou_head.d.0.weight",
+        "eou_head.e.0.bias",
+        "eou_head.e.0.weight",
+        "eou_head.out.0.bias",
+        "eou_head.out.0.weight",
+        "eou_head.out.2.bias",
+        "eou_head.out.2.weight",
+        "eou_head.pos"
+      ]
     }
   },
   "frontend": {

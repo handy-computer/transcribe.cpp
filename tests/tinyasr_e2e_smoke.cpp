@@ -1,4 +1,4 @@
-// Public ABI only. Expected text and token counts from the F32 CPU reference.
+// Public ABI only. Expected text and token counts from the INT4-derived F32 CPU reference.
 #include "transcribe.h"
 #include "wav.h"
 
@@ -31,10 +31,10 @@ struct Sample {
 };
 
 constexpr Sample samples[] = {
-    { "jfk.wav",       nullptr, 32,
-     "And so, my fellow Americans ask not what your country can do for you, ask what you can do for your country." },
-    { "fleurs-en.wav", "en",    42,
-     "However, due to the slow communication channels, styles in the West could lag behind by 25 to 30 years."     },
+    { "jfk.wav",       nullptr, 33,
+     "And so, my fellow Americans ask not what your country can do for you. Ask what you can do for your country." },
+    { "fleurs-en.wav", "en",    41,
+     "However, due to the slow communication channels, styles in the West could lag behind by 25-30 years."        },
     { "fleurs-ru.wav", "ru",    52,
      "В различных местах Рима были установлены большие телевизионные экраны, с помощью которых люди могли "
       "наблюдать за церемонией."                                                                                   },
@@ -107,7 +107,7 @@ void check_stream(transcribe_session * session, const std::vector<float> & audio
     CHECK(transcribe_stream_n_committed_segments(session) == 1);
     // Greedy streaming has different punctuation from the full-context pass.
     const char * expected =
-        "В различных местах Рима были установлены большие телевизионные экраны с помощью которых "
+        "В различных местах Рима были установлены большие телевизионные экраны, с помощью которых "
         "люди могли наблюдать за церемонией.";
     CHECK(std::strcmp(transcribe_full_text(session), expected) == 0);
     transcribe_stream_text text;

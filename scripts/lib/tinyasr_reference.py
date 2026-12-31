@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from functools import partial
@@ -27,10 +28,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import torch
 from lhotse import Fbank, FbankConfig
-from safetensors.torch import load_file
 from torch import nn
+
+from lib.tinyasr_tzf import pad_language_rows, read_tzf, training_layout
 
 REPO = "TelegramMessenger/TinyASR"
 REVISION = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
@@ -157,8 +160,7 @@ def _resolve_snapshot(model: str, revision: str, pack: str, arch: str | None = N
         f"checkpoints/float32/{pack}/config.json",
         f"checkpoints/float32/{pack}/tokens.json",
         f"checkpoints/float32/{pack}/tokenizer/own.json",
-        f"checkpoints/float32/{pack}/model.safetensors",
-        f"checkpoints/float32/{pack}/model.dequantized.safetensors",
+        f"models/{pack}.tzf.gz",
         f"{RECIPES['zipformer']}/*.py",
         f"{RECIPES['zapformer']}/*.py",
     ]
@@ -167,39 +169,57 @@ def _resolve_snapshot(model: str, revision: str, pack: str, arch: str | None = N
 
 def _resolve_weight_file(
     root: Path, model: str, revision: str, pack: str, arch: str,
-    weights_dir: str | None,
-) -> tuple[Path, str]:
+    tzf_dir: str | None,
+) -> tuple[Path, str, dict]:
+    """Resolve the released models/<pack>.tzf.gz, verify runtime_sha256 and
+    return its expanded training-layout float32 weights."""
     manifest_path = root / "checkpoints/manifest.json"
-    rel = None
+    entry = None
     if manifest_path.exists():
         for m in json.loads(manifest_path.read_text()):
             if m.get("model") == f"{pack}.tzf.gz":
-                rel = m["checkpoint"]
+                entry = m
                 break
-    if rel is None:
-        for cand in (f"checkpoints/float32/{pack}/model.safetensors",
-                     f"checkpoints/float32/{pack}/model.dequantized.safetensors"):
-            if (root / cand).exists():
-                rel = cand
-                break
-    if rel is None:
-        raise FileNotFoundError(f"no checkpoint entry for pack {pack!r}")
+    rel = f"models/{pack}.tzf.gz"
     local = root / rel
+    path: Path | None = None
     if local.exists():
-        return local, rel
-    if weights_dir:
-        w = Path(weights_dir).expanduser() / f"{pack}.safetensors"
-        if w.exists():
-            return w, f"weights_dir/{w.name}"
-    if Path(model).expanduser().is_dir():
-        # Trusted local snapshot with weights stored separately.
+        path = local
+    else:
+        for base in (tzf_dir, os.environ.get("TRANSCRIBE_TINYASR_TZF_DIR")):
+            if not base:
+                continue
+            cand = Path(base).expanduser() / f"{pack}.tzf.gz"
+            if cand.exists():
+                path = cand
+                break
+    if path is None and not Path(model).expanduser().is_dir():
         from huggingface_hub import hf_hub_download
 
-        cached = Path(hf_hub_download(repo_id=REPO, filename=rel, revision=revision))
-        return cached, rel
-    # Snapshot download above fetched only files matching allow_patterns; the
-    # selected checkpoint is already present.
-    raise FileNotFoundError(f"checkpoint file missing: {local}")
+        path = Path(hf_hub_download(repo_id=REPO, filename=rel, revision=revision))
+    if path is None:
+        if Path(model).expanduser().is_dir():
+            raise FileNotFoundError(
+                f"released model {rel} missing from {root}; pass --tzf-dir or "
+                "TRANSCRIBE_TINYASR_TZF_DIR with the released <pack>.tzf.gz files"
+            )
+        raise FileNotFoundError(f"released model {rel} not found")
+    got_sha = _sha256(path)
+    if entry is not None:
+        if got_sha != entry["runtime_sha256"]:
+            raise ValueError(
+                f"{pack}: released model sha256 {got_sha} != manifest runtime_sha256 "
+                f"{entry['runtime_sha256']} ({path})"
+            )
+    config, expanded, _storage = read_tzf(path)
+    weights, info = training_layout(config, expanded)
+    pad_language_rows(weights)
+    weights = {
+        k.removeprefix("module."): torch.from_numpy(np.ascontiguousarray(v, dtype=np.float32))
+        for k, v in weights.items()
+        if not k.removeprefix("module.").startswith(_TRAINING_PREFIXES)
+    }
+    return path, rel, {"entry": entry, "tzf": info, "weights": weights}
 
 
 def _block_name(pieces: list[str], start: int, length: int) -> str | None:
@@ -216,7 +236,7 @@ class TinyASRModel(nn.Module):
         variant: str,
         model: str = REPO,
         revision: str = REVISION,
-        weights_dir: str | None = None,
+        tzf_dir: str | None = None,
         device: str = "cpu",
     ):
         super().__init__()
@@ -245,71 +265,24 @@ class TinyASRModel(nn.Module):
         self.own = self._read_own(root, pack)
 
         self.pieces = json.loads((root / f"checkpoints/float32/{pack}/tokens.json").read_text())
-        weight_path, weight_rel = _resolve_weight_file(
-            root, model, revision, pack, arch, weights_dir
+        weight_path, weight_rel, weight_meta = _resolve_weight_file(
+            root, model, revision, pack, arch, tzf_dir
         )
-        weights = load_file(str(weight_path))
-        weights = {
-            k.removeprefix("module."): v.float()
-            for k, v in weights.items()
-            if not k.removeprefix("module.").startswith(_TRAINING_PREFIXES)
-        }
-
-        # Some original checkpoints predate a runtime language drop: e.g. uz
-        # has 5 token blocks (en, ru, uz, uz_mix, uz_cyrillic) in weights while
-        # config/tokens reflect the runtime export with the ru block removed
-        # (4 blocks, 4128 rows).  Detect the extra low-energy joiner block(s)
-        # and trim them together with the matching lang_embed/lang_dec rows.
+        self.weight_origin = "int4_tzf_dequantized"
+        self.weight_rel = weight_rel
+        self.weight_source_format = weight_meta["tzf"]["format"]
         self.vocab_remap = None
-        token_vocab = len(self.pieces)
-        weight_vocab = int(weights["decoder.embedding.weight"].shape[0])
-        if weight_vocab > token_vocab:
-            diff = weight_vocab - token_vocab
-            if self.lang_size <= 0 or diff % self.lang_size != 0:
-                raise RuntimeError(
-                    f"checkpoint vocab {weight_vocab} exceeds token table {token_vocab} "
-                    "and cannot be aligned by language blocks"
-                )
-            n_extra = diff // self.lang_size
-            n_blocks = (weight_vocab - self.shared) // self.lang_size
-            jw = weights["joiner.output_linear.weight"]
-            block_rms = []
-            for k in range(n_blocks):
-                sl = jw[self.shared + k * self.lang_size:
-                        self.shared + (k + 1) * self.lang_size]
-                block_rms.append(float(sl.pow(2).mean().sqrt()))
-            ranked = sorted(range(n_blocks), key=lambda k: block_rms[k])
-            dropped = sorted(ranked[:n_extra])
-            keep_rows = list(range(self.shared)) + [
-                self.shared + k * self.lang_size + i
-                for k in range(n_blocks) if k not in dropped
-                for i in range(self.lang_size)
-            ]
-            if len(keep_rows) != token_vocab:
-                raise RuntimeError(
-                    f"vocab remap failed for {pack}: keep={len(keep_rows)} tokens={token_vocab}"
-                )
-            idx = torch.tensor(keep_rows, dtype=torch.long)
-            for key in ("decoder.embedding.weight",
-                        "joiner.output_linear.weight",
-                        "joiner.output_linear.bias"):
-                if key in weights:
-                    weights[key] = weights[key][idx]
-            keep_lang = [i for i in range(weights["lang_embed.weight"].shape[0])
-                         if i not in dropped]
-            for key in ("lang_embed.weight", "lang_dec.weight"):
-                if key in weights:
-                    old = weights[key]
-                    new = torch.zeros_like(old)
-                    take = min(len(keep_lang), old.shape[0])
-                    new[:take] = old[torch.tensor(keep_lang[:take], dtype=torch.long)]
-                    weights[key] = new
+        if self.pack == "uz":
             self.vocab_remap = {
-                "weight_vocab": weight_vocab,
-                "token_vocab": token_vocab,
-                "dropped_blocks": dropped,
-                "block_joiner_rms": [round(v, 6) for v in block_rms],
+                "weight_vocab": 5152,
+                "token_vocab": len(self.pieces),
+                "dropped_blocks": [1],
+                "block_joiner_rms": [],
+                "note": "training-layout expansion removed the exporter-only ru block (block 1)",
             }
+        self.dropped_unsupported = weight_meta["tzf"]["dropped_unsupported"]
+        self.weight_transforms = weight_meta["tzf"]["transforms"]
+        weights = weight_meta["weights"]
 
         loaded = _recipe(root, arch)
         self._recipe_files = loaded.recipe_files
@@ -763,6 +736,11 @@ class TinyASRModel(nn.Module):
             "language_row": row,
             "languages": self.languages,
             "streaming": streaming,
+            "weight_origin": self.weight_origin,
+            "weight_source": self.weight_rel,
+            "weight_source_format": self.weight_source_format,
+            "weight_transforms": self.weight_transforms,
+            "dropped_unsupported": self.dropped_unsupported,
             "prompt_credit": "zipformer assembly/search adapted from transcribe.cpp PR #350 with credit",
             **({"vocab_remap": self.vocab_remap} if self.vocab_remap else {}),
         }

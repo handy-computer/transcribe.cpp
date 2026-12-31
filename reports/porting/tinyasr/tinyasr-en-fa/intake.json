@@ -30,8 +30,8 @@
     "safetensors_header": {
       "kind": "hf_file",
       "path": "checkpoints/float32/en-fa/model.safetensors",
-      "status": "found",
-      "detail": "790 tensors dtypes={'F32': 790} sha256=f57bde476249b4432208d7993557ac82f6420701c21a3861c4ed9346d3099a5f"
+      "status": "accepted_gap",
+      "detail": "Legacy float32 checkpoint is not the GGUF weight source; GGUF weights are dequantized from the released INT4 runtime model en-fa.tzf.gz (runtime_sha256 verified, format=TZF3)."
     },
     "frontend": {
       "kind": "reference_code",
@@ -44,15 +44,21 @@
       "path": "train/support/v5tok.py",
       "status": "manual",
       "detail": "Shared 32-token prefix + language blocks (or merged shared vocab when lang_size=0); id 12 EOU."
+    },
+    "runtime_model": {
+      "kind": "hf_file",
+      "path": "models/en-fa.tzf.gz",
+      "status": "found",
+      "detail": "en-fa.tzf.gz format=TZF3 bytes=026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411 expanded via train/dequantize.py --training-layout semantics; tensor_count=786 dropped_unsupported=[] transforms=['restored scalar parameter shapes']"
     }
   },
   "variants": [
     {
       "name": "tinyasr-en-fa",
       "files": [
+        "models/en-fa.tzf.gz",
         "checkpoints/float32/en-fa/config.json",
-        "checkpoints/float32/en-fa/tokens.json",
-        "checkpoints/float32/en-fa/model.safetensors"
+        "checkpoints/float32/en-fa/tokens.json"
       ]
     }
   ],
@@ -147,7 +153,7 @@
       "chunk": 16,
       "tdt_duration_head": false,
       "lang_dec": false,
-      "weight_origin": "original",
+      "weight_origin": "int4_tzf_dequantized",
       "pos_dim": 48,
       "feedforward_dim": [
         512,
@@ -181,14 +187,20 @@
   "dtype": {
     "expected": "float32",
     "source": "weights_header",
-    "evidence": "All 790 tensors in the pinned safetensors header are F32 (weight_origin=original; sha256=f57bde476249b4432208d7993557ac82f6420701c21a3861c4ed9346d3099a5f).",
+    "evidence": "Weights expanded from the released INT4 runtime file models/en-fa.tzf.gz (TZF3, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=original) was not the source. Expanded tensors are float32 (count=786; transforms=['restored scalar parameter shapes']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
         "F32": 790
       },
-      "weight_origin": "original",
+      "weight_origin": "int4_tzf_dequantized",
       "sha256": "f57bde476249b4432208d7993557ac82f6420701c21a3861c4ed9346d3099a5f",
-      "bytes": 247021960
+      "bytes": 247021960,
+      "weight_source_file": "en-fa.tzf.gz",
+      "weight_source_format": "TZF3",
+      "weight_source_sha256": "026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411",
+      "checkpoint_vocab_rows": 2080,
+      "trimmed_vocab_rows": 0,
+      "dropped_unsupported": []
     }
   },
   "frontend": {

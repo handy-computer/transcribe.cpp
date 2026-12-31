@@ -2,10 +2,13 @@
 """Convert Telegram TinyASR ASR packs to reference-dtype (F32) GGUF.
 
 Supports all 38 shipped ASR packs from the pinned snapshot
-TelegramMessenger/TinyASR @ 0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239:
-both Zipformer v9a (6 stacks) and Zapformer v10 c6 (4 stacks), both
-shared+lang_size and shared-only vocabularies, and both original and
-dequantized checkpoints (selected via checkpoints/manifest.json).
+TelegramMessenger/TinyASR @ 0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239.
+Every pack is built from the released INT4 runtime file
+``models/<pack>.tzf.gz``, verified against ``runtime_sha256`` in
+``checkpoints/manifest.json`` and expanded to training-layout float32 tensors
+(upstream ``train/dequantize.py --training-layout`` transforms). The EOU head
+(``eou_head.*``, present in en-ru-uk and en-es-it-pt) is deliberately
+unsupported and dropped; training-only projections are dropped as before.
 
 The metadata/tensor contract is documented in
 docs/porting/families/tinyasr.md and the forward maps under
@@ -17,7 +20,7 @@ and both architectures.
 Example:
     uv run --project scripts/envs/tinyasr scripts/convert-tinyasr.py \
         --snapshot <pinned-TinyASR-snapshot> \
-        --checkpoints-dir <safetensors-dir> \
+        --tzf-dir <dir-with-pack.tzf.gz> \
         --models-dir models \
         --variant tinyasr-en-ru-uk
 
@@ -39,7 +42,6 @@ from pathlib import Path
 
 import numpy as np
 from gguf import GGMLQuantizationType, GGUFValue, GGUFValueType, LlamaFileType
-from safetensors import safe_open
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,6 +56,7 @@ from lib.gguf_common import (  # noqa: E402
     reference_dtype_for,
 )
 from lib.hf_source import download_snapshot, looks_like_repo_id  # noqa: E402
+from lib.tinyasr_tzf import pad_language_rows, read_tzf, training_layout  # noqa: E402
 
 REPO = "TelegramMessenger/TinyASR"
 REVISION = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
@@ -92,13 +95,6 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def read_safetensors_header(path: Path) -> dict:
-    with path.open("rb") as f:
-        n = struct.unpack("<Q", f.read(8))[0]
-        hdr = json.loads(f.read(n))
-    return hdr
 
 
 def normalize_variant(value: str) -> str:
@@ -430,11 +426,12 @@ def validate_pack(
     entry: dict,
     config: dict,
     tokens_all: list[str],
-    header: dict,
-    weight_path: Path | None = None,
+    weights: dict,
+    storage: dict,
+    tzf_config: dict,
     own: dict | None = None,
 ):
-    """Validate config/tokens/weight header and return metadata plan."""
+    """Validate config/tokens/expanded TZF weights and return metadata plan."""
     arch = config["architecture"]
     if arch != entry["architecture"]:
         raise ValueError(f"architecture mismatch: config={arch} manifest={entry['architecture']}")
@@ -518,14 +515,29 @@ def validate_pack(
             if any(v is None for v in arrays[base]):
                 raise ValueError(f"missing zipformer stack field {base}")
 
-    # Header tensors mapped to canonical names; skip skips.
-    source_keys = sorted(k for k in header if k != "__metadata__")
-    for k in source_keys:
-        if header[k].get("dtype") != "F32":
-            raise ValueError(f"unsupported source dtype {header[k].get('dtype')} for {k}")
+    # Released .tzf.gz config/tokens must match the pinned float32 config.
+    if tzf_config.get("runtime_config") != rc:
+        raise ValueError("tzf runtime_config differs from pinned config.json")
+    if tzf_config.get("text_config") != tc:
+        raise ValueError("tzf text_config differs from pinned config.json")
+    if tzf_config.get("tokens") != tokens_all:
+        raise ValueError("tzf tokenizer pieces differ from pinned tokens.json")
+    if tzf_config.get("format") != config.get("format"):
+        raise ValueError(
+            f"tzf format {tzf_config.get('format')!r} != config format {config.get('format')!r}"
+        )
+
+    # Expanded tensors mapped to canonical names; training-only/unsupported
+    # tensors were already dropped with their name list recorded.
     mapping: dict[str, str] = {}
     skipped: list[str] = []
-    for k in source_keys:
+    for k in sorted(weights):
+        if k.startswith(SKIP_PREFIXES):
+            skipped.append(k)
+            continue
+        arr = weights[k]
+        if arr.dtype != np.float32:
+            raise ValueError(f"unsupported expanded dtype {arr.dtype} for {k}")
         name = tensor_name(k)
         if name is None:
             skipped.append(k)
@@ -537,7 +549,7 @@ def validate_pack(
         if name in mapping.values():
             raise ValueError(f"tensor name collision: {name}")
         mapping[k] = name
-    canonical_shapes = {mapping[k]: tuple(header[k]["shape"]) for k in mapping}
+    canonical_shapes = {mapping[k]: tuple(weights[k].shape) for k in mapping}
     raw_vocab_rows = int(canonical_shapes["decoder.embedding.weight"][0])
     for vocab_name in ("joiner.output_linear.weight", "joiner.output_linear.bias"):
         if int(canonical_shapes[vocab_name][0]) != raw_vocab_rows:
@@ -551,67 +563,13 @@ def validate_pack(
     block_joiner_rms: list[float] = []
     vocab_remap: dict | None = None
     if raw_vocab_rows != active_vocab:
-        # uz: original training checkpoint has 5 token blocks (en, ru, uz,
-        # uz_mix, uz_cyrillic) while config/tokens.json reflect the runtime
-        # export with the ru block dropped (4 blocks, 4128 rows). The dead
-        # block has a ~10x lower joiner-output RMS than the live blocks.
-        # Match A's reference adapter: detect the low-energy block(s), drop
-        # them from the decoder/output rows, remap the remaining rows in
-        # order, and drop the corresponding rows from lang_embed/lang_dec
-        # (shifting later rows down and zero-padding the tail).
-        if weight_path is None:
-            raise ValueError(
-                f"weight vocab rows {raw_vocab_rows} != active token vocab {active_vocab}"
-            )
-        if (
-            raw_vocab_rows > active_vocab
-            and lang_size > 0
-            and (raw_vocab_rows - active_vocab) % lang_size == 0
-        ):
-            trimmed_vocab_rows = raw_vocab_rows - active_vocab
-            n_extra = trimmed_vocab_rows // lang_size
-            if (raw_vocab_rows - shared) % lang_size != 0:
-                raise ValueError("raw vocab rows incompatible with shared/lang_size")
-            n_blocks = (raw_vocab_rows - shared) // lang_size
-            if n_extra <= 0 or n_extra >= n_blocks:
-                raise ValueError("bad extra block count")
-            with safe_open(str(weight_path), framework="numpy") as wf:
-                jw = wf.get_tensor("joiner.output_linear.weight").astype(np.float64)
-            for k in range(n_blocks):
-                sl = jw[shared + k * lang_size : shared + (k + 1) * lang_size]
-                block_joiner_rms.append(float(np.sqrt(np.mean(sl * sl))))
-            ranked = sorted(range(n_blocks), key=lambda k: block_joiner_rms[k])
-            dropped_blocks = sorted(ranked[:n_extra])
-            kept_rms = [block_joiner_rms[k] for k in range(n_blocks) if k not in dropped_blocks]
-            dropped_rms = max(block_joiner_rms[k] for k in dropped_blocks)
-            if dropped_rms >= 0.5 * min(kept_rms):
-                raise ValueError(
-                    f"cannot identify dropped token block(s) by joiner RMS: "
-                    f"{block_joiner_rms} dropped={dropped_blocks}"
-                )
-            keep_rows = list(range(shared)) + [
-                shared + k * lang_size + i
-                for k in range(n_blocks)
-                if k not in dropped_blocks
-                for i in range(lang_size)
-            ]
-            if len(keep_rows) != active_vocab:
-                raise ValueError(
-                    f"vocab remap keep_rows={len(keep_rows)} != active_vocab={active_vocab}"
-                )
-            if active_lang_blocks != n_blocks - n_extra:
-                raise ValueError("active_lang_blocks inconsistent with remap")
-            vocab_remap = {
-                "weight_vocab": raw_vocab_rows,
-                "token_vocab": active_vocab,
-                "dropped_blocks": dropped_blocks,
-                "block_joiner_rms": [round(v, 6) for v in block_joiner_rms],
-            }
-        else:
-            raise ValueError(
-                f"weight vocab rows {raw_vocab_rows} != active token vocab {active_vocab} "
-                "(unsupported mismatch)"
-            )
+        # Training-layout expansion (upstream dequantize.py) already removed
+        # exporter-only <unused> token blocks from the embedding/output rows.
+        # The remaining row count must equal the active token vocabulary.
+        raise ValueError(
+            f"weight vocab rows {raw_vocab_rows} != active token vocab {active_vocab} "
+            "after training-layout expansion"
+        )
 
     if arch == "zipformer":
         shapes, required = _expected_shapes_zipformer(rc, arrays)
@@ -621,7 +579,9 @@ def validate_pack(
         pos_dim = int(rc["pos_dim"])
         blank = int(rc["blank"])
     else:
-        shapes, required, num_freqs = _expected_shapes_zapformer(rc, arrays, header)
+        shapes, required, num_freqs = _expected_shapes_zapformer(
+            rc, arrays, {k: {"shape": list(weights[k].shape)} for k in mapping}
+        )
         # derive decoder_dim / joiner_dim from weights
         dec_emb_shape = canonical_shapes["decoder.embedding.weight"]
         joiner_out_shape = canonical_shapes["joiner.output_linear.weight"]
@@ -738,6 +698,7 @@ def validate_pack(
         "decoder_dim": decoder_dim,
         "joiner_dim": joiner_dim,
         "num_freqs": num_freqs,
+        "storage": storage,
     }
 
 
@@ -759,6 +720,10 @@ def write_metadata(writer, pack: str, variant: str, plan: dict) -> list[str]:
         file_type=LlamaFileType.ALL_F32,
     )
     writer.add_string("stt.variant", variant)
+    writer.add_string("stt.tinyasr.weight_origin", "int4_tzf_dequantized")
+    writer.add_string("stt.tinyasr.weight_source_format", str(plan["storage_format"]))
+    writer.add_string("stt.tinyasr.weight_source_sha256", plan["tzf_sha256"])
+    writer.add_string("stt.tinyasr.weight_source_file", plan["tzf_model_name"])
     writer.add_bool("stt.capability.streaming", True)
     writer.add_bool("stt.capability.timestamps", False)
     writer.add_bool("stt.capability.word_timestamps", False)
@@ -817,10 +782,12 @@ def write_metadata(writer, pack: str, variant: str, plan: dict) -> list[str]:
 def load_pack_inputs(
     pack: str,
     snapshot_root: Path,
-    checkpoints_dir: Path | None,
-    weights_override: Path | None,
+    tzf_dir: Path | None,
+    tzf_override: Path | None,
     remote_repo: str | None,
-) -> tuple[dict, dict, list, Path, dict]:
+) -> tuple[dict, dict, list, dict, dict, Path, dict, dict]:
+    """Resolve pinned config/tokens + released <pack>.tzf.gz (runtime_sha256
+    verified) and return the expanded training-layout weights."""
     manifest_path = snapshot_root / "checkpoints" / "manifest.json"
     if remote_repo is not None and not manifest_path.exists():
         snap = download_snapshot(
@@ -845,6 +812,7 @@ def load_pack_inputs(
     if len(entries) != 1:
         raise ValueError(f"pack {pack} not uniquely present in manifest")
     entry = entries[0]
+    model_name = entry["model"]
 
     pack_dir = snapshot_root / "checkpoints" / "float32" / pack
     config_path = pack_dir / "config.json"
@@ -864,20 +832,18 @@ def load_pack_inputs(
         config_path = pack_dir / "config.json"
         tokens_path = pack_dir / "tokens.json"
 
-    rel_checkpoint = entry["checkpoint"]
-    weight_path: Path | None = None
+    rel_model = f"models/{model_name}"
     candidates: list[Path] = []
-    if weights_override is not None:
-        candidates.append(weights_override)
-    candidates.append(snapshot_root / rel_checkpoint)
-    if checkpoints_dir is not None:
-        candidates.append(checkpoints_dir / f"{pack}.safetensors")
-        candidates.append(checkpoints_dir / Path(rel_checkpoint).name)
-    env_dir = os.environ.get("TRANSCRIBE_TINYASR_CHECKPOINTS_DIR")
+    if tzf_override is not None:
+        candidates.append(tzf_override)
+    if tzf_dir is not None:
+        d = Path(tzf_dir).expanduser()
+        candidates.append(d / model_name)
+    candidates.append(snapshot_root / rel_model)
+    env_dir = os.environ.get("TRANSCRIBE_TINYASR_TZF_DIR")
     if env_dir:
-        d = Path(env_dir)
-        candidates.append(d / f"{pack}.safetensors")
-        candidates.append(d / Path(rel_checkpoint).name)
+        candidates.append(Path(env_dir).expanduser() / model_name)
+    tzf_path: Path | None = None
     seen = set()
     for c in candidates:
         c = c.expanduser()
@@ -885,25 +851,25 @@ def load_pack_inputs(
             continue
         seen.add(c)
         if c.is_file():
-            weight_path = c
+            tzf_path = c
             break
-    if weight_path is None and remote_repo is not None:
-        snap = download_snapshot(remote_repo, REVISION, allow_patterns=[rel_checkpoint])
+    if tzf_path is None and remote_repo is not None:
+        snap = download_snapshot(remote_repo, REVISION, allow_patterns=[rel_model])
         snapshot_root = Path(snap)
-        cand = snapshot_root / rel_checkpoint
+        cand = snapshot_root / rel_model
         if cand.is_file():
-            weight_path = cand
-    if weight_path is None:
+            tzf_path = cand
+    if tzf_path is None:
         raise FileNotFoundError(
-            f"{pack}: checkpoint not found. Looked at: {[str(x) for x in candidates]}. "
-            "Pass --checkpoints-dir with <pack>.safetensors or a full snapshot."
+            f"{pack}: released model {model_name} not found. Looked at: "
+            f"{[str(x) for x in candidates]}. Pass --tzf-dir with the released "
+            "<pack>.tzf.gz files or a full snapshot."
         )
 
     config = json.loads(config_path.read_text(encoding="utf-8"))
     tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
     own_path = pack_dir / "tokenizer" / "own.json"
     own = json.loads(own_path.read_text(encoding="utf-8")) if own_path.exists() else {}
-    header = read_safetensors_header(weight_path)
     source_hashes = {
         str(manifest_path.relative_to(snapshot_root)): sha256_file(manifest_path),
         str(config_path.relative_to(snapshot_root)): sha256_file(config_path),
@@ -911,39 +877,51 @@ def load_pack_inputs(
     }
     if own_path.exists():
         source_hashes[str(own_path.relative_to(snapshot_root))] = sha256_file(own_path)
-    got_sha = sha256_file(weight_path)
-    if got_sha != entry["sha256"]:
+    got_sha = sha256_file(tzf_path)
+    if got_sha != entry["runtime_sha256"]:
         raise ValueError(
-            f"{pack}: checkpoint sha256 {got_sha} != manifest {entry['sha256']} ({weight_path})"
+            f"{pack}: released model sha256 {got_sha} != manifest runtime_sha256 "
+            f"{entry['runtime_sha256']} ({tzf_path})"
         )
-    source_hashes[rel_checkpoint] = got_sha
+    source_hashes[rel_model] = got_sha
+
+    tzf_config, expanded, storage = read_tzf(tzf_path)
+    weights, tzf_info = training_layout(tzf_config, expanded)
+    pad_language_rows(weights)
+
     meta = {
         "entry": entry,
-        "checkpoint_sha256": got_sha,
-        "checkpoint_local_path": str(weight_path),
+        "tzf_model_name": model_name,
+        "tzf_format": tzf_config["format"],
+        "tzf_sha256": got_sha,
+        "tzf_local_path": str(tzf_path),
+        "tzf_info": tzf_info,
         "source_files": source_hashes,
         "manifest_sha256": source_hashes[str(manifest_path.relative_to(snapshot_root))],
     }
-    return config, header, tokens, weight_path, meta, own
+    return config, tzf_config, tokens, weights, storage, tzf_path, meta, own
 
 
 def convert_pack(
     pack: str,
     *,
     snapshot_root: Path,
-    checkpoints_dir: Path | None,
+    tzf_dir: Path | None,
     models_dir: Path,
     report_dir: Path,
-    weights_override: Path | None,
+    tzf_override: Path | None,
     outfile_override: Path | None,
     remote_repo: str | None,
 ) -> dict:
     variant = f"tinyasr-{pack}"
-    config, header, tokens_all, weight_path, source_meta, own = load_pack_inputs(
-        pack, snapshot_root, checkpoints_dir, weights_override, remote_repo
+    config, tzf_config, tokens_all, weights, storage, tzf_path, source_meta, own = load_pack_inputs(
+        pack, snapshot_root, tzf_dir, tzf_override, remote_repo
     )
     entry = source_meta["entry"]
-    plan = validate_pack(pack, entry, config, tokens_all, header, weight_path, own)
+    plan = validate_pack(pack, entry, config, tokens_all, weights, storage, tzf_config, own)
+    plan["storage_format"] = source_meta["tzf_format"]
+    plan["tzf_sha256"] = source_meta["tzf_sha256"]
+    plan["tzf_model_name"] = source_meta["tzf_model_name"]
 
     output = (
         outfile_override.expanduser()
@@ -956,44 +934,27 @@ def convert_pack(
     write_metadata(writer, pack, variant, plan)
 
     count = 0
-    with safe_open(str(weight_path), framework="numpy") as weights:
-        src_keys = sorted(weights.keys())
-        for key in src_keys:
-            if key.startswith(SKIP_PREFIXES):
-                continue
-            name = plan["mapping"][key]
-            arr = weights.get_tensor(key)
-            if arr.dtype != np.float32:
-                arr = arr.astype(np.float32)
-            if arr.ndim == 0:
-                arr = arr.reshape(1)
-            if plan["keep_rows"] is not None and name in (
-                "decoder.embedding.weight",
-                "joiner.output_linear.weight",
-                "joiner.output_linear.bias",
-            ):
-                if arr.shape[0] != plan["checkpoint_vocab_rows"]:
-                    raise ValueError(f"{key}: unexpected vocab rows {arr.shape[0]}")
-                arr = np.ascontiguousarray(arr[np.asarray(plan["keep_rows"], dtype=np.int64)])
-            elif plan["dropped_blocks"] and name in ("lang_embed.weight", "lang_dec.weight"):
-                keep_lang = [
-                    i for i in range(arr.shape[0]) if i not in plan["dropped_blocks"]
-                ]
-                new = np.zeros_like(arr)
-                new[: len(keep_lang)] = arr[keep_lang]
-                arr = np.ascontiguousarray(new)
-            if not np.isfinite(arr).all():
-                raise ValueError(f"non-finite tensor {key}")
-            dtype = reference_dtype_for(name, GGMLQuantizationType.F32)
-            data, raw_dtype = encode_for_gguf(arr, dtype)
-            writer.add_tensor(name, data, raw_dtype=raw_dtype)
-            count += 1
-        if count != len(plan["mapping"]):
-            raise ValueError(f"wrote {count} tensors, expected {len(plan['mapping'])}")
-        writer.write_header_to_file()
-        writer.write_kv_data_to_file()
-        writer.write_tensors_to_file()
-        writer.close()
+    for key in sorted(weights):
+        if key.startswith(SKIP_PREFIXES):
+            continue
+        name = plan["mapping"][key]
+        arr = weights[key]
+        if arr.dtype != np.float32:
+            arr = arr.astype(np.float32)
+        if arr.ndim == 0:
+            arr = arr.reshape(1)
+        if not np.isfinite(arr).all():
+            raise ValueError(f"non-finite tensor {key}")
+        dtype = reference_dtype_for(name, GGMLQuantizationType.F32)
+        data, raw_dtype = encode_for_gguf(arr, dtype)
+        writer.add_tensor(name, data, raw_dtype=raw_dtype)
+        count += 1
+    if count != len(plan["mapping"]):
+        raise ValueError(f"wrote {count} tensors, expected {len(plan['mapping'])}")
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
 
     gguf_sha = sha256_file(output)
     git = subprocess.run(
@@ -1011,6 +972,15 @@ def convert_pack(
         "gguf_path": str(output),
         "gguf_bytes": output.stat().st_size,
         "gguf_sha256": gguf_sha,
+        "weight_origin": "int4_tzf_dequantized",
+        "weight_source_format": source_meta["tzf_format"],
+        "weight_source_sha256": source_meta["tzf_sha256"],
+        "weight_source_file": source_meta["tzf_model_name"],
+        "weight_origin_manifest": entry.get("weight_origin"),
+        "weight_origin_verified": source_meta["tzf_sha256"] == entry["runtime_sha256"],
+        "tzf_transforms": source_meta["tzf_info"]["transforms"],
+        "dropped_unsupported": source_meta["tzf_info"]["dropped_unsupported"],
+        "dropped_training_only": source_meta["tzf_info"]["dropped_training_only"],
         "tensor_count": count,
         "skipped": plan["skipped"],
         "skipped_count": len(plan["skipped"]),
@@ -1029,13 +999,15 @@ def convert_pack(
         "metadata_arrays": plan["arrays"],
         "source_hf_repo": REPO,
         "source_hf_revision": REVISION,
-        "source_checkpoint": entry["checkpoint"],
+        "source_checkpoint": source_meta["tzf_model_name"],
         "source_checkpoint_origin": entry.get("weight_origin"),
-        "source_checkpoint_sha256": source_meta["checkpoint_sha256"],
-        "source_checkpoint_local_path": source_meta["checkpoint_local_path"],
+        "source_checkpoint_sha256": source_meta["tzf_sha256"],
+        "source_checkpoint_local_path": source_meta["tzf_local_path"],
         "manifest_sha256": source_meta["manifest_sha256"],
         "manifest_hash_verified": True,
+        "tzf_runtime_sha256_verified": True,
         "source_files": source_meta["source_files"],
+        "tensor_storage": plan["storage"],
         "converter_script": "scripts/convert-tinyasr.py",
         "converter_sha256": sha256_file(Path(__file__).resolve()),
         "converter_commit": git.stdout.strip() or None,
@@ -1044,9 +1016,11 @@ def convert_pack(
     report_dir.mkdir(parents=True, exist_ok=True)
     report_path = report_dir / f"{variant}-{REFDTYPE}.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    dropped = len(source_meta["tzf_info"]["dropped_unsupported"])
     print(
-        f"{variant}: {plan['arch']} tensors={count} skipped={len(plan['skipped'])} "
-        f"bytes={report['gguf_bytes']} max_name={plan['max_name_len']} "
+        f"{variant}: {plan['arch']} source={source_meta['tzf_model_name']} ({source_meta['tzf_format']}, "
+        f"sha256={source_meta['tzf_sha256'][:12]}) tensors={count} skipped={len(plan['skipped'])} "
+        f"dropped_eou={dropped} bytes={report['gguf_bytes']} max_name={plan['max_name_len']} "
         f"vocab={plan['active_vocab']}/{plan['runtime_vocab']} flags={plan['flags']} "
         f"sha256={gguf_sha}",
         flush=True,
@@ -1078,10 +1052,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pack", action="append", default=[], help="pack alias for --variant")
     parser.add_argument("--all", action="store_true", help="convert all 38 ASR packs")
     parser.add_argument(
-        "--checkpoints-dir",
+        "--tzf-dir",
         type=Path,
         default=None,
-        help="directory holding <pack>.safetensors (or env TRANSCRIBE_TINYASR_CHECKPOINTS_DIR)",
+        help="directory holding the released <pack>.tzf.gz models (or env TRANSCRIBE_TINYASR_TZF_DIR)",
     )
     parser.add_argument(
         "--models-dir",
@@ -1096,7 +1070,8 @@ def main(argv: list[str] | None = None) -> int:
         default=REPO_ROOT / REPORT_REL,
         help="conversion report directory",
     )
-    parser.add_argument("--weights", type=Path, default=None, help="explicit checkpoint path (one variant only)")
+    parser.add_argument("--tzf", dest="tzf_path", type=Path, default=None,
+                        help="explicit released <pack>.tzf.gz path (one variant only)")
     parser.add_argument("--repo-id", default=None, help="HF repo id override for provenance (default pinned REPO)")
     args = parser.parse_args(argv)
 
@@ -1150,8 +1125,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.outfile is not None and len(variants) != 1:
         parser.error("--outfile requires exactly one variant")
-    if args.weights is not None and len(variants) != 1:
-        parser.error("--weights requires exactly one variant")
+    if args.tzf_path is not None and len(variants) != 1:
+        parser.error("--tzf requires exactly one variant")
 
     failures: list[tuple[str, str]] = []
     for variant in variants:
@@ -1160,10 +1135,10 @@ def main(argv: list[str] | None = None) -> int:
             convert_pack(
                 pack,
                 snapshot_root=snapshot_root,
-                checkpoints_dir=args.checkpoints_dir,
+                tzf_dir=args.tzf_dir,
                 models_dir=args.models_dir,
                 report_dir=args.report_dir,
-                weights_override=args.weights,
+                tzf_override=args.tzf_path,
                 outfile_override=args.outfile,
                 remote_repo=remote_repo,
             )

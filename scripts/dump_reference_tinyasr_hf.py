@@ -27,9 +27,9 @@ def main() -> None:
                         help="tinyasr-<pack>, e.g. tinyasr-en-ru-uk")
     parser.add_argument("--model", default=REPO)
     parser.add_argument("--revision", default=REVISION)
-    parser.add_argument("--weights-dir", default=os.environ.get("TRANSCRIBE_TINYASR_WEIGHTS_DIR"),
-                        help="Optional local directory with <pack>.safetensors weights "
-                             "(default $TRANSCRIBE_TINYASR_WEIGHTS_DIR)")
+    parser.add_argument("--tzf-dir", default=os.environ.get("TRANSCRIBE_TINYASR_TZF_DIR"),
+                        help="Optional local directory with the released <pack>.tzf.gz models "
+                             "(default $TRANSCRIBE_TINYASR_TZF_DIR)")
     parser.add_argument("--language", default=None,
                         help="Language hint (exact tag or unambiguous base code); default row 0")
     parser.add_argument("--streaming", action="store_true",
@@ -48,7 +48,7 @@ def main() -> None:
         args.variant,
         model=args.model,
         revision=args.revision,
-        weights_dir=args.weights_dir,
+        tzf_dir=args.tzf_dir,
     )
     source = model.source_info(args.language, args.streaming)
     source["torch_threads"] = args.torch_threads

@@ -18,7 +18,7 @@
     ]
   },
   "expected_dtype": "float32",
-  "dtype_source": "weights_header",
+  "dtype_source": "manual",
   "frontend": {
     "sample_rate": 16000,
     "n_mels": 80,
@@ -38,8 +38,8 @@
     "runtime_vocab_size": 4128,
     "dead_vocab_size": 0,
     "active_lang_blocks": 4,
-    "checkpoint_vocab_rows": 5152,
-    "trimmed_vocab_rows": 1024,
+    "checkpoint_vocab_rows": 4128,
+    "trimmed_vocab_rows": 0,
     "special_tokens": {
       "blank": 0,
       "sos_eos": 1,
@@ -95,5 +95,12 @@
         "80"
       ]
     }
-  ]
+  ],
+  "weight_origin": "int4_tzf_dequantized",
+  "weight_source": {
+    "file": "models/uz.tzf.gz",
+    "format": "TZF3",
+    "sha256": "28593eb4d94907077162a508c3953913e25ee1ae7e1c49888812e86e4a955546",
+    "manifest_weight_origin": "original"
+  }
 }

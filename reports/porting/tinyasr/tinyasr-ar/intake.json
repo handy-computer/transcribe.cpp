@@ -30,8 +30,8 @@
     "safetensors_header": {
       "kind": "hf_file",
       "path": "checkpoints/float32/ar/model.dequantized.safetensors",
-      "status": "found",
-      "detail": "795 tensors dtypes={'F32': 795} sha256=4efced53ab3ba3f745a074fdc67e69e4961c68cf28bf3bd194cbd443deea29c7"
+      "status": "accepted_gap",
+      "detail": "Legacy float32 checkpoint is not the GGUF weight source; GGUF weights are dequantized from the released INT4 runtime model ar.tzf.gz (runtime_sha256 verified, format=TZF7)."
     },
     "frontend": {
       "kind": "reference_code",
@@ -44,15 +44,21 @@
       "path": "train/support/v5tok.py",
       "status": "manual",
       "detail": "Shared 32-token prefix + language blocks (or merged shared vocab when lang_size=0); id 12 EOU."
+    },
+    "runtime_model": {
+      "kind": "hf_file",
+      "path": "models/ar.tzf.gz",
+      "status": "found",
+      "detail": "ar.tzf.gz format=TZF7 bytes=ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3 expanded via train/dequantize.py --training-layout semantics; tensor_count=795 dropped_unsupported=[] transforms=['restored scalar parameter shapes', 'removed exporter-only unused vocabulary blocks']"
     }
   },
   "variants": [
     {
       "name": "tinyasr-ar",
       "files": [
+        "models/ar.tzf.gz",
         "checkpoints/float32/ar/config.json",
-        "checkpoints/float32/ar/tokens.json",
-        "checkpoints/float32/ar/model.dequantized.safetensors"
+        "checkpoints/float32/ar/tokens.json"
       ]
     }
   ],
@@ -147,7 +153,7 @@
       "chunk": 32,
       "tdt_duration_head": true,
       "lang_dec": true,
-      "weight_origin": "dequantized",
+      "weight_origin": "int4_tzf_dequantized",
       "pos_dim": 48,
       "feedforward_dim": [
         512,
@@ -181,14 +187,20 @@
   "dtype": {
     "expected": "float32",
     "source": "weights_header",
-    "evidence": "All 795 tensors in the pinned safetensors header are F32 (weight_origin=dequantized; sha256=4efced53ab3ba3f745a074fdc67e69e4961c68cf28bf3bd194cbd443deea29c7). Dequantized from the shipped INT4 runtime; pre-quantization precision is not recoverable.",
+    "evidence": "Weights expanded from the released INT4 runtime file models/ar.tzf.gz (TZF7, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=dequantized) was not the source. Expanded tensors are float32 (count=795; transforms=['restored scalar parameter shapes', 'removed exporter-only unused vocabulary blocks']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
         "F32": 795
       },
-      "weight_origin": "dequantized",
+      "weight_origin": "int4_tzf_dequantized",
       "sha256": "4efced53ab3ba3f745a074fdc67e69e4961c68cf28bf3bd194cbd443deea29c7",
-      "bytes": 243784616
+      "bytes": 243784616,
+      "weight_source_file": "ar.tzf.gz",
+      "weight_source_format": "TZF7",
+      "weight_source_sha256": "ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3",
+      "checkpoint_vocab_rows": 1056,
+      "trimmed_vocab_rows": 0,
+      "dropped_unsupported": []
     }
   },
   "frontend": {

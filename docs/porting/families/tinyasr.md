@@ -1,22 +1,16 @@
 # TinyASR
 
 Status: Stage 4 complete — F32 validated for all 38 ASR packs across both
-architectures (Zipformer v9a and Zapformer v10): 137/137 manifest cases
-within finalized tolerances with exact transcripts against the pinned HF
-reference; ctest 111/111 (78 skipped by default env gating, 33 passed, 0
-failed); clang-format clean; quant policy sync 6/6; Gate A 38 WARN / 0 FAIL;
-Gate B 38 PASS / 0 WARN / 0 FAIL. CPU-only runtime. Local (non-publication)
-Stage 5–7 evidence exists: full F32 + 5-preset quant matrix for all 38 packs
-(190 quantized GGUFs, 228/228 CLI smokes), representative GB10 CPU benchmarks
-(not the publication rigs), bounded 128-utterance FLEURS WER/CER checks for
-ru/zh/ja/ka (512/512 exact F32 transcripts), and a full-split FLEURS test
-ref-dtype WER/CER gate across 6 representative configs (`en`, `uk`, `ru`, `zh`,
-`ja`, `ka`; 4,746 utterances, 15.04 h, 0 excluded >35 s; batch 1 and batch 8
-both 0.0000 pp delta and 4,746/4,746 exact raw/normalized transcripts vs the
-pinned HF reference). Full-split WER for the remaining packs/languages,
-per-quant full-split WER, publication benchmarks on the two reference rigs,
-and Stage 8 ship docs/catalog/HF publication are not done; nothing has been
-published.
+architectures (Zipformer v9a and Zapformer v10), built from the **released INT4
+runtime weights** (`models/<pack>.tzf.gz`, `runtime_sha256` verified): 137/137
+manifest cases within finalized tolerances with exact transcripts against the
+pinned HF reference adapter reading the same weights; ctest and clang-format
+clean. All 38 GGUFs live under `/home/evans/tinyasr/models-int4/` (local, one
+GGUF per pack, no second variant); the 10 previously-dequantized packs produce
+tensor-identical GGUFs from the released model. CPU-only runtime. Full-split
+FLEURS test WER/CER was re-measured for the changed configs (`en`, `uk`, `ru`,
+`ka`); `zh`/`ja` tensors are unchanged from the previous dequantized
+checkpoint. Nothing has been published.
 
 ## Identity
 
@@ -52,6 +46,25 @@ published.
   Apache-2.0 HF `train/` PyTorch modules and the in-repo PR #350 en-ru-uk
   Zipformer slice with credit (below).
 
+- **Weight origin (int4-weights branch):** every GGUF is dequantized from the
+  released INT4 runtime model `models/<pack>.tzf.gz` (all 38 packs; SHA-256
+  checked against `runtime_sha256` in `checkpoints/manifest.json`) using
+  upstream `train/model_io.py` + `train/dequantize.py --training-layout`
+  semantics: Zapformer stack projection unfolding, scalar shape restoration,
+  exporter-only `<unused>` token-block removal. `eou_head.*` tensors (present
+  only in `en-ru-uk` and `en-es-it-pt`) are deliberately dropped. GGUF
+  metadata records `stt.tinyasr.weight_origin=int4_tzf_dequantized`,
+  `weight_source_format`, `weight_source_file`, `weight_source_sha256`; the
+  reference adapter reads the same released models, so both sides compare like
+  for like. `uz` is the one structural difference: the training master had an
+  extra pre-drop `ru` block; the released `uz.tzf.gz` already has the runtime
+  4128 rows, so no remap is applied any more (its `lang_embed.weight` has 4
+  rows padded to 16 in both converter and reference). The 10 packs whose
+  float32 checkpoint was already `model.dequantized.safetensors` (`ar`,
+  `bg-sr-hr-bs-sl-mk`, `fr-de`, `he`, `hi-mr-ur`, `ja`, `my`,
+  `nl-sv-no-da-is-af`, `tr-az`, `zh`) yield tensors byte-identical to the old
+  GGUFs; the other 28 differ (3–10% relative L2 on dequantized parameters).
+
 ## References
 
 - Canonical reference: pinned HF snapshot `train/zipformer_v9a/` and
@@ -64,7 +77,7 @@ published.
   guard) and RNN-T fallback (three Zipformer packs), language-row masks,
   tokenizer/EOU handling, `own.json` exclusive-character masking for
   Zapformer, tensor dumps and transcript JSON are supported for both
-  architectures. The adapter also applies the `uz` dead-block remap (below).
+  architectures. Both adapter and converter read the released `.tzf.gz` models (the `uz` pre-drop dead block was already removed at export).
 - Forward maps:
   [Zipformer v9a](../../../reports/porting/tinyasr/forward-map.md),
   [Zapformer v10](../../../reports/porting/tinyasr/forward-map-zapformer.md).
@@ -80,7 +93,7 @@ published.
   `en-km` have **no** `duration_linear` head, LSTM branch or `lang_dec` and
   use standard RNN-T greedy; the adapter and runtime switch automatically.
   `en-ru-uk` and `en-es-it-pt` also ship optional
-  `eou_head.dequantized.safetensors` files (deferred).
+  `eou_head.*` tensors inside the released `en-ru-uk.tzf.gz` / `en-es-it-pt.tzf.gz` (deliberately dropped; deferred).
 - Frontend: both recipes use Lhotse `Fbank(FbankConfig(num_mel_bins=80))`:
   16 kHz mono, 80 mel bins, 400-sample Povey window, 160 hop, FFT 512
   (`round_to_power_of_two`), preemphasis 0.97, dither 0, `snip_edges=false`
@@ -92,8 +105,7 @@ published.
   shared punctuation/controls in `[0:32)`. For block-structured vocabularies
   the language row allows shared + its token block (plus the English block
   when present); alias packs map several config tags to one populated block
-  and may pad dead `<unused>` blocks, while dequantized alias checkpoints
-  trim those dead rows from weights. **Active-vocab contract:** intakes and
+  and may pad dead `<unused>` blocks, while the released INT4 runtime models and the training-layout expansion trim those dead rows from weights (and `tokens.json` remains the pinned source). **Active-vocab contract:** intakes and
   manifests declare `tokenizer.vocab_size` = ACTIVE model vocab (matching the
   converted GGUF token table and embedding/output rows): ar 1056, zh 7200,
   hi-mr-ur 1568, id-ms 1056, pl-cs-sk 1568, tr-az 1056; all other packs equal
@@ -107,11 +119,11 @@ published.
   `checkpoint_vocab_rows`, `trimmed_vocab_rows`).
   Zapformer rows additionally apply `tokenizer/own.json` exclusive-character
   masking via `stt.tinyasr.own.<i>` metadata (Zipformer emits the keys but
-  does not apply the mask). `uz` original weights have 5152 rows (5 blocks
-  [en, ru, uz, uz_mix, uz_cyrillic]) vs 4128 runtime config/tokens rows (4
-  blocks): the low-energy ru block 1 (joiner RMS 0.0291 vs ~0.22) is dropped
-  and `lang_embed` rows are shifted (0,2,3,4 -> runtime 0..3) by both
-  reference adapter and converter; en/uz-Latn/uz-Cyrl decoding and C++ CLI
+  does not apply the mask). The released `uz.tzf.gz` already has the runtime
+  row layout (4128 rows, 4 blocks; the pre-drop trainer's extra block was
+  removed at export), so `checkpoint_vocab_rows=4128` and no weight remap is
+  needed; `lang_embed.weight` is 4 rows padded to the 16-row table in both
+  converter and reference adapter. en/uz-Latn/uz-Cyrl decoding and C++ CLI
   parity were verified on `fleurs-uz`.
 - Language hints: exact `text_config["lang.N"]` tag is preferred (case-
   insensitive, `-` and `_` normalized to `-`); if absent, a prefix/base-code
@@ -174,14 +186,16 @@ published.
   `tests/quantize_policy_unit.cpp`,
   `tools/transcribe-quantize/policy.cpp`,
   `scripts/lib/test_quant_policy_sync.py`, `scripts/lib/gguf_common.py`.
-- Model weights/GGUFs: pinned HF snapshot, safetensors and converted F32
-  GGUFs (`models/tinyasr-<pack>/tinyasr-<pack>-F32.gguf`, 38 files, 9.05 GiB)
-  plus the local quant matrix (190 files: F16, Q8_0, Q6_K, Q5_K_M, Q4_K_M,
-  13.14 GiB; ~22.2 GiB total) are **local, not committed**. The reference
-  snapshot used for validation is the pinned `TelegramMessenger/TinyASR`
-  snapshot; weights and GGUFs live under a local model cache outside the
-  repository. Quant/bench/WER measurement reports and logs are local
-  validation artifacts (not committed).
+- Model weights/GGUFs: released INT4 runtime models (`models/<pack>.tzf.gz`
+  from the pinned HF snapshot) and converted F32 GGUFs under
+  `/home/evans/tinyasr/models-int4/tinyasr-<pack>/tinyasr-<pack>-F32.gguf`
+  (38 files, 9.05 GiB, **local, not committed**); one F32 GGUF per pack, no
+  second variant. Previous float32-master GGUFs live under
+  `/home/evans/tinyasr/models/` for comparison only. The reference snapshot
+  used for validation is the pinned `TelegramMessenger/TinyASR` snapshot;
+  weights and GGUFs live under a local model cache outside the repository.
+  Quant/bench/WER measurement reports and logs are local validation artifacts
+  (not committed).
 - Sample audio: `samples/fleurs-<code>.wav` (60 validation clips added + 8
   reused; CC-BY-4.0 provenance table in `samples/README.md`, per-clip JSON
   provenance stored with local validation artifacts, not committed).
@@ -195,11 +209,12 @@ published.
 Run from the repo root on the CPU host; weights, snapshot and GGUFs are local
 and not committed. Ensure `uv` is on `PATH` on the validation host.
 
-Reference dumps (manifest-driven; set `TRANSCRIBE_TINYASR_WEIGHTS_DIR` to a
-directory containing `<pack>.safetensors` when using a local snapshot):
+Reference dumps (manifest-driven; set `TRANSCRIBE_TINYASR_TZF_DIR` to a
+directory containing the released `<pack>.tzf.gz` models when they are not
+inside the local snapshot):
 
 ```bash
-export TRANSCRIBE_TINYASR_WEIGHTS_DIR=<safetensors-dir>
+export TRANSCRIBE_TINYASR_TZF_DIR=<tzf-dir>
 uv run scripts/validate.py ref --family tinyasr --variant tinyasr-en-ru-uk \
   --model <pinned-TinyASR-snapshot>
 
@@ -209,13 +224,16 @@ uv run --project scripts/envs/tinyasr scripts/dump_reference_tinyasr_hf.py \
   --audio samples/fleurs-ja.wav --language ja --out build/tinyasr-ref
 ```
 
-Conversion (all 38 packs; use `--variant tinyasr-<pack>` for one pack):
+Conversion (all 38 packs; use `--variant tinyasr-<pack>` for one pack). Every
+pack is expanded from the released `<pack>.tzf.gz` (SHA-256 verified against
+`runtime_sha256`); `--tzf-dir` points at the downloaded released models or a
+full snapshot, `--tzf` overrides a single file:
 
 ```bash
 uv run --project scripts/envs/tinyasr scripts/convert-tinyasr.py \
   --snapshot <pinned-TinyASR-snapshot> \
-  --checkpoints-dir "$TRANSCRIBE_TINYASR_WEIGHTS_DIR" \
-  --models-dir models --all
+  --tzf-dir "$TRANSCRIBE_TINYASR_TZF_DIR" \
+  --models-dir /home/evans/tinyasr/models-int4 --all
 ```
 
 Preflight gates (Gate A expected WARN on all 38 because the HF repo has no
@@ -286,18 +304,29 @@ build/bin/transcribe-bench --backend cpu --threads 4 --iters 5 --warmup 1 \
 # all 18 runs complete with 0 errors, 0 missing/dup/bad/empty rows, 0 >35 s.
 ```
 
-Full-split FLEURS test ref-dtype WER/CER results (representative acceptance
-set across Zipformer original, Zipformer dequantized, Zapformer dequantized,
-and Zapformer original; scored with `scripts/wer/score.py`):
+Full-split FLEURS test WER/CER results for the INT4-derived GGUFs
+(reference and C++ both read the released INT4 weights; batch 1, CPU
+threads=1, greedy; scored with `scripts/wer/score.py`; full split per
+config):
 
-| Language | Variant | Metric | N | Ref | C++ F32 b1 (Δ) | C++ F32 b8 (Δ) | Exact (ref=b1=b8) |
-|----------|---------|--------|---|-----|----------------|----------------|-------------------|
-| `en` | `tinyasr-en-ru-uk` | WER | 647 | 8.46% | 8.46% (+0.0000 pp) | 8.46% (+0.0000 pp) | 647/647 |
-| `uk` | `tinyasr-en-ru-uk` | WER | 750 | 7.12% | 7.12% (+0.0000 pp) | 7.12% (+0.0000 pp) | 750/750 |
-| `ru` | `tinyasr-en-ru-uk` | WER | 775 | 6.85% | 6.85% (+0.0000 pp) | 6.85% (+0.0000 pp) | 775/775 |
-| `zh` | `tinyasr-zh` | CER | 945 | 9.78% | 9.78% (+0.0000 pp) | 9.78% (+0.0000 pp) | 945/945 |
-| `ja` | `tinyasr-ja` | CER | 650 | 7.94% | 7.94% (+0.0000 pp) | 7.94% (+0.0000 pp) | 650/650 |
-| `ka` | `tinyasr-ka-hy` | WER | 979 | 16.12% | 16.12% (+0.0000 pp) | 16.12% (+0.0000 pp) | 979/979 |
+| Language | Variant | Metric | N | Old F32-master WER/CER (C++ = ref) | New INT4 C++ (Ref, exact) | Published INT4 (beam=4, 400 clips) |
+|----------|---------|--------|---|------------------------------------|---------------------------|------------------------------------|
+| `en` | `tinyasr-en-ru-uk` | WER | 647 | 8.46% | 7.88% (exact 647/647) | 7.77% |
+| `uk` | `tinyasr-en-ru-uk` | WER | 750 | 7.12% | 6.87% (exact 750/750) | 6.55% |
+| `ru` | `tinyasr-en-ru-uk` | WER | 775 | 6.85% | 6.75% (exact 775/775) | 5.11% |
+| `ka` | `tinyasr-ka-hy` | WER | 979 | 16.12% | 14.45% (exact 979/979) | 13.23% |
+| `zh` | `tinyasr-zh` | CER | 945 | 9.78% | unchanged (tensors identical to prior dequantized checkpoint, not re-run) | 9.97% |
+| `ja` | `tinyasr-ja` | CER | 650 | 7.94% | unchanged (tensors identical to prior dequantized checkpoint, not re-run) | 7.71% |
+
+The old F32-master WER/CER numbers (`en` 8.46%, `uk` 7.12%, `ru` 6.85%,
+`zh` 9.78%, `ja` 7.94%, `ka` 16.12%) were measured from the float32
+safetensors `checkpoints/float32/*`; the new `en`/`uk`/`ru`/`ka` numbers are
+from the released INT4-derived GGUFs on the same full-split manifests, CPU
+batch 1, greedy. The published column is the upstream README table (INT4
+runtime, beam=4, 400 clips) recorded for comparison only (the GPL runtime and
+its beam search are not our gate). `zh` and `ja` tensors are byte-identical to
+the previous dequantized checkpoints (see the 10-pack identity check) so no
+new WER run was needed.
 
 Full-split WER for the remaining 34 packs (and uncovered rows such as `hy`), per-quant full-split WER,
 the Stage 6 publication matrix (Apple M4 Max + AMD Ryzen 7 PRO 4750U) and
@@ -316,11 +345,11 @@ decision, `Status` is the observed Stage 4 outcome.
 | Batch (offline) | Multiple workers/items | `uv run scripts/batch_parity.py --model models/<variant>/<variant>-F32.gguf --list <wav-list.txt> --batch-sizes 2,4 --backend cpu` | Byte-identical transcripts and stable CPU encoder outputs | MUST PASS | **PASS** — `tinyasr-en-es-it-pt` (Zipformer RNN-T) and `tinyasr-nl-sv-no-da-is-af` (Zapformer), F32, 4 varied FLEURS clips each: batch sizes 2 and 4 byte-identical to serial (`PARITY OK`); `enc.final` single-shot vs batch `enc.final.b{0..3}` bit-exact on all 4 clips for both models (local validation artifacts, not committed). `run_batch()` uses independent graphs (≤2 parallel workers) with a serial fallback. |
 | Language hint mapping | Row selection + lang_embed/lang_dec | `validate.py all` manifests with explicit tags and CLI spot checks (`--language zh`, `ar-EG`, `uz-Cyrl`, `ja-Kana`, `hy`, etc.) | Correct row mask/transcript per hint; default row 0 | MUST PASS | **PASS** — 98 explicit full-context cases cover every configured language row except `si`/`sq` (no FLEURS configs; 92 distinct explicit tags), including script/regional rows (`ja-Hira`/`ja-Kana`, `zh-Hans`/`zh-Hant`, `hi-Deva`/`mr-Deva`, `sr_latn`, Arabic regional rows, `uz-Latn`/`uz-Cyrl`/`uz-Latin-Russian`); CLI spot checks verify base aliases (e.g. `zh`, `hy`, `no`, `ar-EG`, `uz-Cyrl`) resolve to the first matching row; exact transcripts/tensors in local integration logs; catalogue in local reference transcripts (not committed). |
 | Timestamps | Token/word timing from TDT durations | — | Deferred; durations decoded internally but not exposed/validated | OUT OF SCOPE — deferred to stretch after core v1; would need timestamp output implemented and validated | ACCEPTED GAP — TDT duration logits drive frame advancement internally, but capabilities expose `timestamps=false`/`word_timestamps=false`; no timestamp output is produced or validated. |
-| EOU head | End-of-utterance head (`en-ru-uk`, `en-es-it-pt`) | — | Deferred; optional `eou_head` weights not loaded in v1 | OUT OF SCOPE — deferred until validated; needs optional head loading/validation | ACCEPTED GAP — optional `eou_head.dequantized.safetensors` files are present upstream for these two packs but are not loaded or validated in v1. |
+| EOU head | End-of-utterance head (`en-ru-uk`, `en-es-it-pt`) | — | Deferred; optional `eou_head` weights not loaded in v1 | OUT OF SCOPE — deferred until validated; needs optional head loading/validation | ACCEPTED GAP — the released `en-ru-uk.tzf.gz` and `en-es-it-pt.tzf.gz` contain `eou_head.*` tensors (11 each); the converter and reference adapter deliberately drop them explicitly (`dropped_unsupported`); `eou_head.dequantized.safetensors` files are also present upstream. Not loaded or validated in v1. |
 | `tinylid` | Spoken language identification | — | Separate LANGID role/family deliverable | OUT OF SCOPE — separate model, see [docs/langid.md](../../langid.md) | SKIP — not exposed by this ASR runtime; separate LANGID role/model deliverable. |
 | `tinypar` | Paragraph segmentation | — | Separate paragraph model deliverable | OUT OF SCOPE — separate model | SKIP — not exposed by this ASR runtime; separate paragraph model deliverable. |
 | Translation / diarization / language detection | — | — | Not supported by ASR packs | OUT OF SCOPE — capability absent | SKIP — not exposed by runtime; model capability flags are false and the loader rejects translate/language-detect/diarization capabilities. |
-| Native INT4 `.tzf.gz` runtime | - | - | GPL-3.0 runtime format not used; converter emits GGUF (F32 + standard quants) | OUT OF SCOPE - runtime-specific format; would need a native-format importer or GGUF escape path | ACCEPTED GAP - native `.tzf.gz` INT4 loader is not implemented (GPL-3.0 `dkaraush/tinyasr` runtime not used); supported artifacts are F32 GGUF plus standard GGUF quants (F16/Q8_0/Q6_K/Q5_K_M/Q4_K_M). |
+| Native INT4 `.tzf.gz` runtime | - | - | Released INT4 weights are the GGUF source, expanded to F32 GGUF; the GPL-3.0 runtime is not used | OUT OF SCOPE - runtime-specific format; converter reads the container and emits GGUF | **DONE for conversion** — `scripts/lib/tinyasr_tzf.py` reads TZF3–TZF7 and expands to training-layout float32 (converter + reference); the C++ runtime consumes F32 GGUF (standard GGUF quants), not `.tzf.gz` directly. |
 
 Acceptance dataset: LibriSpeech test-clean is not applicable to most packs;
 the oracle uses targeted sample cases (FLEURS validation clips and repo

@@ -25,13 +25,13 @@
       "kind": "hf_file",
       "path": "checkpoints/float32/uz/tokens.json",
       "status": "found",
-      "detail": "runtime_vocab_tokens_json=4128 active_vocab=4128 dead_vocab=0 active_lang_blocks=4 checkpoint_vocab_rows=5152 trimmed_vocab_rows=1024 dropped_vocab_blocks=1 tokenizer_dirs=['en', 'uz', 'uz_cyrillic', 'uz_mix'] own_json=present"
+      "detail": "runtime_vocab_tokens_json=4128 active_vocab=4128 dead_vocab=0 active_lang_blocks=4 checkpoint_vocab_rows=4128 trimmed_vocab_rows=0 dropped_vocab_blocks=0 tokenizer_dirs=['en', 'uz', 'uz_cyrillic', 'uz_mix'] own_json=present"
     },
     "safetensors_header": {
       "kind": "hf_file",
       "path": "checkpoints/float32/uz/model.safetensors",
-      "status": "found",
-      "detail": "798 tensors dtypes={'F32': 798} sha256=977f4ea01d38a35edef3d275cdb516007f4cee8964c9059f9e5549163688cebb"
+      "status": "accepted_gap",
+      "detail": "Legacy float32 checkpoint is not the GGUF weight source; GGUF weights are dequantized from the released INT4 runtime model uz.tzf.gz (runtime_sha256 verified, format=TZF3)."
     },
     "frontend": {
       "kind": "reference_code",
@@ -44,15 +44,21 @@
       "path": "train/support/v5tok.py",
       "status": "manual",
       "detail": "Shared 32-token prefix + language blocks (or merged shared vocab when lang_size=0); id 12 EOU."
+    },
+    "runtime_model": {
+      "kind": "hf_file",
+      "path": "models/uz.tzf.gz",
+      "status": "found",
+      "detail": "uz.tzf.gz format=TZF3 bytes=28593eb4d94907077162a508c3953913e25ee1ae7e1c49888812e86e4a955546 expanded via train/dequantize.py --training-layout semantics; tensor_count=794 dropped_unsupported=[] transforms=['restored scalar parameter shapes']"
     }
   },
   "variants": [
     {
       "name": "tinyasr-uz",
       "files": [
+        "models/uz.tzf.gz",
         "checkpoints/float32/uz/config.json",
-        "checkpoints/float32/uz/tokens.json",
-        "checkpoints/float32/uz/model.safetensors"
+        "checkpoints/float32/uz/tokens.json"
       ]
     }
   ],
@@ -135,9 +141,9 @@
       "runtime_vocab": 4128,
       "dead_vocab": 0,
       "active_lang_blocks": 4,
-      "checkpoint_vocab_rows": 5152,
-      "trimmed_vocab_rows": 1024,
-      "dropped_vocab_blocks": 1,
+      "checkpoint_vocab_rows": 4128,
+      "trimmed_vocab_rows": 0,
+      "dropped_vocab_blocks": 0,
       "model_vocab": 5152,
       "decoder_dim": 512,
       "joiner_dim": 512,
@@ -147,7 +153,7 @@
       "chunk": 16,
       "tdt_duration_head": true,
       "lang_dec": false,
-      "weight_origin": "original",
+      "weight_origin": "int4_tzf_dequantized",
       "pos_dim": 48,
       "feedforward_dim": [
         512,
@@ -181,14 +187,20 @@
   "dtype": {
     "expected": "float32",
     "source": "weights_header",
-    "evidence": "All 798 tensors in the pinned safetensors header are F32 (weight_origin=original; sha256=977f4ea01d38a35edef3d275cdb516007f4cee8964c9059f9e5549163688cebb).",
+    "evidence": "Weights expanded from the released INT4 runtime file models/uz.tzf.gz (TZF3, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=original) was not the source. Expanded tensors are float32 (count=794; transforms=['restored scalar parameter shapes']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
         "F32": 798
       },
-      "weight_origin": "original",
+      "weight_origin": "int4_tzf_dequantized",
       "sha256": "977f4ea01d38a35edef3d275cdb516007f4cee8964c9059f9e5549163688cebb",
-      "bytes": 281689408
+      "bytes": 281689408,
+      "weight_source_file": "uz.tzf.gz",
+      "weight_source_format": "TZF3",
+      "weight_source_sha256": "28593eb4d94907077162a508c3953913e25ee1ae7e1c49888812e86e4a955546",
+      "checkpoint_vocab_rows": 4128,
+      "trimmed_vocab_rows": 0,
+      "dropped_unsupported": []
     }
   },
   "frontend": {

@@ -30,8 +30,8 @@
     "safetensors_header": {
       "kind": "hf_file",
       "path": "checkpoints/float32/bg-sr-hr-bs-sl-mk/model.dequantized.safetensors",
-      "status": "found",
-      "detail": "570 tensors dtypes={'F32': 570} sha256=e924185f538db4a186ec2c84344cf5209ba653217077e7c26cddd44a2fca767c"
+      "status": "accepted_gap",
+      "detail": "Legacy float32 checkpoint is not the GGUF weight source; GGUF weights are dequantized from the released INT4 runtime model bg-sr-hr-bs-sl-mk.tzf.gz (runtime_sha256 verified, format=TZF7)."
     },
     "frontend": {
       "kind": "reference_code",
@@ -44,15 +44,21 @@
       "path": "train/support/v5tok.py",
       "status": "manual",
       "detail": "Shared 32-token prefix + language blocks (or merged shared vocab when lang_size=0); id 12 EOU."
+    },
+    "runtime_model": {
+      "kind": "hf_file",
+      "path": "models/bg-sr-hr-bs-sl-mk.tzf.gz",
+      "status": "found",
+      "detail": "bg-sr-hr-bs-sl-mk.tzf.gz format=TZF7 bytes=5a0818f88129b4ca15a6e5684901329a056661d9b8b8025d69ac8bb242d9d189 expanded via train/dequantize.py --training-layout semantics; tensor_count=570 dropped_unsupported=[] transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']"
     }
   },
   "variants": [
     {
       "name": "tinyasr-bg-sr-hr-bs-sl-mk",
       "files": [
+        "models/bg-sr-hr-bs-sl-mk.tzf.gz",
         "checkpoints/float32/bg-sr-hr-bs-sl-mk/config.json",
-        "checkpoints/float32/bg-sr-hr-bs-sl-mk/tokens.json",
-        "checkpoints/float32/bg-sr-hr-bs-sl-mk/model.dequantized.safetensors"
+        "checkpoints/float32/bg-sr-hr-bs-sl-mk/tokens.json"
       ]
     }
   ],
@@ -131,7 +137,7 @@
       "chunk": 16,
       "tdt_duration_head": true,
       "lang_dec": true,
-      "weight_origin": "dequantized",
+      "weight_origin": "int4_tzf_dequantized",
       "output_downsampling_factor": 2,
       "dec_conv2_k": 4,
       "first_block_all": 1
@@ -159,14 +165,20 @@
   "dtype": {
     "expected": "float32",
     "source": "weights_header",
-    "evidence": "All 570 tensors in the pinned safetensors header are F32 (weight_origin=dequantized; sha256=e924185f538db4a186ec2c84344cf5209ba653217077e7c26cddd44a2fca767c). Dequantized from the shipped INT4 runtime; pre-quantization precision is not recoverable.",
+    "evidence": "Weights expanded from the released INT4 runtime file models/bg-sr-hr-bs-sl-mk.tzf.gz (TZF7, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=dequantized) was not the source. Expanded tensors are float32 (count=570; transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
         "F32": 570
       },
-      "weight_origin": "dequantized",
+      "weight_origin": "int4_tzf_dequantized",
       "sha256": "e924185f538db4a186ec2c84344cf5209ba653217077e7c26cddd44a2fca767c",
-      "bytes": 257656172
+      "bytes": 257656172,
+      "weight_source_file": "bg-sr-hr-bs-sl-mk.tzf.gz",
+      "weight_source_format": "TZF7",
+      "weight_source_sha256": "5a0818f88129b4ca15a6e5684901329a056661d9b8b8025d69ac8bb242d9d189",
+      "checkpoint_vocab_rows": 2080,
+      "trimmed_vocab_rows": 0,
+      "dropped_unsupported": []
     }
   },
   "frontend": {

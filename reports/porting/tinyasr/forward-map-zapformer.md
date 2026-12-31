@@ -15,6 +15,12 @@ and weight values differ.
 
 ## Variant notes (all 26 packs)
 
+> Weight source (int4-weights branch): all packs are dequantized from the released
+> INT4 runtime model `models/<pack>.tzf.gz` (runtime_sha256 verified) expanded to
+> training-layout float32; `eou_head.*` tensors are dropped for en-ru-uk/en-es-it-pt.
+> The checkpoint-origin column below describes the pinned float32 checkpoints and is
+> not the GGUF source any more.
+
 | Field | Value |
 |---|---|
 | `input_dim` / subsampler out | `256` (`encoder_dim.0`) |
