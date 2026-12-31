@@ -6,7 +6,8 @@ runtime weights** (`models/<pack>.tzf.gz`, `runtime_sha256` verified): 137/137
 manifest cases within finalized tolerances with exact transcripts against the
 pinned HF reference adapter reading the same weights; ctest and clang-format
 clean. One F32 GGUF per pack (local, not committed, no second variant); the 10 previously-dequantized packs produce
-tensor-identical GGUFs from the released model. CPU-only runtime. Full-split
+tensor-identical GGUFs from the released model. CPU is the default runtime; the
+encoder can run on a GPU on request. CPU full-split
 FLEURS test (`en`, `uk`, `ru`, `zh`, `ja`, `ka`): reference, batch 1 and batch 8
 give identical transcripts (4,746/4,746). Nothing has been published.
 
@@ -430,14 +431,34 @@ publication benchmarks/ship docs remain future work.
   pending. No numbers here are fabricated; only commands actually run and
   outputs observed are recorded.
 - **Runtime constraints:** `AUTO` selects the CPU; a GPU runs only on request
-  (`--backend metal`). The encoder then runs on that device, while the
-  predictor/joiner stay on the CPU with host copies of their weights. GPU
-  batches run serially. Checked on an M2 Pro with `en-ru-uk`, `fr-de` and
-  `ja`, F32 and Q8_0, offline and streaming: Metal and Vulkan (through
-  MoltenVK) give the same transcripts as the CPU on 8 clip/language pairs.
-  A GPU helps offline decoding, not 320 ms streaming, and Vulkan streaming is
-  slower than the CPU there. CUDA and native Vulkan drivers are untested.
-  Offline clips up to **35 s** (1750
+  (`--backend metal`, `cuda` or `vulkan`). The encoder then runs on that
+  device, while the predictor/joiner stay on the CPU with host copies of their
+  weights. GPU batches run serially. On an M2 Pro, `en-ru-uk`, `fr-de` and
+  `ja` (F32 and Q8_0, offline and streaming) gave the same transcripts on
+  Metal and MoltenVK as on the CPU for 8 clip/language pairs.
+- **GPU precision:** GPU output is close to CPU output but not identical. ggml
+  runs GPU matrix products in TF32 and convolutions in F16, so on CUDA and
+  Vulkan (NVIDIA GB10) the F32 encoder differs from the CPU by about 1e-3
+  relative offline (up to about 1e-2 on streaming chunks) and does not meet the
+  CPU encoder tolerances. With those shortcuts disabled in a diagnostic build,
+  CUDA passes the CPU tolerances on all 38 packs (410 tensors, 62 clips), so
+  the difference is precision, not the graph. On the full FLEURS test splits
+  (`en`, `uk`, `ru`, `ja`, `ka`, `zh`; F32), CUDA and Vulkan WER/CER are within
+  0.01 points of the CPU and 0 to 17 transcripts per split differ. The
+  distributed Q8_0 files differ more, since quantized matrix products are
+  computed differently on each backend: 28 to 104 transcripts per split, with
+  WER/CER within 0.1 points, neither consistently better nor worse. Times can
+  differ too, mostly by a frame or two; a sentence-final period can move to the
+  other end of a pause. `NVIDIA_TF32_OVERRIDE=0` turns
+  off TF32 for large matrix products only: ggml's kernel for small ones, which
+  streaming chunks use, stays TF32 and truncates its inputs, so streaming
+  differs more than offline.
+- **GPU speed:** on the same GB10, shared with other work, offline clips take
+  119-185 ms on average on CUDA, 200-308 ms on Vulkan and 600-1180 ms on the
+  CPU. Streaming is not faster than the CPU: 10 s of audio in 320-640 ms
+  chunks takes 0.9-3.7 s on the CPU, 1.4-3.4 s on CUDA and 2.6-4.0 s on
+  Vulkan, varying with load.
+- **Input length:** offline clips up to **35 s** (1750
   subsampled frames) keep the full-context path byte-identically. Longer
   offline input has no length rejection (`max_audio_ms = 0`,
   `TRANSCRIBE_FEATURE_LONG_FORM = true`): it is cut at pauses into pieces of
