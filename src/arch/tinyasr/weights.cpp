@@ -845,6 +845,16 @@ transcribe_status read_tinyasr_header(const gguf_context *       gguf,
             }
         }
     }
+    // The chunkwise graphs split both spans evenly at every stack rate.
+    bool stream_ok = hp.chunk > 0 && hp.chunk <= 1024 && hp.chunk % 2 == 0 && hp.left_context <= 1024;
+    if (hp.zapformer && hp.output_downsampling_factor >= 1) {
+        stream_ok = stream_ok && hp.chunk % hp.output_downsampling_factor == 0;
+    }
+    if (stream_ok && positive(hp.downsampling_factors)) {
+        for (const int32_t factor : hp.downsampling_factors) {
+            stream_ok = stream_ok && hp.chunk % factor == 0 && hp.left_context % factor == 0;
+        }
+    }
     if (stacks == 0 || hp.downsampling_factors.size() != stacks || hp.encoder_dims.size() != stacks ||
         hp.num_heads.size() != stacks || hp.query_head_dims.size() != stacks || hp.value_head_dims.size() != stacks ||
         hp.pos_head_dims.size() != stacks || hp.cnn_module_kernels.size() != stacks || !context_ok ||
@@ -854,7 +864,7 @@ transcribe_status read_tinyasr_header(const gguf_context *       gguf,
         !positive(hp.num_encoder_layers) || !positive(hp.downsampling_factors) || !positive(hp.encoder_dims) ||
         !positive(hp.num_heads) || !positive(hp.query_head_dims) || !positive(hp.value_head_dims) ||
         !positive(hp.pos_head_dims) || hp.chunk <= 0 || hp.left_context < 0 || !kernel_ok || !depth_ok ||
-        !zap_layout_ok) {
+        !zap_layout_ok || !stream_ok) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: inconsistent configuration");
         return TRANSCRIBE_ERR_GGUF;
     }

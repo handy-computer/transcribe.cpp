@@ -1,4 +1,5 @@
-// tinyasr_text_unit.cpp - text cleanup for the TinyASR family.
+// tinyasr_text_unit.cpp - text cleanup and language lookup for the TinyASR
+// family.
 
 #include "arch/tinyasr/tinyasr.h"
 
@@ -22,10 +23,29 @@ void check_text(const std::vector<std::string> & pieces,
     }
 }
 
+void check_language(const std::vector<std::string> & languages, const char * wanted, int32_t expected) {
+    const int32_t actual = transcribe::tinyasr::find_tinyasr_language(languages, wanted);
+    if (actual != expected) {
+        std::fprintf(stderr, "FAIL: language \"%s\" -> %d, expected %d\n", wanted, actual, expected);
+        ++failures;
+    }
+}
+
 }  // namespace
 
 int main() {
     using namespace transcribe::tinyasr;
+    check_language({ "bg", "sr", "sr-latn" }, "sr", 1);
+    check_language({ "bg", "sr", "sr-latn" }, "sr_latn", 2);
+    check_language({ "bg", "sr", "sr_latn" }, "sr-Latn", 2);
+    check_language({ "en", "uz-Latn", "uz-Cyrl" }, "uz", 1);
+    check_language({ "en", "uz-Latn", "uz-Cyrl" }, "uz-Cyrl", 2);
+    check_language({ "en", "uz", "uz-Cyrl" }, "uz-Latn", 1);
+    check_language({ "en", "es" }, "es-AR", 1);
+    check_language({ "en", "es" }, "e", -1);
+    check_language({ "en", "es" }, "", -1);
+    check_language({ "en", "es" }, "fr", -1);
+
     check_text({ "<blk>", "\xE2\x96\x81hello", ",", " ", "world", "." }, { 1, 2, 3, 4, 5 }, "Hello, world.");
     check_text({ "<blk>",
                  "\xE2\x96\x81"

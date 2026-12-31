@@ -48,6 +48,31 @@ class PointwiseSqueezeTest(unittest.TestCase):
         self.assertEqual(convert_tinyasr._squeeze_pointwise(arr).shape, (3, 1, 4))
 
 
+class VocabRowsTest(unittest.TestCase):
+    def test_trailing_unused_tokens_get_unreachable_rows(self):
+        tokens = ["<blk>", "a", "b", "<unused>", "<unused>"]
+        rows = convert_tinyasr.vocab_rows("ar", tokens, 3, shared=1, block=2)
+        self.assertEqual(rows, [0, 1, 2])
+        bias = convert_tinyasr.select_rows(
+            "joiner.output_linear.bias", np.array([1, 2, 3], np.float32), "ar", rows, len(tokens))
+        np.testing.assert_array_equal(bias, [1, 2, 3, -10000, -10000])
+        emb = convert_tinyasr.select_rows("decoder.embedding.weight", np.ones((3, 2), np.float32), "ar", rows, 5)
+        np.testing.assert_array_equal(emb, [[1, 1]] * 3 + [[0, 0]] * 2)
+
+    def test_uz_drops_the_russian_block_and_language_row(self):
+        tokens = ["<blk>", "en", "lat", "mix", "cyr"]
+        rows = convert_tinyasr.vocab_rows("uz", tokens, 6, shared=1, block=1)
+        self.assertEqual(rows, [0, 1, 3, 4, 5])
+        lang = convert_tinyasr.select_rows("lang_embed.weight", np.arange(10).reshape(5, 2), "uz", rows, 5)
+        np.testing.assert_array_equal(lang[:, 0], [0, 4, 6, 8])
+
+    def test_unexplained_row_counts_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            convert_tinyasr.vocab_rows("en-fa", ["<blk>", "a", "b"], 2, shared=1, block=1)
+        with self.assertRaises(SystemExit):
+            convert_tinyasr.vocab_rows("en-fa", ["<blk>", "a"], 3, shared=1, block=1)
+
+
 class MappingTest(unittest.TestCase):
     def test_zap_proj_names_only_match_stack_projections(self):
         self.assertTrue(convert_tinyasr._is_zap_proj("encoder.encoders.0.proj.weight"))

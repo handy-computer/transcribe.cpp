@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -39,22 +40,32 @@ struct BuildResult {
     ggml_tensor *              values    = nullptr;
     ggml_tensor *              projected = nullptr;
     ggml_tensor *              embed_out = nullptr;
+    ggml_tensor *              lang_in   = nullptr;
     std::vector<ggml_tensor *> stages;
 };
 
 struct Builder {
-    TinyAsrModel &         model;
-    TinyAsrSession &       session;
-    ggml_context *         ctx = nullptr;
-    const TinyAsrHParams & hp;
-    const float *          language = nullptr;
+    TinyAsrModel &                 model;
+    std::vector<TinyAsrConstant> & constants;
+    ggml_context *                 ctx = nullptr;
+    const TinyAsrHParams &         hp;
+    TinyAsrStreamGraph *           stream = nullptr;  // null for the full-context graph
+    int64_t                        left   = 0;        // history frames of the current stack
+    ggml_tensor *                  mask   = nullptr;  // attention mask of the current stack
 
-    Builder(TinyAsrModel & m, TinyAsrSession & s, ggml_context * c, const float * lang) :
+    Builder(TinyAsrModel &                 m,
+            std::vector<TinyAsrConstant> & values,
+            ggml_context *                 c,
+            TinyAsrStreamGraph *           s = nullptr) :
         model(m),
-        session(s),
+        constants(values),
         ctx(c),
         hp(m.hp),
-        language(lang) {}
+        stream(s) {}
+
+    ggml_tensor * prepend_history(ggml_tensor * x, int64_t rows) {
+        return stream != nullptr ? stream->prepend(ctx, x, rows) : x;
+    }
 
     ggml_tensor * tensor(const std::string & name) const {
         ggml_tensor * t = ggml_get_tensor(model.ctx_meta, name.c_str());
@@ -75,7 +86,7 @@ struct Builder {
     ggml_tensor * constant2d(int64_t ne0, int64_t ne1, std::vector<float> values) {
         ggml_tensor * t = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne0, ne1);
         ggml_set_input(t);
-        session.constants.push_back({ t, std::move(values) });
+        constants.push_back({ t, std::move(values) });
         return t;
     }
 
@@ -209,12 +220,15 @@ struct Builder {
         auto conv7_out = x;
 
         {
-            ggml_tensor * w    = f32_weight(tensor("encoder_embed.convnext.depthwise_conv.weight"));
-            ggml_tensor * b    = tensor("encoder_embed.convnext.depthwise_conv.bias");
-            auto          y    = ggml_conv_2d_dw_direct(ctx, w, x, 1, 1, 3, 3, 1, 1);
-            auto          bias = ggml_reshape_4d(ctx, b, 1, 1, y->ne[2], 1);
-            y                  = ggml_add(ctx, y, bias);
-            x                  = y;
+            ggml_tensor * w = f32_weight(tensor("encoder_embed.convnext.depthwise_conv.weight"));
+            ggml_tensor * b = tensor("encoder_embed.convnext.depthwise_conv.bias");
+            if (stream != nullptr) {
+                x = stream->convnext_context(ctx, x, &conv7_out);
+            }
+            auto y    = ggml_conv_2d_dw_direct(ctx, w, x, 1, 1, 3, stream != nullptr ? 0 : 3, 1, 1);
+            auto bias = ggml_reshape_4d(ctx, b, 1, 1, y->ne[2], 1);
+            y         = ggml_add(ctx, y, bias);
+            x         = y;
         }
         const int64_t width     = x->ne[0];
         const int64_t height    = x->ne[1];
@@ -239,14 +253,15 @@ struct Builder {
         return bias_norm(out, "encoder_embed.out_norm");
     }
 
-    std::vector<float> relative_positions(int64_t seq, int64_t position_dim) const {
+    // Rows cover key - query from -(history + seq - 1) to seq - 1.
+    std::vector<float> relative_positions(int64_t history, int64_t seq, int64_t position_dim) const {
         constexpr double   pi     = 3.14159265358979323846;
-        const int64_t      length = 2 * seq - 1;
+        const int64_t      length = history + 2 * seq - 1;
         std::vector<float> result(static_cast<size_t>(length * position_dim), 0.0f);
         const float        compression  = std::sqrt(static_cast<float>(position_dim));
         const float        length_scale = static_cast<float>(position_dim) / (2.0f * static_cast<float>(pi));
         for (int64_t row = 0; row < length; ++row) {
-            const float x    = static_cast<float>(row - (seq - 1));
+            const float x    = static_cast<float>(row - (history + seq - 1));
             const float sign = x < 0.0f ? -1.0f : (x > 0.0f ? 1.0f : 0.0f);
             const float compressed =
                 compression * sign * (std::log(std::fabs(x) + compression) - std::log(compression));
@@ -272,21 +287,25 @@ struct Builder {
         const int64_t              query_channels    = heads * qdim;
         const int64_t              position_channels = heads * pdim;
         auto                       projected         = linear(input, prefix + ".in_proj");
-        const int64_t              R                 = 2 * seq - 1;
-        const std::vector<float>   position          = relative_positions(seq, pos_dim);
+        const int64_t              R                 = left + 2 * seq - 1;
+        const int64_t              sources           = left + seq;
+        const std::vector<float>   position          = relative_positions(left, seq, pos_dim);
         const std::vector<float> & linear_pos        = host(prefix + ".linear_pos.weight");
         const size_t               expected          = static_cast<size_t>(position_channels * pos_dim);
         if (linear_pos.size() != expected) {
             throw std::runtime_error("tinyasr: linear_pos size mismatch " + prefix);
         }
+        auto keys = prepend_history(ggml_cont(ctx, ggml_view_2d(ctx, projected, query_channels, seq, projected->nb[1],
+                                                                static_cast<size_t>(query_channels) * sizeof(float))),
+                                    left);
         std::vector<ggml_tensor *> result;
         result.reserve(static_cast<size_t>(heads));
         for (int64_t h = 0; h < heads; ++h) {
             // Query [qdim, seq] and key [qdim, seq] (frames as rows).
             auto query  = ggml_cont(ctx, ggml_view_2d(ctx, projected, qdim, seq, projected->nb[1],
                                                       static_cast<size_t>(h * qdim) * sizeof(float)));
-            auto key    = ggml_cont(ctx, ggml_view_2d(ctx, projected, qdim, seq, projected->nb[1],
-                                                      static_cast<size_t>(query_channels + h * qdim) * sizeof(float)));
+            auto key    = ggml_cont(ctx, ggml_view_2d(ctx, keys, qdim, sources, keys->nb[1],
+                                                      static_cast<size_t>(h * qdim) * sizeof(float)));
             auto scores = ggml_mul_mat(ctx, key, query);  // [source, query]
 
             auto pos_query =
@@ -307,9 +326,12 @@ struct Builder {
             }
             auto pos_constant = constant2d(pdim, R, std::move(pos_values));
             auto pos_all      = ggml_mul_mat(ctx, pos_constant, pos_query);  // [R, query]
-            auto pos_view     = ggml_view_2d(ctx, pos_all, seq, seq, pos_all->nb[1] - pos_all->nb[0],
+            auto pos_view     = ggml_view_2d(ctx, pos_all, sources, seq, pos_all->nb[1] - pos_all->nb[0],
                                              static_cast<size_t>(seq - 1) * pos_all->nb[0]);
             auto summed       = ggml_add(ctx, scores, ggml_cont(ctx, pos_view));
+            if (mask != nullptr) {
+                summed = ggml_add(ctx, summed, mask);
+            }
             result.push_back(ggml_soft_max(ctx, summed));
         }
         return result;
@@ -321,10 +343,10 @@ struct Builder {
                                  const std::string &                prefix) {
         const int64_t heads     = hp.num_heads[stack];
         const int64_t vdim      = hp.value_head_dims[stack];
-        auto          projected = linear(x, prefix + ".in_proj");
+        auto          projected = prepend_history(linear(x, prefix + ".in_proj"), left);
         ggml_tensor * stacked   = nullptr;
         for (int64_t h = 0; h < heads; ++h) {
-            auto values   = ggml_view_2d(ctx, projected, vdim, x->ne[1], projected->nb[1],
+            auto values   = ggml_view_2d(ctx, projected, vdim, projected->ne[1], projected->nb[1],
                                          static_cast<size_t>(h * vdim) * sizeof(float));
             auto values_t = ggml_cont(ctx, ggml_transpose(ctx, values));                     // [T, vdim]
             auto out      = ggml_mul_mat(ctx, values_t, attention[static_cast<size_t>(h)]);  // [vdim, T]
@@ -344,7 +366,7 @@ struct Builder {
                                                               static_cast<size_t>(hidden) * sizeof(float)));
         auto          out_gate  = ggml_cont(ctx, ggml_view_2d(ctx, projected, hidden, x->ne[1], projected->nb[1],
                                                               static_cast<size_t>(2 * hidden) * sizeof(float)));
-        value                   = ggml_mul(ctx, value, ggml_tanh(ctx, gate_in));
+        value                   = prepend_history(ggml_mul(ctx, value, ggml_tanh(ctx, gate_in)), left);
         auto value_t            = ggml_cont(ctx, ggml_transpose(ctx, value));  // [T, hidden]
         auto joined             = ggml_mul_mat(ctx, value_t, attention);       // [hidden, T]
         joined                  = ggml_mul(ctx, joined, out_gate);
@@ -368,24 +390,30 @@ struct Builder {
         value                   = ggml_mul(ctx, value, ggml_sigmoid(ctx, gate));
         // [C, T] -> [T, C] (channel-major time sequences).
         auto          value_tc  = ggml_cont(ctx, ggml_permute(ctx, value, 1, 0, 2, 3));
-        const int64_t left      = kernel / 2;
+        const int64_t past      = kernel / 2;
 
-        // Causal depthwise convolution over [left zeros, value] with kernel left+1.
-        auto causal_w = f32_weight(tensor(prefix + ".causal_conv.weight"));
-        causal_w      = ggml_reshape_4d(ctx, ggml_cont(ctx, causal_w), left + 1, 1, 1, channels);
-        std::vector<float> zeros(static_cast<size_t>(left * channels), 0.0f);
-        auto               causal_input = ggml_concat(ctx, constant2d(left, channels, std::move(zeros)), value_tc, 0);
-        auto               causal_in4   = ggml_reshape_4d(ctx, causal_input, left + frames, 1, channels, 1);
-        auto               causal       = ggml_conv_2d_dw_direct(ctx, causal_w, causal_in4, 1, 1, 0, 0, 1, 1);
-        causal                          = ggml_reshape_2d(ctx, ggml_cont(ctx, causal), frames, channels);
-        auto causal_bias                = ggml_reshape_2d(ctx, tensor(prefix + ".causal_conv.bias"), 1, channels);
-        causal                          = ggml_add(ctx, causal, causal_bias);
+        // Causal depthwise convolution over [past, value] with kernel past+1.
+        // Past frames are zeros in the full-context graph.
+        auto causal_w              = f32_weight(tensor(prefix + ".causal_conv.weight"));
+        causal_w                   = ggml_reshape_4d(ctx, ggml_cont(ctx, causal_w), past + 1, 1, 1, channels);
+        ggml_tensor * causal_input = nullptr;
+        if (stream != nullptr) {
+            causal_input = ggml_cont(ctx, ggml_transpose(ctx, prepend_history(value, past)));
+        } else {
+            std::vector<float> zeros(static_cast<size_t>(past * channels), 0.0f);
+            causal_input = ggml_concat(ctx, constant2d(past, channels, std::move(zeros)), value_tc, 0);
+        }
+        auto causal_in4  = ggml_reshape_4d(ctx, causal_input, past + frames, 1, channels, 1);
+        auto causal      = ggml_conv_2d_dw_direct(ctx, causal_w, causal_in4, 1, 1, 0, 0, 1, 1);
+        causal           = ggml_reshape_2d(ctx, ggml_cont(ctx, causal), frames, channels);
+        auto causal_bias = ggml_reshape_2d(ctx, tensor(prefix + ".causal_conv.bias"), 1, channels);
+        causal           = ggml_add(ctx, causal, causal_bias);
 
         // Chunkwise depthwise convolution with padding kernel/2.
         auto chunk_w    = f32_weight(tensor(prefix + ".chunkwise_conv.weight"));
         chunk_w         = ggml_reshape_4d(ctx, ggml_cont(ctx, chunk_w), kernel, 1, 1, channels);
         auto chunk_in4  = ggml_reshape_4d(ctx, value_tc, frames, 1, channels, 1);
-        auto chunk      = ggml_conv_2d_dw_direct(ctx, chunk_w, chunk_in4, 1, 1, static_cast<int>(left), 0, 1, 1);
+        auto chunk      = ggml_conv_2d_dw_direct(ctx, chunk_w, chunk_in4, 1, 1, static_cast<int>(past), 0, 1, 1);
         chunk           = ggml_reshape_2d(ctx, ggml_cont(ctx, chunk), frames, channels);
         auto chunk_bias = ggml_reshape_2d(ctx, tensor(prefix + ".chunkwise_conv.bias"), 1, channels);
         chunk           = ggml_add(ctx, chunk, chunk_bias);
@@ -444,7 +472,7 @@ struct Builder {
     BuildResult build(int64_t mel_frames) {
         auto mel_in = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, kMels, mel_frames, 1, 1);
         ggml_set_input(mel_in);
-        session.constants.push_back({ mel_in, {} });
+        constants.push_back({ mel_in, {} });
 
         auto language_tensor = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, hp.encoder_dims.front());
         ggml_set_input(language_tensor);
@@ -462,6 +490,10 @@ struct Builder {
             const auto input         = x;
             if (factor > 1) {
                 x = downsample(x, prefix + ".downsample.bias", factor);
+            }
+            if (stream != nullptr) {
+                left = hp.left_context / factor;
+                mask = stream->position(ctx, TinyAsrStreamPosition::Kind::Mask, left + x->ne[1], factor);
             }
             for (int64_t i = 0; i < hp.num_encoder_layers[stack]; ++i) {
                 x = layer(x, stack, prefix + ".layer." + std::to_string(i));
@@ -493,7 +525,7 @@ struct Builder {
         result.projected = projected;
         result.embed_out = embed_out;
         result.stages    = std::move(outputs);
-        session.lang_in  = language_tensor;
+        result.lang_in   = language_tensor;
         return result;
     }
 };
@@ -536,8 +568,9 @@ transcribe_status run_tinyasr_encoder(TinyAsrSession & session,
 
     BuildResult outputs;
     try {
-        Builder builder(model, session, session.compute_ctx, lang_ptr);
+        Builder builder(model, session.constants, session.compute_ctx);
         outputs             = builder.build(n_frames);
+        session.lang_in     = outputs.lang_in;
         ggml_cgraph * graph = ggml_new_graph_custom(session.compute_ctx, 16384, false);
         ggml_build_forward_expand(graph, outputs.projected);
         if (session.sched == nullptr) {
@@ -601,6 +634,178 @@ transcribe_status run_tinyasr_encoder(TinyAsrSession & session,
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: encoder build failed: %s", e.what());
         return TRANSCRIBE_ERR_GGUF;
     }
+}
+
+ggml_tensor * TinyAsrStreamGraph::position(ggml_context *              ctx,
+                                           TinyAsrStreamPosition::Kind kind,
+                                           int64_t                     size,
+                                           int64_t                     factor) {
+    ggml_tensor * tensor = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, size);
+    ggml_set_input(tensor);
+    positions.push_back({ kind, tensor, factor });
+    return tensor;
+}
+
+void TinyAsrStreamGraph::carry(ggml_context * ctx, ggml_tensor * previous, ggml_tensor * next) {
+    TinyAsrStreamCache cache;
+    cache.previous = previous;
+    cache.next     = ggml_cont(ctx, next);
+    ggml_set_output(cache.next);
+    cache.values.assign(static_cast<size_t>(ggml_nelements(previous)), 0.0f);
+    caches.push_back(std::move(cache));
+}
+
+ggml_tensor * TinyAsrStreamGraph::prepend(ggml_context * ctx, ggml_tensor * x, int64_t rows) {
+    if (rows == 0) {
+        return x;
+    }
+    ggml_tensor * previous = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, x->ne[0], rows);
+    ggml_set_input(previous);
+    ggml_tensor * joined = ggml_concat(ctx, previous, x, 1);
+    carry(ctx, previous,
+          ggml_view_2d(ctx, joined, x->ne[0], rows, joined->nb[1], static_cast<size_t>(x->ne[1]) * joined->nb[1]));
+    return joined;
+}
+
+ggml_tensor * TinyAsrStreamGraph::convnext_context(ggml_context * ctx, ggml_tensor * x, ggml_tensor ** residual) {
+    constexpr int64_t kContext = 3;
+    ggml_tensor *     previous = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0], kContext, x->ne[2], 1);
+    ggml_set_input(previous);
+    ggml_tensor * joined = ggml_concat(ctx, previous, x, 1);
+    const int64_t frames = x->ne[1] - kContext;
+    const auto    rows   = [&](int64_t first, int64_t count) {
+        return ggml_view_4d(ctx, joined, joined->ne[0], count, joined->ne[2], 1, joined->nb[1], joined->nb[2],
+                            joined->nb[3], static_cast<size_t>(first) * joined->nb[1]);
+    };
+    carry(ctx, previous, rows(frames, kContext));
+    *residual = ggml_cont(ctx, rows(kContext, frames));
+    return joined;
+}
+
+// The chunk shape never changes, so the graph is
+// built once and owns its scheduler; cost and memory per chunk are constant.
+struct TinyAsrStreamEncoder {
+    ggml_context *               ctx   = nullptr;
+    ggml_backend_sched_t         sched = nullptr;
+    ggml_cgraph *                graph = nullptr;
+    std::vector<TinyAsrConstant> constants;
+    TinyAsrStreamGraph           stream;
+    std::vector<float>           language;
+    int64_t                      processed = 0;  // 50 Hz frames encoded so far
+
+    ~TinyAsrStreamEncoder() {
+        safe_sched_free(sched);
+        if (ctx != nullptr) {
+            ggml_free(ctx);
+        }
+    }
+};
+
+void tinyasr_stream_encoder_free(TinyAsrStreamEncoder * encoder) {
+    delete encoder;
+}
+
+transcribe_status tinyasr_stream_encoder_new(TinyAsrModel & model, int32_t language, TinyAsrStreamEncoder ** out) {
+    *out         = nullptr;
+    auto encoder = std::make_unique<TinyAsrStreamEncoder>();
+
+    ggml_init_params params{};
+    params.mem_size = 128 * 1024 * 1024;
+    params.no_alloc = true;
+    encoder->ctx    = ggml_init(params);
+    if (encoder->ctx == nullptr) {
+        return TRANSCRIBE_ERR_OOM;
+    }
+    const size_t  edim  = static_cast<size_t>(model.hp.encoder_dims.front());
+    const float * begin = model.language_embeddings.data() + static_cast<size_t>(language) * edim;
+    encoder->language.assign(begin, begin + edim);
+    try {
+        if (model.hp.zapformer) {
+            build_zapformer_stream_graph(model, encoder->constants, encoder->ctx, encoder->stream);
+        } else {
+            Builder           builder(model, encoder->constants, encoder->ctx, &encoder->stream);
+            const BuildResult outputs = builder.build(tinyasr_stream_window(model.hp));
+            encoder->stream.lang_in   = outputs.lang_in;
+            encoder->stream.projected = outputs.projected;
+        }
+    } catch (const std::exception & e) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: stream encoder build failed: %s", e.what());
+        return TRANSCRIBE_ERR_GGUF;
+    }
+    encoder->graph = ggml_new_graph_custom(encoder->ctx, 32768, false);
+    ggml_build_forward_expand(encoder->graph, encoder->stream.projected);
+    for (const TinyAsrStreamCache & cache : encoder->stream.caches) {
+        ggml_build_forward_expand(encoder->graph, cache.next);
+    }
+    encoder->sched = ggml_backend_sched_new(model.plan.scheduler_list.data(), nullptr,
+                                            static_cast<int>(model.plan.scheduler_list.size()),
+                                            /*graph_size=*/32768, /*parallel=*/false, /*op_offload=*/true);
+    if (encoder->sched == nullptr) {
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(encoder->sched, encoder->graph, "tinyasr-stream")) {
+        return TRANSCRIBE_ERR_OOM;
+    }
+    *out = encoder.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status tinyasr_stream_encoder_run(TinyAsrStreamEncoder & encoder,
+                                             TinyAsrSession &       session,
+                                             const TinyAsrModel &   model,
+                                             const float *          mel) {
+    const int64_t t0 = ggml_time_us();
+    configure_sched_n_threads(encoder.sched, session.n_threads);
+
+    // The allocator may reuse an input's memory once it has been consumed, so
+    // every input is uploaded again for every chunk.
+    ggml_tensor * mel_in = encoder.constants.front().tensor;
+    ggml_backend_tensor_set(mel_in, mel, 0, ggml_nbytes(mel_in));
+    ggml_backend_tensor_set(encoder.stream.lang_in, encoder.language.data(), 0,
+                            encoder.language.size() * sizeof(float));
+    for (size_t i = 1; i < encoder.constants.size(); ++i) {
+        const auto & c = encoder.constants[i];
+        ggml_backend_tensor_set(c.tensor, c.values.data(), 0, c.values.size() * sizeof(float));
+    }
+    for (const TinyAsrStreamCache & cache : encoder.stream.caches) {
+        ggml_backend_tensor_set(cache.previous, cache.values.data(), 0, cache.values.size() * sizeof(float));
+    }
+    const int64_t missing = std::max<int64_t>(0, model.hp.left_context - encoder.processed);
+    for (const TinyAsrStreamPosition & position : encoder.stream.positions) {
+        std::vector<float> values(static_cast<size_t>(position.tensor->ne[0]), 0.0f);
+        for (size_t i = 0; i < values.size(); ++i) {
+            const int64_t index = static_cast<int64_t>(i);
+            const int64_t count = encoder.processed / position.factor + index + 1;
+            switch (position.kind) {
+                case TinyAsrStreamPosition::Kind::Mask:
+                    values[i] = index * position.factor < missing ? -std::numeric_limits<float>::infinity() : 0.0f;
+                    break;
+                case TinyAsrStreamPosition::Kind::Count:
+                    values[i] = static_cast<float>(count);
+                    break;
+                case TinyAsrStreamPosition::Kind::InvCount:
+                    values[i] = 1.0f / static_cast<float>(count);
+                    break;
+            }
+        }
+        ggml_backend_tensor_set(position.tensor, values.data(), 0, values.size() * sizeof(float));
+    }
+
+    if (ggml_backend_sched_graph_compute(encoder.sched, encoder.graph) != GGML_STATUS_SUCCESS) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: stream encoder graph compute failed");
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    for (TinyAsrStreamCache & cache : encoder.stream.caches) {
+        ggml_backend_tensor_get(cache.next, cache.values.data(), 0, cache.values.size() * sizeof(float));
+    }
+    encoder.processed += model.hp.chunk;
+
+    const ggml_tensor * projected = encoder.stream.projected;
+    session.enc_frames            = static_cast<int32_t>(projected->ne[1]);
+    session.enc_projected.resize(static_cast<size_t>(ggml_nelements(projected)));
+    ggml_backend_tensor_get(projected, session.enc_projected.data(), 0, session.enc_projected.size() * sizeof(float));
+    session.t_encode_us += ggml_time_us() - t0;
+    return TRANSCRIBE_OK;
 }
 
 }  // namespace transcribe::tinyasr

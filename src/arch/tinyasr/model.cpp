@@ -39,20 +39,40 @@ namespace transcribe::tinyasr {
 
 extern const Arch arch;
 
+int32_t find_tinyasr_language(const std::vector<std::string> & languages, const char * wanted) {
+    const auto normalized = [](std::string code) {
+        for (char & c : code) {
+            c = c == '_' ? '-' : (c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+        }
+        return code;
+    };
+    const auto base = [](const std::string & code) {
+        return code.substr(0, code.find('-'));
+    };
+    const std::string code = normalized(wanted);
+    if (code.empty()) {
+        return -1;
+    }
+    int32_t plain  = -1;  // "es" for es-AR
+    int32_t tagged = -1;  // first "uz-Latn" for uz
+    for (size_t i = 0; i < languages.size(); ++i) {
+        const std::string have = normalized(languages[i]);
+        if (have == code) {
+            return static_cast<int32_t>(i);
+        }
+        if (plain < 0 && have == base(code)) {
+            plain = static_cast<int32_t>(i);
+        }
+        if (tagged < 0 && base(have) == code) {
+            tagged = static_cast<int32_t>(i);
+        }
+    }
+    return plain >= 0 ? plain : tagged;
+}
+
 bool TinyAsrModel::accepts_language(const char * lang) const {
-    if (transcribe_model::accepts_language(lang)) {
-        return true;
-    }
-    if (lang == nullptr) {
-        return false;
-    }
-    std::string  base(lang);
-    const size_t at = base.find_first_of("-_");
-    if (at == std::string::npos || at == 0) {
-        return false;
-    }
-    base.resize(at);
-    return transcribe_model::accepts_language(base.c_str());
+    return transcribe_model::accepts_language(lang) ||
+           (lang != nullptr && find_tinyasr_language(hp.languages, lang) >= 0);
 }
 
 TinyAsrModel::~TinyAsrModel() {
@@ -71,9 +91,8 @@ TinyAsrModel::~TinyAsrModel() {
 
 TinyAsrSession::~TinyAsrSession() {
     if (stream != nullptr) {
-        if (stream->decoder != nullptr) {
-            tinyasr_stream_decoder_free(stream->decoder);
-        }
+        tinyasr_stream_decoder_free(stream->decoder);
+        tinyasr_stream_encoder_free(stream->encoder);
         delete stream;
         stream = nullptr;
     }
@@ -131,6 +150,18 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
         gguf_free(gguf_data);
         return st;
     }
+    transcribe::KaldiFbankParams fbank;
+    fbank.n_mels          = kMels;
+    fbank.sample_rate     = kSampleRate;
+    fbank.win_length      = 400;
+    fbank.hop_length      = 160;
+    fbank.lfr_m           = 1;
+    fbank.lfr_n           = 1;
+    fbank.d_input         = kMels;
+    fbank.upscale_samples = false;
+    fbank.lhotse          = true;
+    m->frontend           = std::make_unique<transcribe::KaldiFbankFrontend>(std::move(fbank));
+
     m->backend         = ggml_backend_name(m->plan.primary);
     m->primary_backend = m->plan.primary;
     if (const auto st = transcribe::load_common::load_weights(loader.path(), gguf_data, m->ctx_meta, m->plan, params,
@@ -162,25 +193,7 @@ int32_t resolve_language(const TinyAsrModel & model, const char * language) {
     if (language == nullptr || std::strcmp(language, "auto") == 0) {
         return 0;
     }
-    std::string base(language);
-    // Accept region suffixes such as es-ES / pt-BR.
-    for (const char separator : { '-', '_' }) {
-        const size_t at = base.find(separator);
-        if (at != std::string::npos) {
-            base.resize(at);
-        }
-    }
-    for (size_t i = 0; i < model.hp.languages.size(); ++i) {
-        if (model.hp.languages[i] == language) {
-            return static_cast<int32_t>(i);
-        }
-    }
-    for (size_t i = 0; i < model.hp.languages.size(); ++i) {
-        if (model.hp.languages[i] == base) {
-            return static_cast<int32_t>(i);
-        }
-    }
-    return -1;
+    return find_tinyasr_language(model.hp.languages, language);
 }
 
 transcribe_timestamp_kind resolve_timestamps(const TinyAsrModel & model, transcribe_timestamp_kind requested) {
@@ -376,10 +389,9 @@ transcribe_status run(transcribe_session *          session,
         sample_count = min_samples;
     }
 
-    int           mel_frames = 0;
-    const int64_t t_mel      = ggml_time_us();
-    tinyasr_fbank(samples, static_cast<size_t>(sample_count), gc->n_threads, gc->mel, mel_frames);
-    gc->t_mel_us = ggml_time_us() - t_mel;
+    const int64_t t_mel  = ggml_time_us();
+    const int mel_frames = gm->frontend->compute(samples, static_cast<size_t>(sample_count), gc->mel, gc->n_threads);
+    gc->t_mel_us         = ggml_time_us() - t_mel;
     if (mel_frames < 25) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -562,9 +574,8 @@ transcribe_status run_batch(transcribe_session *          session,
 
 void delete_stream_state(TinyAsrSession & session) {
     if (session.stream != nullptr) {
-        if (session.stream->decoder != nullptr) {
-            tinyasr_stream_decoder_free(session.stream->decoder);
-        }
+        tinyasr_stream_decoder_free(session.stream->decoder);
+        tinyasr_stream_encoder_free(session.stream->encoder);
         delete session.stream;
         session.stream = nullptr;
     }
@@ -609,9 +620,76 @@ transcribe_status stream_begin(transcribe_session *             session,
         return TRANSCRIBE_ERR_OOM;
     }
     gc->stream = state.release();
+    if (const auto st = tinyasr_stream_encoder_new(*gm, language, &gc->stream->encoder); st != TRANSCRIBE_OK) {
+        delete_stream_state(*gc);
+        return st;
+    }
     // The streaming pass grows tentative text; finalize replaces it with one
     // full-context pass (up to the 30 s cap) so the committed transcript
     // matches offline quality. Honor the caller's dispatcher-selected policy.
+    return TRANSCRIBE_OK;
+}
+
+// Encode and decode every chunk whose audio has fully arrived in state.pcm.
+transcribe_status stream_advance(TinyAsrSession * gc, TinyAsrModel * gm) {
+    auto &        state   = *gc->stream;
+    // Compute only newly ready fbank rows. Right-edge frames wait until their
+    // 25 ms window is complete, so the values never change after emission.
+    const int64_t total   = state.pcm_base + static_cast<int64_t>(state.pcm.size());
+    const int64_t ready64 = total < 280 ? 0 : (total - 280) / 160 + 1;
+    const int     ready   = static_cast<int>(ready64);
+    if (ready > state.n_feat_ready) {
+        std::vector<float> fresh;
+        if (gm->frontend->compute_range(state.pcm.data(), state.pcm_base, state.pcm.size(), state.n_feat_ready, ready,
+                                        gc->n_threads, fresh) != ready - state.n_feat_ready) {
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        state.feats.insert(state.feats.end(), fresh.begin(), fresh.end());
+        state.n_feat_ready = ready;
+    }
+    if (state.received > kMaxAudioSamples) {
+        // The full-context finalize path is no longer available; keep only the
+        // samples needed by the next ready-frame windows.
+        const int64_t keep_from = std::max<int64_t>(0, static_cast<int64_t>(state.n_feat_ready) * 160 - 120);
+        if (keep_from > state.pcm_base) {
+            const size_t drop = std::min<size_t>(static_cast<size_t>(keep_from - state.pcm_base), state.pcm.size());
+            state.pcm.erase(state.pcm.begin(), state.pcm.begin() + static_cast<std::ptrdiff_t>(drop));
+            state.pcm_base += static_cast<int64_t>(drop);
+        }
+    }
+
+    const int                       win            = tinyasr_stream_window(gm->hp);
+    const int                       step           = 2 * gm->hp.chunk;
+    const transcribe_timestamp_kind effective_kind = resolve_timestamps(*gm, state.timestamps);
+
+    bool result_dirty = false;
+    while (state.chunks * step + win <= state.n_feat_ready) {
+        if (gc->poll_abort()) {
+            if (result_dirty) {
+                rebuild_stream_result(*gc, *gm, effective_kind);
+            }
+            return TRANSCRIBE_ERR_ABORTED;
+        }
+        const float * window = state.feats.data() + static_cast<size_t>(state.chunks * step - state.feat_base) * kMels;
+        if (const auto st = tinyasr_stream_encoder_run(*state.encoder, *gc, *gm, window); st != TRANSCRIBE_OK) {
+            return st;
+        }
+        if (!tinyasr_stream_decoder_feed(state.decoder, gc->enc_projected.data(), gc->enc_frames,
+                                         state.chunks * gc->enc_frames, state.ids, state.token_frames)) {
+            return TRANSCRIBE_ERR_BACKEND;
+        }
+        ++state.chunks;
+        rebuild_stream_result(*gc, *gm, effective_kind);
+        result_dirty = true;
+    }
+
+    // Keep only the fbank frames the next chunk still reads. The transcript's
+    // token history itself stays linear in stream length.
+    const int64_t drop = std::min(state.chunks * step, static_cast<int64_t>(state.n_feat_ready)) - state.feat_base;
+    if (drop > 0) {
+        state.feats.erase(state.feats.begin(), state.feats.begin() + static_cast<std::ptrdiff_t>(drop * kMels));
+        state.feat_base += drop;
+    }
     return TRANSCRIBE_OK;
 }
 
@@ -628,11 +706,6 @@ transcribe_status stream_feed(transcribe_session *       session,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
     auto & state = *gc->stream;
-    // Zipformer2 re-encodes the open prefix; cap it at the same 30 s window
-    // as offline runs so encoder attention stays bounded.
-    if (!gm->hp.zapformer && state.received + n_samples > kMaxAudioSamples) {
-        return TRANSCRIBE_ERR_INPUT_TOO_LONG;
-    }
     for (int i = 0; i < n_samples; ++i) {
         if (!std::isfinite(pcm[i]) || std::fabs(pcm[i]) > 1000.0f) {
             return TRANSCRIBE_ERR_INVALID_ARG;
@@ -641,133 +714,11 @@ transcribe_status stream_feed(transcribe_session *       session,
     state.pcm.insert(state.pcm.end(), pcm, pcm + n_samples);
     state.received += n_samples;
 
-    // Compute only newly ready fbank rows. Right-edge frames wait until their
-    // 25 ms window is complete, so the values never change after emission.
-    const int64_t ready64 = state.received < 280 ? 0 : (state.received - 280) / 160 + 1;
-    const int     ready   = static_cast<int>(ready64);
-    if (ready > state.n_feat_ready) {
-        std::vector<float> fresh;
-        int                fresh_frames = 0;
-        tinyasr_fbank_range(state.pcm.data(), state.pcm_base, state.pcm.size(), gc->n_threads, state.n_feat_ready,
-                            ready, fresh, fresh_frames);
-        state.feats.insert(state.feats.end(), fresh.begin(), fresh.end());
-        state.n_feat_ready = ready;
-    }
-    if (state.received > kMaxAudioSamples) {
-        // The full-context finalize path is no longer available; keep only the
-        // samples needed by the next ready-frame windows.
-        const int64_t keep_from = std::max<int64_t>(0, static_cast<int64_t>(state.n_feat_ready) * 160 - 120);
-        if (keep_from > state.pcm_base) {
-            const size_t drop = std::min<size_t>(static_cast<size_t>(keep_from - state.pcm_base), state.pcm.size());
-            state.pcm.erase(state.pcm.begin(), state.pcm.begin() + static_cast<std::ptrdiff_t>(drop));
-            state.pcm_base += static_cast<int64_t>(drop);
-        }
+    if (const auto st = stream_advance(gc, gm); st != TRANSCRIBE_OK) {
+        return st;
     }
 
-    const int                       chunk  = gm->hp.chunk > 0 ? gm->hp.chunk : kDefaultChunkFrames;
-    const int                       left   = gm->hp.left_context > 0 ? gm->hp.left_context : kDefaultLeftContextFrames;
-    const int                       win    = 2 * (chunk + 3) + 7;
-    const int                       step   = 2 * chunk;
-    const int                       out_ds = gm->hp.zapformer ? std::max(1, gm->hp.output_downsampling_factor) : 2;
-    const int                       out_step       = std::max(1, (chunk + out_ds - 1) / out_ds);
-    const transcribe_timestamp_kind effective_kind = resolve_timestamps(*gm, state.timestamps);
-
-    bool result_dirty = false;
-    while (state.chunks * step + win <= state.n_feat_ready) {
-        if (gc->poll_abort()) {
-            if (result_dirty) {
-                rebuild_stream_result(*gc, *gm, effective_kind);
-            }
-            return TRANSCRIBE_ERR_ABORTED;
-        }
-        const int64_t chunk_end_samples = (state.chunks + 1) * static_cast<int64_t>(step) * 160;
-        if (!gm->hp.zapformer) {
-            // Zipformer2: re-decode the open prefix with greedy search; the
-            // finalize pass replaces it with the full-context beam result.
-            // Throttle re-decodes to at most 1/3 of wall time so a slow CPU
-            // does not fall behind the live stream (upstream refresh/gap).
-            if (chunk_end_samples < state.next_redecode_sample) {
-                ++state.chunks;
-                continue;
-            }
-            if (state.n_feat_ready < 25) {
-                break;
-            }
-            const int64_t t_redecode = ggml_time_us();
-            if (const auto st = run_tinyasr_encoder(*gc, *gm, state.feats.data(), state.n_feat_ready, state.language);
-                st != TRANSCRIBE_OK) {
-                return st;
-            }
-            DecodedResult decoded;
-            std::string   err;
-            if (!decode_tinyasr(*gm, gc->enc_projected, gc->enc_frames, state.language, 1, decoded, err)) {
-                return TRANSCRIBE_ERR_BACKEND;
-            }
-            const int64_t dt_us        = ggml_time_us() - t_redecode;
-            const int64_t equiv        = dt_us * kSampleRate / 1000000;
-            const int64_t min_gap      = std::max<int64_t>(static_cast<int64_t>(step) * 160, 2 * equiv);
-            state.next_redecode_sample = chunk_end_samples + min_gap;
-            state.ids                  = std::move(decoded.tokens);
-            state.token_frames         = std::move(decoded.frames);
-        } else {
-            // Zapformer: causal chunk-masked sliding window over at most
-            // 2 * (left_context + chunk) + 16 fbank frames. The current chunk
-            // sits at offset (start - wstart) inside the window, with the
-            // remaining frames acting as right-context lookahead.
-            const int64_t start       = state.chunks * step;
-            const int64_t right       = start + win;
-            const int64_t max_f       = 2 * static_cast<int64_t>(left) + 2 * static_cast<int64_t>(chunk) + 16;
-            const int64_t wstart      = right > max_f ? right - max_f : 0;
-            const int64_t local_start = wstart - state.feat_base;
-            if (local_start < 0) {
-                return TRANSCRIBE_ERR_BACKEND;
-            }
-            const int     window_frames = static_cast<int>(right - wstart);
-            const float * window        = state.feats.data() + static_cast<size_t>(local_start) * kMels;
-            if (const auto st = run_tinyasr_zapformer_stream_window(*gc, *gm, window, window_frames, state.language);
-                st != TRANSCRIBE_OK) {
-                return st;
-            }
-            const int64_t desired_global = state.chunks * static_cast<int64_t>(out_step);
-            const int     enc_frames     = gc->enc_frames;
-            if (enc_frames > 0) {
-                const int64_t offset = start - wstart;
-                int64_t       slice  = (offset * enc_frames + window_frames / 2) / window_frames;
-                slice                = std::min<int64_t>(std::max<int64_t>(0, slice), enc_frames);
-                const int count      = std::min<int>(out_step, enc_frames - static_cast<int>(slice));
-                if (count > 0) {
-                    const int64_t dim = gm->hp.joiner_dim;
-                    const float * proj =
-                        gc->enc_projected.data() + static_cast<size_t>(slice) * static_cast<size_t>(dim);
-                    if (!tinyasr_stream_decoder_feed(state.decoder, proj, count, desired_global, state.ids,
-                                                     state.token_frames)) {
-                        return TRANSCRIBE_ERR_BACKEND;
-                    }
-                }
-            }
-        }
-        ++state.chunks;
-        rebuild_stream_result(*gc, *gm, effective_kind);
-        result_dirty = true;
-    }
-
-    if (gm->hp.zapformer) {
-        // Keep only the fbank frames the next sliding window can still read;
-        // the transcript token history itself stays linear in stream length.
-        const int64_t next_start  = state.chunks * step;
-        const int64_t next_right  = next_start + win;
-        const int64_t next_max_f  = 2 * static_cast<int64_t>(left) + 2 * static_cast<int64_t>(chunk) + 16;
-        const int64_t next_wstart = next_right > next_max_f ? next_right - next_max_f : 0;
-        if (next_wstart > state.feat_base) {
-            const int64_t have = state.n_feat_ready - state.feat_base;
-            const int64_t drop = std::min(next_wstart - state.feat_base, have);
-            if (drop > 0) {
-                state.feats.erase(state.feats.begin(), state.feats.begin() + static_cast<std::ptrdiff_t>(drop * kMels));
-                state.feat_base += drop;
-            }
-        }
-    }
-
+    const int     step              = 2 * gm->hp.chunk;
     const int64_t committed_samples = state.chunks * step * 160;
     gc->stream_audio_input_us       = state.received * 1000 / 16;
     gc->stream_audio_committed_us   = std::min(state.received, committed_samples) * 1000 / 16;
@@ -818,8 +769,8 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
             samples      = padded.data();
             sample_count = 4000;
         }
-        int mel_frames = 0;
-        tinyasr_fbank(samples, static_cast<size_t>(sample_count), gc->n_threads, gc->mel, mel_frames);
+        const int mel_frames =
+            gm->frontend->compute(samples, static_cast<size_t>(sample_count), gc->mel, gc->n_threads);
         if (mel_frames < 25) {
             return TRANSCRIBE_ERR_INVALID_ARG;
         }
@@ -839,6 +790,13 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
         const std::string text = decode_tinyasr_text(*gm, decoded.tokens);
         populate_result(*gc, *gm, decoded, text, resolve_timestamps(*gm, state.timestamps));
     } else {
+        // Too long for a full-context pass: flush the last partial chunk with
+        // silence, as the author runtime does, and keep the live transcript.
+        state.pcm.insert(state.pcm.end(), static_cast<size_t>(std::max(tinyasr_stream_window(gm->hp) * 160, 16000)),
+                         0.0f);
+        if (const auto st = stream_advance(gc, gm); st != TRANSCRIBE_OK) {
+            return st;
+        }
         rebuild_stream_result(*gc, *gm, resolve_timestamps(*gm, state.timestamps));
     }
     gc->n_committed_tokens        = static_cast<int>(gc->tokens.size());

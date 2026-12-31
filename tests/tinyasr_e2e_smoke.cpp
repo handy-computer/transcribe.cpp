@@ -109,6 +109,42 @@ void check_stream(transcribe_session * session, const std::vector<float> & pcm, 
     CHECK(transcribe_stream_get_state(session) == TRANSCRIBE_STREAM_IDLE);
 }
 
+// Streams past the 30 s offline cap keep the live transcript. The clip ends in
+// speech, so its last word only appears once finalize flushes the final chunk.
+std::string stream_long(transcribe_session * session, const std::vector<float> & pcm, int packet) {
+    transcribe_run_params params;
+    transcribe_run_params_init(&params);
+    params.language = "en";
+    CHECK(transcribe_stream_begin(session, &params, nullptr) == TRANSCRIBE_OK);
+    for (int pos = 0; pos < static_cast<int>(pcm.size()); pos += packet) {
+        const int count = std::min(packet, static_cast<int>(pcm.size()) - pos);
+        CHECK(transcribe_stream_feed(session, pcm.data() + pos, count, nullptr) == TRANSCRIBE_OK);
+    }
+    transcribe_stream_update update;
+    transcribe_stream_update_init(&update);
+    CHECK(transcribe_stream_finalize(session, &update) == TRANSCRIBE_OK);
+    CHECK_EQ(update.audio_committed_ms, static_cast<int64_t>(pcm.size()) / 16);
+    const std::string text = transcribe_full_text(session);
+    transcribe_stream_reset(session);
+    return text;
+}
+
+void check_long_stream(transcribe_session * session, const std::vector<float> & pcm) {
+    // Cut 0.24 s of trailing silence so the clip stops right after "country".
+    std::vector<float> audio;
+    for (int i = 0; i < 4; ++i) {
+        audio.insert(audio.end(), pcm.begin(), pcm.end());
+    }
+    audio.resize(audio.size() - 3840);
+    const std::string text = stream_long(session, audio, 1280);
+    CHECK(text == stream_long(session, audio, static_cast<int>(audio.size())));
+    int countries = 0;
+    for (size_t at = text.find("country"); at != std::string::npos; at = text.find("country", at + 1)) {
+        ++countries;
+    }
+    CHECK_EQ(countries, 8);
+}
+
 void check_stream_abort(transcribe_session * session, const std::vector<float> & pcm) {
     transcribe_run_params params;
     transcribe_run_params_init(&params);
@@ -233,6 +269,7 @@ int main() {
 
     check_stream(session, pcm, explicit_text);
     check_stream_abort(session, pcm);
+    check_long_stream(session, pcm);
 
     // Hard input cap: 30 s (480000 samples) is accepted by the family; one
     // sample past it must be rejected before decode.

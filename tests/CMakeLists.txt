@@ -1849,6 +1849,20 @@ transcribe_apply_warnings(transcribe_tinyasr_text_unit)
 add_test(NAME transcribe_tinyasr_text_unit
     COMMAND transcribe_tinyasr_text_unit)
 
+# Shared Kaldi fbank, lhotse mode: streaming rows match the offline pass.
+add_executable(transcribe_kaldi_fbank_unit
+    kaldi_fbank_unit.cpp)
+
+target_link_libraries(transcribe_kaldi_fbank_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_kaldi_fbank_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_kaldi_fbank_unit)
+
+add_test(NAME transcribe_kaldi_fbank_unit
+    COMMAND transcribe_kaldi_fbank_unit)
+
 # -----------------------------------------------------------------------------
 # Mel frontend unit tests (precomputed window + filterbank)
 # -----------------------------------------------------------------------------

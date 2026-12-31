@@ -14,12 +14,14 @@
 
 #include "transcribe-arch.h"
 #include "transcribe-backend.h"
+#include "transcribe-kaldi-fbank.h"
 #include "transcribe-load-common.h"
 #include "transcribe-model.h"
 #include "transcribe-session.h"
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -112,6 +114,7 @@ struct TinyAsrHostDecoder {
 
 struct TinyAsrSession;
 struct TinyAsrStreamDecoder;
+struct TinyAsrStreamEncoder;
 
 struct TinyAsrBatchWorker {
     transcribe_model * model   = nullptr;
@@ -137,10 +140,13 @@ struct TinyAsrModel final : public transcribe_model {
 
     TinyAsrHostDecoder decoder;
 
+    // 80-bin Lhotse/Povey log-mel fbank.
+    std::unique_ptr<transcribe::KaldiFbankFrontend> frontend;
+
     TinyAsrModel() = default;
     ~TinyAsrModel() override;
 
-    // Accept any region-tagged form of an advertised language (en-US, es-AR).
+    // Accept every code find_tinyasr_language() resolves.
     bool accepts_language(const char * lang) const override;
 };
 
@@ -150,17 +156,17 @@ struct TinyAsrConstant {
 };
 
 struct TinyAsrStreamState {
-    std::vector<float>        pcm;                       // recent audio; full stream until the offline cap
-    int64_t                   pcm_base = 0;              // global sample index of pcm[0]
-    std::vector<float>        feats;                     // ready fbank frames, time-major [frames, 80]
-    int64_t                   feat_base            = 0;  // global index of feats[0]
-    int32_t                   n_feat_ready         = 0;
-    int64_t                   next_redecode_sample = 0;  // Zipformer2 live re-decode throttle
-    int64_t                   chunks               = 0;
-    int64_t                   received             = 0;
+    std::vector<float>        pcm;               // recent audio; full stream until the offline cap
+    int64_t                   pcm_base = 0;      // global sample index of pcm[0]
+    std::vector<float>        feats;             // ready fbank frames, time-major [frames, 80]
+    int64_t                   feat_base    = 0;  // global index of feats[0]
+    int32_t                   n_feat_ready = 0;
+    int64_t                   chunks       = 0;
+    int64_t                   received     = 0;
     std::vector<int32_t>      ids;
     std::vector<int32_t>      token_frames;
     TinyAsrStreamDecoder *    decoder    = nullptr;
+    TinyAsrStreamEncoder *    encoder    = nullptr;
     int32_t                   language   = 0;
     transcribe_timestamp_kind timestamps = TRANSCRIBE_TIMESTAMPS_AUTO;
 };
@@ -191,18 +197,10 @@ transcribe_status read_tinyasr_header(const gguf_context *       gguf,
 transcribe_status fill_tinyasr_host(TinyAsrModel & model);
 void              apply_tinyasr_invariants(transcribe_model & model);
 
-// Fbank (fbank.cpp).
-void tinyasr_fbank(const float * pcm, size_t n_samples, int n_threads, std::vector<float> & out, int & frames);
-// Compute ready frames [frame_begin, frame_end) from a PCM slice whose first
-// sample is global sample pcm_base. Frames must have complete 25 ms windows.
-void tinyasr_fbank_range(const float *        pcm,
-                         int64_t              pcm_base,
-                         size_t               n_samples,
-                         int                  n_threads,
-                         int                  frame_begin,
-                         int                  frame_end,
-                         std::vector<float> & out,
-                         int &                frames);
+// Index of the pack language for a requested code, or -1. Case and '-' / '_'
+// do not matter. An unlisted region falls back to the plain language (es-AR ->
+// es), and a plain code picks the first listed variant (uz -> uz-Latn).
+int32_t find_tinyasr_language(const std::vector<std::string> & languages, const char * wanted);
 
 // Encoder (encoder.cpp / zapformer.cpp).
 transcribe_status run_tinyasr_encoder(TinyAsrSession & session,
@@ -215,11 +213,68 @@ transcribe_status run_tinyasr_zapformer_encoder(TinyAsrSession & session,
                                                 const float *    mel,
                                                 int              n_frames,
                                                 int32_t          language);
-transcribe_status run_tinyasr_zapformer_stream_window(TinyAsrSession & session,
-                                                      TinyAsrModel &   model,
-                                                      const float *    mel,
-                                                      int              n_frames,
-                                                      int32_t          language);
+
+// Fbank frames one streaming chunk reads: 2 * chunk new frames plus the
+// subsampling and ConvNeXt lookahead.
+inline int tinyasr_stream_window(const TinyAsrHParams & hp) {
+    return 2 * hp.chunk + 13;
+}
+
+// One layer input carried from chunk to chunk. The graph reads `previous` and
+// produces `next`, the rows the following chunk needs.
+struct TinyAsrStreamCache {
+    ggml_tensor *      previous = nullptr;
+    ggml_tensor *      next     = nullptr;
+    std::vector<float> values;
+};
+
+// Per-stack input whose content depends on how much audio came before.
+struct TinyAsrStreamPosition {
+    enum class Kind {
+        Mask,      // [left + frames], -inf on history from before the audio started
+        Count,     // [frames], 1-based index of each frame since the start
+        InvCount,  // reciprocal of Count
+    };
+
+    Kind          kind   = Kind::Mask;
+    ggml_tensor * tensor = nullptr;
+    int64_t       factor = 1;  // downsampling factor of the stack
+};
+
+// Chunkwise encoder graph: every layer sees hp.left_context past frames, and
+// Zapformer's running sums, through caches instead of the whole clip.
+struct TinyAsrStreamGraph {
+    std::vector<TinyAsrStreamCache>    caches;
+    std::vector<TinyAsrStreamPosition> positions;
+    ggml_tensor *                      lang_in   = nullptr;
+    ggml_tensor *                      projected = nullptr;
+
+    ggml_tensor * position(ggml_context * ctx, TinyAsrStreamPosition::Kind kind, int64_t size, int64_t factor);
+    // Register `previous` -> `next`; both start as zeros.
+    void          carry(ggml_context * ctx, ggml_tensor * previous, ggml_tensor * next);
+    // [channels, frames] -> [channels, rows + frames] with the last `rows`
+    // frames of the previous chunks in front.
+    ggml_tensor * prepend(ggml_context * ctx, ggml_tensor * x, int64_t rows);
+    // ConvNeXt time context for a [width, frames + 3, channels] image: three
+    // cached rows on the left, three lookahead rows on the right. Replaces
+    // `residual` with the rows the unpadded convolution produces.
+    ggml_tensor * convnext_context(ggml_context * ctx, ggml_tensor * x, ggml_tensor ** residual);
+};
+
+void build_zapformer_stream_graph(TinyAsrModel &                 model,
+                                  std::vector<TinyAsrConstant> & constants,
+                                  ggml_context *                 ctx,
+                                  TinyAsrStreamGraph &           stream);
+
+// Chunkwise encoder with cached history (encoder.cpp). `mel` holds
+// tinyasr_stream_window() frames; the chunk's projected frames land in
+// session.enc_projected.
+transcribe_status tinyasr_stream_encoder_new(TinyAsrModel & model, int32_t language, TinyAsrStreamEncoder ** out);
+transcribe_status tinyasr_stream_encoder_run(TinyAsrStreamEncoder & encoder,
+                                             TinyAsrSession &       session,
+                                             const TinyAsrModel &   model,
+                                             const float *          mel);
+void              tinyasr_stream_encoder_free(TinyAsrStreamEncoder * encoder);
 
 // Decoder (decoder.cpp).
 std::string token_text(const std::string & token);

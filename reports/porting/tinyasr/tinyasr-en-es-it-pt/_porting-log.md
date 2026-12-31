@@ -13,10 +13,8 @@ Surprises worth feeding back into the docs and tooling.
   Zapformer. Both convert to the `audiocpp` GGUF architecture string and
   share the TinyASR family key, so each variant manifest must pin its
   encoder architecture and vocabulary table.
-- **Povey window is not in the intake enum.** The frontend applies
-  `hann^0.85` (Povey) over 400-sample windows before a 512-point FFT. The
-  schema enum only has Hann/Hamming/Blackman, so `frontend.window` is `null`
-  and the family note documents the exact window.
+- **Povey window.** The frontend applies `hann^0.85` (Povey) over 400-sample
+  windows before a 512-point FFT; intake declares it as `povey`.
 - **Per-language vocabulary blocks.** `config.runtime_config.vocab` is
   `shared + n_langs * lang_size` (4128 for en/es/it/pt), and `tokens.json`
   contains duplicate `<dup:...>` entries across the four 1024-token blocks.
@@ -56,8 +54,8 @@ Surprises worth feeding back into the docs and tooling.
   CC-BY-4.0), and debug tensor dumps in both the author `zapformer.rs` oracle
   patch and `src/arch/tinyasr/zapformer.cpp`. `validate.py all --family
   tinyasr --variant tinyasr-am` passes 8/8 tensors in tolerance and an exact
-  transcript. Full FLEURS am test (516 utterances): C++ F32 WER 18.36%
-  (0 errors) vs author F32 oracle 18.16%; 390/516 transcripts exact.
+  transcript. Full FLEURS am test (516 utterances): C++ F32 WER 18.15%
+  (0 errors) vs author F32 oracle 18.16%; 509/516 scored transcripts identical.
 - **Reference WER baseline is 8.96% on FLEURS English test** (647
   utterances, 95% CI 8.21-9.75%, 3 empty rows). Published FLEURS en is 7.8%
   (delta +1.16pp). The 3 empty rows come from the author Rust `Model::search`
@@ -106,19 +104,18 @@ Surprises worth feeding back into the docs and tooling.
   (95% CI 6.72-9.13), batch 8 sorted by length, CPU, 5 clips over the 30 s
   input cap.
 - **LibriSpeech test-clean (2620 utterances, batch 8, CPU, local M5):**
-  F32 5.56%, F16 5.56%, Q8_0 5.56%, Q6_K 5.53%, Q5_K_M 5.63%,
-  Q4_K_M 5.56% WER. 9 clips per run are over the 30 s input cap and report
+  F32 5.56%, F16 5.56%, Q8_0 5.56%, Q6_K 5.52%, Q5_K_M 5.63%,
+  Q4_K_M 5.58% WER. 9 clips per run are over the 30 s input cap and report
   as empty hypotheses; recorded in `reports/wer/tinyasr-en-es-it-pt-*.librispeech-test-clean.b8.*`.
 
 ## Streaming implementation (2026-12-30)
 
 - Added `caps.supports_streaming = true` and `stream_begin` / `stream_feed` /
   `stream_finalize` / `stream_reset` to `src/arch/tinyasr/`.
-- Zipformer2 streaming re-decodes the open prefix greedily over the ready
-  fbank frames, capped at 30 s, and replaces it with the full-context beam-4
-  pass on finalize. Zapformer streams over a causal chunk-masked sliding
-  window of at most `2 * (left_context + chunk) + 16` fbank frames with
-  incremental greedy TDT decoding; finalize uses the full-context beam-4 pass
+- Zipformer2 streaming encodes one chunk at a time with cached left context
+  and incremental greedy decoding, and replaces the text with the full-context
+  beam-4 pass on finalize. Zapformer works the same
+  way and also carries running means and norm statistics; finalize uses the full-context beam-4 pass
   up to 30 s and keeps the streaming hypothesis beyond that. Fbank rows are
   computed incrementally as they become ready, and PCM older than the next
   frame window is dropped once the offline cap is passed.
@@ -136,3 +133,9 @@ Surprises worth feeding back into the docs and tooling.
 - Language detection remains a follow-up: TinyLID is a separate spoken-LID
   model (LANGID role), not part of these ASR packs; `supports_language_detect`
   stays false and no-Hint runs use the pack's first language.
+- Streaming parity on clips looped past 30 s, F32 on CPU, one run per language:
+  Zipformer2 tokens equal the author's `Stream` in 43 of 44 cases; in the
+  other (`en-ru-uk` English) the author's stream ends early. Zapformer encoder
+  output is within 5e-4 of the official `streaming_forward`, and tokens are
+  equal in 54 of 55 cases with the author's per-language letter rule applied to
+  the reference. The other (`af`) diverges at a 1e-5 logit tie.

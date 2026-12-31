@@ -12,7 +12,7 @@ at the end cover the Zipformer/Zapformer split.
 
 | Stage | Reference location | Output shape | Gate tensor | ggml / C++ pattern | In-tree analog |
 |-------|--------------------|--------------|-------------|--------------------|----------------|
-| Kaldi log-mel | `src/fbank.rs` `Fbank::{new,frame,frames}` (Povey `hann^0.85`, snip_edges=false, 20..7600 Hz, log(FLT_EPSILON)) | `[T_mel, 80]` | `enc.mel.in` | Host Povey/radix-2 FFT in `fbank.cpp`; uploaded as `[80, T_mel]` input | No shared fbank helper; frontend is family-specific |
+| Kaldi log-mel | `src/fbank.rs` `Fbank::{new,frame,frames}` (Povey `hann^0.85`, snip_edges=false, 20..7600 Hz, log(FLT_EPSILON)) | `[T_mel, 80]` | `enc.mel.in` | Host `KaldiFbankFrontend` with `lhotse=true`; uploaded as `[80, T_mel]` input | `sensevoice` / `funasr_nano` shared Kaldi fbank |
 
 ## Encoder
 
@@ -29,7 +29,7 @@ at the end cover the Zipformer/Zapformer split.
 | Stage | Reference location | Output shape | Gate tensor | ggml / C++ pattern | In-tree analog |
 |-------|--------------------|--------------|-------------|--------------------|----------------|
 | Stateless predictor conv | `src/model.rs` `Model::{decoder_y,decoder_out}` + `decoder.embedding.weight`, `decoder.conv.weight` | `[1, decoder_dim]` per token | Transcript gate (`transcript.json`, exact on jfk) | Host grouped convolution over blank/token history, LSTM/conv2/language-dec optional branches in `decoder.cpp` | `parakeet` transducer predictor (host TDT/RNNT loop) |
-| Joiner + beam/greedy | `src/model.rs` `Model::{beam_rnnt,greedy,search}` | token ids + frames | Transcript gate | Host `tanh(enc_proj + dec_proj)` + output projection over allowed language IDs, beam=4 per `audio.cpp` algorithm | `parakeet` TDT/RNNT decoding loop |
+| Joiner + beam/greedy | `src/model.rs` `Model::{beam_rnnt,greedy,search}` | token ids + frames | Transcript gate | Host `tanh(enc_proj + dec_proj)` + output projection over allowed language IDs, beam=4: `beam_tdt` with a duration head, several tokens per frame without one (see family note) | `parakeet` TDT/RNNT decoding loop |
 | Text cleanup | `src/model.rs` `search` -> `src/text.rs` (`words`, `balance_quotes`) | UTF-8 text | `transcript.json` | `decode_tinyasr_text` strips `<dup:...>`, quote/soft punctuation cleanup, uppercase initial | family-specific |
 
 ## Generation / KV Path
@@ -37,7 +37,7 @@ at the end cover the Zipformer/Zapformer split.
 | Stage | Reference location | Output shape | Gate tensor | ggml / C++ pattern | In-tree analog |
 |-------|--------------------|--------------|-------------|--------------------|----------------|
 | Offline full-context pass | `Model::{encode_audio,full,search}` | one transcript per clip | `transcript.json` | `run()` fbank -> encoder -> host decoder; 30 s input cap; no KV cache | `parakeet` offline batch `run()` |
-| Streaming / second pass | `src/session.rs`, `src/file.rs` (VAD + sentence pieces) | live events / per-piece words | n/a | Zipformer2 full-prefix greedy capped at 30 s; Zapformer bounded sliding-window + incremental greedy TDT; finalize full-context beam-4 up to 30 s; `capabilities.streaming=true` | `moonshine_streaming` |
+| Streaming / second pass | `src/session.rs`, `src/file.rs` (VAD + sentence pieces) | live events / per-piece words | n/a | cached chunkwise encoder (Zipformer2: `Stream::chunk`; Zapformer: `train/zapformer_v10` `streaming_forward`) + incremental greedy; finalize full-context beam-4 up to 30 s; `capabilities.streaming=true` | `moonshine_streaming` |
 
 ## Capabilities And Language Controls
 
@@ -46,7 +46,7 @@ at the end cover the Zipformer/Zapformer split.
 | Languages | `file_langs` from TZF3 text settings (`lang.K`), per-language token blocks | `read_tinyasr_header` parses embedded `config.json`; `resolve_language` maps base tags | Transcribe explicit/auto |
 | Language detection | separate `tinylid` model | not implemented (`supports_language_detect=false`) | Language detection |
 | Word/token timestamps | predicted token frames converted at 40 ms | 40 ms token/word spans in `populate_result`; `max_timestamp_kind=TOKEN` | Word and token timestamps |
-| Streaming | live `Session` and chunked `Transcription` | Zipformer2 capped at 30 s; Zapformer bounded sliding-window feed/finalize (`supports_streaming=true`) | Streaming |
+| Streaming | live `Session` and chunked `Transcription` | Cached chunkwise feed/finalize for both encoders (`supports_streaming=true`) | Streaming |
 | Translate / EOU / VAD / diarization | translate false; optional EOU head, Silero VAD, tinypar separate | not implemented; family invariants false | Translate / End-of-turn / Silero VAD |
 | Batch | `Model::search` per clip | `run_batch` currently dispatches serial fallback (see Stage 4 blocker in family note) | Batch (offline) |
 

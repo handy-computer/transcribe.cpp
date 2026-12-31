@@ -68,6 +68,42 @@ _UNUSED_LAYER_BYPASS = re.compile(r"^encoder\.encoders\.\d+\.(?:encoder\.)?layer
 _ZAP_PROJ = re.compile(r"^encoder\.encoders\.\d+\.proj\.weight$")
 
 
+# Checkpoint language blocks that config.json and tokens.json no longer list.
+# uz was trained as en, ru, uz-Latn, uz-Latin-Russian, uz-Cyrl; the release
+# drops ru. The published quantized uz pack holds blocks 0, 2, 3 and 4.
+DROPPED_LANGUAGE_BLOCKS = {"uz": (1,)}
+UNUSED_TOKEN = "<unused>"
+UNUSED_BIAS = -10000.0  # the author's exporter gives rows without a token this bias
+VOCAB_TENSORS = ("decoder.embedding.weight", "joiner.output_linear.weight", "joiner.output_linear.bias")
+LANGUAGE_TENSORS = ("lang_embed.weight", "lang_dec.weight")
+
+
+def vocab_rows(pack: str, tokens: list[str], checkpoint_rows: int, shared: int, block: int) -> list[int]:
+    """Checkpoint rows behind the leading runtime token ids, in order.
+
+    Runtime ids past the returned rows are "<unused>" and have no weights.
+    """
+    dropped = DROPPED_LANGUAGE_BLOCKS.get(pack, ())
+    rows = [i for i in range(checkpoint_rows) if i < shared or block == 0 or (i - shared) // block not in dropped]
+    if len(rows) > len(tokens) or any(t != UNUSED_TOKEN for t in tokens[len(rows):]):
+        raise SystemExit(
+            f"error: {pack}: vocab mismatch tokens={len(tokens)} checkpoint={checkpoint_rows} usable={len(rows)}"
+        )
+    return rows
+
+
+def select_rows(name: str, arr: np.ndarray, pack: str, rows: list[int], vocab: int) -> np.ndarray:
+    """Reorder one vocabulary or language tensor from checkpoint to runtime rows."""
+    if name in VOCAB_TENSORS:
+        fill = UNUSED_BIAS if name.endswith(".bias") else 0.0
+        out = np.full((vocab, *arr.shape[1:]), fill, dtype=arr.dtype)
+        out[: len(rows)] = arr[rows]
+        return out
+    if name in LANGUAGE_TENSORS:
+        return np.delete(arr, DROPPED_LANGUAGE_BLOCKS.get(pack, ()), axis=0)
+    return arr
+
+
 def _is_zap_proj(name: str) -> bool:
     return _ZAP_PROJ.match(name) is not None
 
@@ -150,11 +186,8 @@ def flatten_config(raw: dict, pack: str, *, token_count: int, shapes: dict[str, 
     vocab_size = int(rc.get("vocab", token_count))
     decoder_dim = int(rc.get("decoder_dim", dec_shape[1]))
     joiner_dim = int(rc.get("joiner_dim", join_shape[1]))
-    if int(dec_shape[0]) != vocab_size or int(join_shape[0]) != vocab_size:
-        raise SystemExit(
-            f"error: {pack}: vocab mismatch tokens={token_count} config={vocab_size} "
-            f"embedding={dec_shape[0]} joiner={join_shape[0]}"
-        )
+    if dec_shape[0] != join_shape[0]:
+        raise SystemExit(f"error: {pack}: embedding rows {dec_shape[0]} != joiner rows {join_shape[0]}")
 
     cfg = {
         "model_type": "tinyasr_zapformer_tdt" if is_zap else "tinyasr_zipformer2_tdt",
@@ -181,6 +214,8 @@ def flatten_config(raw: dict, pack: str, *, token_count: int, shapes: dict[str, 
             cfg[key] = int(rc[key])
     if all(f"feedforward_dim.{i}" in rc for i in range(n_stacks)):
         cfg["feedforward_dims"] = arr("feedforward_dim")
+    if "first_block_all" in rc:
+        cfg["first_block_all"] = int(rc["first_block_all"])
     own = [str(text.get(f"lang.{i}.own", "")) for i in range(int(rc["n_langs"]))]
     if any(own):
         cfg["language_own"] = own
@@ -189,8 +224,6 @@ def flatten_config(raw: dict, pack: str, *, token_count: int, shapes: dict[str, 
         cfg["output_downsampling_factor"] = int(rc.get("output_downsampling_factor", 1))
         if "dec_conv2_k" in rc:
             cfg["dec_conv2_k"] = int(rc["dec_conv2_k"])
-        if "first_block_all" in rc:
-            cfg["first_block_all"] = int(rc["first_block_all"])
     return cfg
 
 
@@ -227,6 +260,8 @@ def convert(cfg_path: Path, tokens_path: Path, weights_path: Path,
                 f"error: tokens.json has {len(tokens)} entries, config vocab_size is {cfg['vocab_size']}"
             )
         is_zap = cfg.get("zapformer_arch") == 1
+        rows = vocab_rows(pack, tokens, shapes["decoder.embedding.weight"][0],
+                          cfg["shared_tokens"], cfg["tokens_per_language"])
 
         config_bytes = json.dumps(cfg, separators=(",", ":")).encode("utf-8")
         embedded = config_bytes + tokens_bytes
@@ -265,6 +300,7 @@ def convert(cfg_path: Path, tokens_path: Path, weights_path: Path,
             arr = np.asarray(st.get_tensor(src_name), dtype=np.float32)
             if arr.ndim == 0:
                 arr = arr.reshape(1)
+            arr = select_rows(src_name, arr, pack, rows, len(tokens))
             # HF Conv2d 1x1 pointwise weights arrive as [out, in, 1, 1]; the
             # runtime expects the equivalent 2-D [out, in] tensor.
             arr = _squeeze_pointwise(arr)

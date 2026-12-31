@@ -42,7 +42,11 @@ namespace {
 #include "uppercase.inc"
 
 constexpr int64_t kContextGroups      = 128;
-constexpr int32_t kMaxSymbolsPerFrame = 10;
+constexpr int32_t kMaxSymbolsPerFrame = 10;  // beam search without a duration head
+// Limits of the author runtime: zero-duration tokens in a row before a TDT
+// pack moves on, and greedy tokens per frame without a duration head.
+constexpr int32_t kMaxZeroDuration    = 5;
+constexpr int32_t kGreedyMaxPerFrame  = 3;
 
 #if !TRANSCRIBE_HAS_BLAS
 // Eight independent partial sums let the compiler auto-vectorize float32 FMA
@@ -221,8 +225,6 @@ struct DecoderRunner {
         return state;
     }
 
-    int32_t duration_at(size_t index) const { return model.decoder.has_duration ? static_cast<int32_t>(index) : 0; }
-
     void predict_token(PredictorState & state, int32_t token_id) {
         const int64_t dim          = model.hp.decoder_dim;
         const int64_t context_size = std::max<int32_t>(model.hp.context_size, 2);
@@ -370,7 +372,9 @@ struct DecoderRunner {
     }
 };
 
-std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t language) {
+// `end_marker` admits the straight double quote. The packs emit it as an end
+// of utterance token; callers that allow it must remove it from the result.
+std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t language, bool end_marker) {
     const int64_t         shared  = model.hp.shared_tokens;
     const int64_t         per     = model.hp.tokens_per_language;
     const int64_t         n_langs = static_cast<int64_t>(model.hp.languages.size());
@@ -436,7 +440,7 @@ std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t la
     std::vector<int32_t> allowed;
     allowed.reserve(static_cast<size_t>(shared + 2 * per));
     for (int32_t id = 0; id < shared && id < model.hp.vocab_size; ++id) {
-        if (!model.banned[static_cast<size_t>(id)] && script_ok(id)) {
+        if ((end_marker || !model.banned[static_cast<size_t>(id)]) && script_ok(id)) {
             allowed.push_back(id);
         }
     }
@@ -448,7 +452,7 @@ std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t la
         const int64_t start = shared + index * per;
         for (int64_t i = 0; i < per; ++i) {
             const int64_t id = start + i;
-            if (id >= 0 && id < model.hp.vocab_size && !model.banned[static_cast<size_t>(id)] &&
+            if (id >= 0 && id < model.hp.vocab_size && (end_marker || !model.banned[static_cast<size_t>(id)]) &&
                 script_ok(static_cast<int32_t>(id))) {
                 allowed.push_back(static_cast<int32_t>(id));
             }
@@ -457,250 +461,95 @@ std::vector<int32_t> allowed_for_language(const TinyAsrModel & model, int32_t la
     return allowed;
 }
 
-bool decode_greedy(const TinyAsrModel &       model,
-                   DecoderRunner &            runner,
-                   const std::vector<float> & projected,
-                   int                        frames,
-                   int32_t                    blank,
-                   DecodedResult &            out) {
-    const int64_t  jdim  = model.hp.joiner_dim;
-    PredictorState state = runner.reset_state();
-    runner.predict_token(state, blank);
+struct BeamToken {
+    int32_t                          id;
+    int32_t                          frame;
+    std::shared_ptr<const BeamToken> previous;
+};
 
-    int64_t time            = 0;
-    int64_t last_label_time = -1;
-    int64_t labels_at_time  = 0;
-    while (time < frames) {
-        const float * frame = projected.data() + static_cast<size_t>(time * jdim);
-        if (!runner.joint(frame, state.projected)) {
-            return false;
-        }
-        int32_t label = -1;
-        float   best  = -std::numeric_limits<float>::infinity();
-        for (size_t i = 0; i < runner.allowed.size(); ++i) {
-            const float score = runner.allowed_logits[i];
-            if (score > best) {
-                best  = score;
-                label = runner.allowed[i];
-            }
-        }
-        size_t best_duration       = 0;
-        float  best_duration_score = -std::numeric_limits<float>::infinity();
-        for (size_t i = 0; i < runner.duration_logits.size(); ++i) {
-            if (runner.duration_logits[i] > best_duration_score) {
-                best_duration_score = runner.duration_logits[i];
-                best_duration       = i;
-            }
-        }
-        int64_t duration = runner.duration_at(best_duration);
-        if (label == blank) {
-            if (duration == 0) {
-                duration = 1;
-            }
-            time += duration;
-            continue;
-        }
-        out.tokens.push_back(label);
-        out.frames.push_back(static_cast<int32_t>(time));
-        runner.predict_token(state, label);
-        if (time == last_label_time) {
-            ++labels_at_time;
-        } else {
-            last_label_time = time;
-            labels_at_time  = 1;
-        }
-        time += duration;
-        if (labels_at_time >= kMaxSymbolsPerFrame && time == last_label_time) {
-            ++time;
-        }
-    }
-    return true;
+uint64_t extend_hash(uint64_t hash, int32_t token) {
+    hash = (hash ^ static_cast<uint64_t>(token)) * 0x9E3779B97F4A7C15ULL;
+    return hash ^ (hash >> 32);
 }
 
-// Beam search ported from audio.cpp runtime/model decoder: beam over
-// (token, duration) pairs; without duration head every non-blank has
-// duration 0 and blank advances one frame.
-bool decode_beam(const TinyAsrModel &       model,
-                 DecoderRunner &            runner,
-                 const std::vector<float> & projected,
-                 int                        frames,
-                 int32_t                    blank,
-                 int                        beams,
-                 DecodedResult &            out) {
-    struct Token {
-        int32_t                      id;
-        int32_t                      frame;
-        int32_t                      duration;
-        std::shared_ptr<const Token> previous;
-    };
+struct Hypothesis {
+    std::shared_ptr<const BeamToken>      last;
+    uint64_t                              text  = 0;
+    float                                 score = 0.0f;
+    std::shared_ptr<const PredictorState> state;
+    bool                                  pending = false;  // `state` does not include `last` yet
+    int32_t                               symbols = 0;      // tokens on this frame, without a duration head
+};
 
-    struct Prediction {
-        std::shared_ptr<const Prediction> before;
-        int32_t                           token     = 0;
-        bool                              has_state = false;
-        PredictorState                    state;
-    };
+Hypothesis start_hypothesis(DecoderRunner & runner, int32_t blank) {
+    auto state = std::make_shared<PredictorState>(runner.reset_state());
+    runner.predict_token(*state, blank);
+    Hypothesis hypothesis;
+    hypothesis.state = std::move(state);
+    return hypothesis;
+}
 
-    struct Hypothesis {
-        std::shared_ptr<const Token> last;
-        uint64_t                     text_hash = 0;
-        double                       score     = 0.0;
-        int64_t                      frame     = 0;
-        int64_t                      symbols   = 0;
-        std::shared_ptr<Prediction>  prediction;
-    };
+// Run the predictor over a token that survived pruning.
+void advance(DecoderRunner & runner, Hypothesis & hypothesis) {
+    if (hypothesis.pending) {
+        auto state = std::make_shared<PredictorState>(*hypothesis.state);
+        runner.predict_token(*state, hypothesis.last->id);
+        hypothesis.state   = std::move(state);
+        hypothesis.pending = false;
+    }
+}
 
-    auto predict_for = [&](const Hypothesis & hypothesis) -> const PredictorState & {
-        auto & prediction = *hypothesis.prediction;
-        if (!prediction.has_state) {
-            PredictorState state = prediction.before->state;
-            runner.predict_token(state, prediction.token);
-            prediction.state     = std::move(state);
-            prediction.has_state = true;
-            prediction.before.reset();
-        }
-        return prediction.state;
-    };
-    auto better = [](const Hypothesis & a, const Hypothesis & b) {
-        return a.score > b.score;
-    };
-    auto merge = [&](std::vector<Hypothesis> & pool, Hypothesis candidate) {
-        for (auto & other : pool) {
-            if (other.frame == candidate.frame && other.text_hash == candidate.text_hash) {
-                const double high = std::max(other.score, candidate.score);
-                const double low  = std::min(other.score, candidate.score);
-                if (better(candidate, other)) {
-                    other = std::move(candidate);
-                }
-                other.score = high + std::log1p(std::exp(low - high));
-                return;
-            }
-        }
-        pool.push_back(std::move(candidate));
-    };
-    auto extend_hash = [](uint64_t hash, int32_t token) {
-        hash = (hash ^ static_cast<uint64_t>(token)) * 0x9E3779B97F4A7C15ULL;
-        return hash ^ (hash >> 32);
-    };
+Hypothesis extend(const Hypothesis & from, int32_t id, int32_t blank, int frame, float score) {
+    Hypothesis next = from;
+    next.score      = score;
+    if (id != blank) {
+        next.last    = std::make_shared<BeamToken>(BeamToken{ id, frame, from.last });
+        next.text    = extend_hash(from.text, id);
+        next.pending = true;
+    }
+    return next;
+}
 
-    PredictorState start = runner.reset_state();
-    runner.predict_token(start, blank);
-    std::vector<Hypothesis> beam(1);
-    beam.front().prediction = std::make_shared<Prediction>(Prediction{ nullptr, start.token, true, start });
-    // Top token candidates, kept sorted by (score desc, id desc) exactly as
-    // std::partial_sort over the full list did, without building or sorting a
-    // full candidate vector on every joint step. The author's beam_tdt keeps
-    // the top `beam` tokens; beam_rnnt has no token prefilter, so keep the
-    // existing beams+1 approximation there.
-    const size_t top_limit  = static_cast<size_t>(model.decoder.has_duration ? beams : beams + 1);
-    std::vector<std::pair<float, int32_t>> top_tokens;
-    top_tokens.reserve(top_limit);
-    const size_t  top_count   = std::min(runner.allowed.size(), top_limit);
-    const int64_t jdim        = model.hp.joiner_dim;
-    auto          pair_better = [](const std::pair<float, int32_t> & a, const std::pair<float, int32_t> & b) {
-        return a.first > b.first || (a.first == b.first && a.second > b.second);
-    };
-
-    while (true) {
-        int64_t frame = frames;
-        for (const auto & hypothesis : beam) {
-            frame = std::min(frame, hypothesis.frame);
-        }
-        if (frame == frames) {
-            break;
-        }
-        const auto active_end =
-            std::stable_partition(beam.begin(), beam.end(), [&](const Hypothesis & h) { return h.frame == frame; });
-        std::vector<Hypothesis> active(std::make_move_iterator(beam.begin()), std::make_move_iterator(active_end));
-        beam.erase(beam.begin(), active_end);
-        while (!active.empty()) {
-            const auto top        = std::min_element(active.begin(), active.end(), better);
-            Hypothesis hypothesis = std::move(*top);
-            active.erase(top);
-            const auto ahead = std::partition(beam.begin(), beam.end(),
-                                              [&](const Hypothesis & other) { return better(other, hypothesis); });
-            if (ahead - beam.begin() >= beams) {
-                beam.erase(ahead, beam.end());
-                break;
-            }
-            if (!runner.joint(projected.data() + static_cast<size_t>(frame * jdim),
-                              predict_for(hypothesis).projected)) {
-                return false;
-            }
-            double max_score = -std::numeric_limits<double>::infinity();
-            for (size_t i = 0; i < runner.allowed.size(); ++i) {
-                max_score = std::max(max_score, static_cast<double>(runner.allowed_logits[i]));
-            }
-            top_tokens.clear();
-            double sum = 0.0;
-            for (size_t i = 0; i < runner.allowed.size(); ++i) {
-                const float score = runner.allowed_logits[i];
-                sum += std::exp(static_cast<double>(score) - max_score);
-                const std::pair<float, int32_t> candidate{ score, runner.allowed[i] };
-                if (top_tokens.size() < top_count) {
-                    size_t at = top_tokens.size();
-                    top_tokens.push_back(candidate);
-                    while (at > 0 && pair_better(top_tokens[at], top_tokens[at - 1])) {
-                        std::swap(top_tokens[at], top_tokens[at - 1]);
-                        --at;
-                    }
-                } else if (top_count > 0 && pair_better(candidate, top_tokens[top_count - 1])) {
-                    size_t at      = top_count - 1;
-                    top_tokens[at] = candidate;
-                    while (at > 0 && pair_better(top_tokens[at], top_tokens[at - 1])) {
-                        std::swap(top_tokens[at], top_tokens[at - 1]);
-                        --at;
-                    }
-                }
-            }
-            const double token_total  = max_score + std::log(sum);
-            double       duration_max = -std::numeric_limits<double>::infinity();
-            for (const float score : runner.duration_logits) {
-                duration_max = std::max(duration_max, static_cast<double>(score));
-            }
-            double duration_sum = 0.0;
-            for (const float score : runner.duration_logits) {
-                duration_sum += std::exp(static_cast<double>(score) - duration_max);
-            }
-            const double duration_total = duration_max + std::log(duration_sum);
-            for (const auto & token : top_tokens) {
-                const auto prediction =
-                    token.second == blank ?
-                        hypothesis.prediction :
-                        std::make_shared<Prediction>(Prediction{ hypothesis.prediction, token.second, false, {} });
-                for (size_t duration_index = 0; duration_index < runner.duration_logits.size(); ++duration_index) {
-                    Hypothesis candidate = hypothesis;
-                    candidate.score += static_cast<double>(token.first) - token_total +
-                                       static_cast<double>(runner.duration_logits[duration_index]) - duration_total;
-                    int64_t step = runner.duration_at(duration_index);
-                    if (token.second == blank) {
-                        // beam_tdt skips (blank, duration 0): it is not a valid
-                        // TDT transition. Without this skip, forcing step=1
-                        // merges the d=0 and d=1 scores into the same frame
-                        // and double-counts the blank transition.
-                        if (model.decoder.has_duration && step == 0) {
-                            continue;
-                        }
-                        step = std::max<int64_t>(step, 1);
-                    } else {
-                        candidate.last = std::make_shared<Token>(
-                            Token{ token.second, static_cast<int32_t>(frame), 0, hypothesis.last });
-                        candidate.text_hash  = extend_hash(hypothesis.text_hash, token.second);
-                        candidate.prediction = prediction;
-                        if (step == 0 && hypothesis.symbols + 1 == kMaxSymbolsPerFrame) {
-                            step = 1;
-                        }
-                    }
-                    candidate.symbols = step == 0 ? hypothesis.symbols + 1 : 0;
-                    candidate.frame   = std::min<int64_t>(frame + step, frames);
-                    merge(step == 0 ? active : beam, std::move(candidate));
-                }
-            }
+// Add to a pool, summing the probabilities of hypotheses with the same text.
+void push(std::vector<Hypothesis> & pool, Hypothesis candidate) {
+    for (auto & other : pool) {
+        if (other.text == candidate.text) {
+            const float high = std::max(other.score, candidate.score);
+            const float low  = std::min(other.score, candidate.score);
+            other.score      = high + std::log1p(std::exp(low - high));
+            return;
         }
     }
-    auto best = std::min_element(beam.begin(), beam.end(), better);
-    if (best == beam.end()) {
-        return false;
+    pool.push_back(std::move(candidate));
+}
+
+float log_sum_exp(const std::vector<float> & values) {
+    const float high = *std::max_element(values.begin(), values.end());
+    double      sum  = 0.0;
+    for (const float value : values) {
+        sum += std::exp(static_cast<double>(value) - high);
+    }
+    return high + static_cast<float>(std::log(sum));
+}
+
+// Insert into a list kept sorted by descending score. The earlier entry wins a
+// tie, and entries past `width` fall off.
+template <typename Step> void insert_top(std::vector<Step> & top, const Step & step, size_t width) {
+    if (top.size() == width && step.score <= top.back().score) {
+        return;
+    }
+    const auto at = std::find_if(top.begin(), top.end(), [&](const Step & other) { return step.score > other.score; });
+    top.insert(at, step);
+    if (top.size() > width) {
+        top.pop_back();
+    }
+}
+
+void collect_best(const std::vector<Hypothesis> & done, DecodedResult & out) {
+    const auto best = std::max_element(done.begin(), done.end(),
+                                       [](const Hypothesis & a, const Hypothesis & b) { return a.score < b.score; });
+    if (best == done.end()) {
+        return;
     }
     for (auto token = best->last.get(); token != nullptr; token = token->previous.get()) {
         out.tokens.push_back(token->id);
@@ -708,6 +557,134 @@ bool decode_beam(const TinyAsrModel &       model,
     }
     std::reverse(out.tokens.begin(), out.tokens.end());
     std::reverse(out.frames.begin(), out.frames.end());
+}
+
+// TDT beam search of the author runtime (Model::beam_tdt). Hypotheses wait in
+// one bucket per encoder frame. A frame runs in rounds, because zero-duration
+// tokens stay on it: each round keeps the best `beams` hypotheses, and each of
+// those contributes its best `beams` (token, duration) pairs.
+bool decode_beam_tdt(DecoderRunner &            runner,
+                     const std::vector<float> & projected,
+                     int                        frames,
+                     int64_t                    jdim,
+                     int32_t                    blank,
+                     int                        beams,
+                     DecodedResult &            out) {
+    struct Step {
+        float  score;
+        size_t token;
+        size_t duration;
+    };
+
+    const size_t                         width = static_cast<size_t>(beams);
+    std::vector<std::vector<Hypothesis>> buckets(static_cast<size_t>(frames) + 1);  // the last one holds finished text
+    const auto                           land = [&](int64_t frame) -> std::vector<Hypothesis> & {
+        return buckets[static_cast<size_t>(std::min<int64_t>(frame, frames))];
+    };
+    buckets.front().push_back(start_hypothesis(runner, blank));
+    std::vector<Step> tokens;
+    std::vector<Step> steps;
+    for (int frame = 0; frame < frames; ++frame) {
+        std::vector<Hypothesis> current = std::move(buckets[static_cast<size_t>(frame)]);
+        for (int round = 0; round <= kMaxZeroDuration && !current.empty(); ++round) {
+            std::stable_sort(current.begin(), current.end(),
+                             [](const Hypothesis & a, const Hypothesis & b) { return a.score > b.score; });
+            if (current.size() > width) {
+                current.erase(current.begin() + beams, current.end());
+            }
+            std::vector<Hypothesis> stay;
+            for (auto & hypothesis : current) {
+                advance(runner, hypothesis);
+                if (!runner.joint(projected.data() + static_cast<size_t>(frame * jdim), hypothesis.state->projected)) {
+                    return false;
+                }
+                const float token_total    = log_sum_exp(runner.allowed_logits);
+                const float duration_total = log_sum_exp(runner.duration_logits);
+                tokens.clear();
+                for (size_t i = 0; i < runner.allowed.size(); ++i) {
+                    insert_top(tokens, { runner.allowed_logits[i] - token_total, i, 0 }, width);
+                }
+                steps.clear();
+                for (const Step & token : tokens) {
+                    // A blank always advances: (blank, duration 0) is not a transition.
+                    for (size_t d = runner.allowed[token.token] == blank ? 1 : 0; d < runner.duration_logits.size();
+                         ++d) {
+                        const float duration = runner.duration_logits[d] - duration_total;
+                        insert_top(steps, { hypothesis.score + token.score + duration, token.token, d }, width);
+                    }
+                }
+                for (const Step & step : steps) {
+                    push(step.duration == 0 ? stay : land(frame + static_cast<int64_t>(step.duration)),
+                         extend(hypothesis, runner.allowed[step.token], blank, frame, step.score));
+                }
+            }
+            current = std::move(stay);
+        }
+        // Still on this frame after the last round: forced on by one.
+        for (auto & hypothesis : current) {
+            push(land(frame + 1), std::move(hypothesis));
+        }
+    }
+    collect_best(buckets.back(), out);
+    return true;
+}
+
+// Beam search for packs without a duration head. A token stays on its frame
+// and a blank moves on by one, so a frame can emit several tokens. The author's
+// beam_rnnt allows one per frame; on FLEURS English that drops whole clips and
+// costs 0.36 pp WER, so this search deliberately differs.
+bool decode_beam_rnnt(DecoderRunner &            runner,
+                      const std::vector<float> & projected,
+                      int                        frames,
+                      int64_t                    jdim,
+                      int32_t                    blank,
+                      int                        beams,
+                      DecodedResult &            out) {
+    struct Step {
+        float  score;
+        size_t token;
+    };
+
+    const auto less = [](const Hypothesis & a, const Hypothesis & b) {
+        return a.score < b.score;
+    };
+    const size_t            width = static_cast<size_t>(beams);
+    std::vector<Hypothesis> current{ start_hypothesis(runner, blank) };
+    std::vector<Step>       steps;
+    for (int frame = 0; frame < frames; ++frame) {
+        std::vector<Hypothesis> next;
+        while (!current.empty()) {
+            const auto top        = std::max_element(current.begin(), current.end(), less);
+            Hypothesis hypothesis = std::move(*top);
+            current.erase(top);
+            // Scores only fall, so once `width` finished hypotheses beat the
+            // best open one, nothing left on this frame can enter the beam.
+            const auto ahead = std::partition(next.begin(), next.end(),
+                                              [&](const Hypothesis & other) { return less(hypothesis, other); });
+            if (static_cast<size_t>(ahead - next.begin()) >= width) {
+                next.erase(ahead, next.end());
+                break;
+            }
+            advance(runner, hypothesis);
+            if (!runner.joint(projected.data() + static_cast<size_t>(frame * jdim), hypothesis.state->projected)) {
+                return false;
+            }
+            const float total = log_sum_exp(runner.allowed_logits);
+            steps.clear();
+            for (size_t i = 0; i < runner.allowed.size(); ++i) {
+                insert_top(steps, { runner.allowed_logits[i] - total, i }, width + 1);
+            }
+            for (const Step & step : steps) {
+                const int32_t id        = runner.allowed[step.token];
+                Hypothesis    candidate = extend(hypothesis, id, blank, frame, hypothesis.score + step.score);
+                const bool    stays     = id != blank && hypothesis.symbols + 1 < kMaxSymbolsPerFrame;
+                candidate.symbols       = stays ? hypothesis.symbols + 1 : 0;
+                push(stays ? current : next, std::move(candidate));
+            }
+        }
+        current = std::move(next);
+    }
+    collect_best(current, out);
     return true;
 }
 
@@ -736,15 +713,26 @@ bool decode_tinyasr(const TinyAsrModel &       model,
                     std::string &              err) {
     out.tokens.clear();
     out.frames.clear();
-    const std::vector<int32_t> allowed = allowed_for_language(model, language);
+    const std::vector<int32_t> allowed = allowed_for_language(model, language, /*end_marker=*/true);
     DecoderRunner              runner(model, allowed, language);
     const int32_t              blank = model.hp.blank_id;
-    const bool                 ok    = beams > 1 ? decode_beam(model, runner, projected, frames, blank, beams, out) :
-                                                   decode_greedy(model, runner, projected, frames, blank, out);
+    const int64_t              jdim  = model.hp.joiner_dim;
+    const bool ok = model.decoder.has_duration ? decode_beam_tdt(runner, projected, frames, jdim, blank, beams, out) :
+                                                 decode_beam_rnnt(runner, projected, frames, jdim, blank, beams, out);
     if (!ok) {
         err = "tinyasr: decoder produced a non-finite score";
         return false;
     }
+    size_t kept = 0;
+    for (size_t i = 0; i < out.tokens.size(); ++i) {
+        if (!model.banned[static_cast<size_t>(out.tokens[i])]) {
+            out.tokens[kept] = out.tokens[i];
+            out.frames[kept] = out.frames[i];
+            ++kept;
+        }
+    }
+    out.tokens.resize(kept);
+    out.frames.resize(kept);
     return true;
 }
 
@@ -753,14 +741,13 @@ struct TinyAsrStreamDecoder {
     std::vector<int32_t> allowed;
     DecoderRunner        runner;
     PredictorState       state;
-    int32_t              blank           = 0;
-    int64_t              time            = 0;
-    int64_t              last_label_time = -1;
-    int64_t              labels_at_time  = 0;
+    int32_t              blank = 0;
+    int64_t              time  = 0;
+    int32_t              run   = 0;  // tokens in a row that did not advance the frame
 
     TinyAsrStreamDecoder(const TinyAsrModel & m, int32_t language) :
         model(m),
-        allowed(allowed_for_language(m, language)),
+        allowed(allowed_for_language(m, language, /*end_marker=*/false)),
         runner(m, allowed, language),
         blank(m.hp.blank_id) {
         state = runner.reset_state();
@@ -805,35 +792,29 @@ bool tinyasr_stream_decoder_feed(TinyAsrStreamDecoder * decoder,
                 label = decoder->runner.allowed[i];
             }
         }
-        size_t best_duration       = 0;
-        float  best_duration_score = -std::numeric_limits<float>::infinity();
-        for (size_t i = 0; i < decoder->runner.duration_logits.size(); ++i) {
-            if (decoder->runner.duration_logits[i] > best_duration_score) {
-                best_duration_score = decoder->runner.duration_logits[i];
-                best_duration       = i;
+        // A blank always advances, so its duration is chosen among 1, 2, ...
+        const auto & durations = decoder->runner.duration_logits;
+        const bool   is_blank  = label == decoder->blank;
+        int64_t      duration  = is_blank ? 1 : 0;
+        for (size_t i = static_cast<size_t>(duration) + 1; i < durations.size(); ++i) {
+            if (durations[i] > durations[static_cast<size_t>(duration)]) {
+                duration = static_cast<int64_t>(i);
             }
         }
-        int64_t duration = decoder->runner.duration_at(best_duration);
-        if (label == decoder->blank) {
-            if (duration == 0) {
-                duration = 1;
-            }
-            decoder->time += duration;
-            continue;
-        }
-        tokens.push_back(label);
-        token_frames.push_back(static_cast<int32_t>(decoder->time));
-        decoder->runner.predict_token(decoder->state, label);
-        if (decoder->time == decoder->last_label_time) {
-            ++decoder->labels_at_time;
+        if (is_blank) {
+            decoder->run = 0;
         } else {
-            decoder->last_label_time = decoder->time;
-            decoder->labels_at_time  = 1;
+            tokens.push_back(label);
+            token_frames.push_back(static_cast<int32_t>(decoder->time));
+            decoder->runner.predict_token(decoder->state, label);
+            const int32_t limit = decoder->model.decoder.has_duration ? kMaxZeroDuration : kGreedyMaxPerFrame;
+            decoder->run        = duration == 0 ? decoder->run + 1 : 0;
+            if (decoder->run >= limit) {
+                duration     = 1;
+                decoder->run = 0;
+            }
         }
         decoder->time += duration;
-        if (decoder->labels_at_time >= kMaxSymbolsPerFrame && decoder->time == decoder->last_label_time) {
-            ++decoder->time;
-        }
     }
     return true;
 }

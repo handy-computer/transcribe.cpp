@@ -2,11 +2,19 @@
 //
 // Pure host code (no ggml). See transcribe-kaldi-fbank.h for the
 // high-level contract.
+//
+// The Lhotse mode (Povey window, mel-space filters, mirrored framing) is
+// derived from audio.cpp's zipformer_fbank
+// (https://github.com/0xShug0/audio.cpp, Copyright 2026 ShugoAI LLC,
+// Apache-2.0). See THIRD-PARTY-LICENSES.md.
 
 #include "transcribe-kaldi-fbank.h"
 
+#include "transcribe-batch-util.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -15,9 +23,11 @@ namespace transcribe {
 
 namespace {
 
-constexpr float kPreemphasis = 0.97f;  // kaldi default
-constexpr float kMelLowFreq  = 20.0f;  // kaldi default
-constexpr float kMelHighFreq = 0.0f;   // 0 → use sample_rate / 2
+constexpr float kPreemphasis = 0.97f;        // kaldi default
+constexpr float kMelLowFreq  = 20.0f;        // kaldi default
+constexpr float kMelHighFreq = 0.0f;         // 0 → use sample_rate / 2
+
+constexpr float kLhotseHighMargin = 400.0f;  // Lhotse high_freq = -400: Nyquist - 400 Hz
 
 int next_pow2(int n) {
     int p = 1;
@@ -84,6 +94,44 @@ std::vector<float> build_htk_mel_filterbank(int   sample_rate,
     return fb;
 }
 
+// Lhotse mel filterbank, same layout as above. The slopes are linear in mel
+// rather than in Hz, and float32 breakpoints match the reference.
+std::vector<float> build_lhotse_mel_filterbank(int sample_rate, int padded_n_fft, int n_mels) {
+    const auto mel = [](float hz) {
+        return 1127.0f * std::log(1.0f + hz / 700.0f);
+    };
+    const int   n_freq = padded_n_fft / 2 + 1;
+    const float low    = mel(kMelLowFreq);
+    const float high   = mel(static_cast<float>(sample_rate) * 0.5f - kLhotseHighMargin);
+    const float step   = (high - low) / static_cast<float>(n_mels + 1);
+
+    std::vector<float> fb(static_cast<size_t>(n_mels) * n_freq, 0.0f);
+    for (int m = 0; m < n_mels; ++m) {
+        const float left   = low + static_cast<float>(m) * step;
+        const float center = low + static_cast<float>(m + 1) * step;
+        const float right  = low + static_cast<float>(m + 2) * step;
+        for (int b = 0; b < n_freq; ++b) {
+            const float point = mel(static_cast<float>(b * sample_rate) / static_cast<float>(padded_n_fft));
+            if (point > left && point < right) {
+                fb[static_cast<size_t>(m) * n_freq + b] =
+                    point <= center ? (point - left) / (center - left) : (right - point) / (right - center);
+            }
+        }
+    }
+    return fb;
+}
+
+// Symmetric Povey window: hann^0.85.
+std::vector<float> build_povey_window(int N) {
+    std::vector<float> w(static_cast<size_t>(N), 1.0f);
+    for (int i = 0; N > 1 && i < N; ++i) {
+        const float hann =
+            0.5f - 0.5f * std::cos(2.0f * static_cast<float>(M_PI) * static_cast<float>(i) / static_cast<float>(N - 1));
+        w[static_cast<size_t>(i)] = std::pow(hann, 0.85f);
+    }
+    return w;
+}
+
 // Symmetric kaldi hamming window: 0.54 - 0.46·cos(2πn/(N-1)).
 std::vector<float> build_hamming_window(int N) {
     std::vector<float> w(static_cast<size_t>(N));
@@ -147,11 +195,142 @@ void fft_radix2(double * data, int n) {
 KaldiFbankFrontend::KaldiFbankFrontend(KaldiFbankParams params) :
     params_(std::move(params)),
     padded_n_fft_(next_pow2(params_.win_length)) {
-    mel_fb_ = build_htk_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels, kMelLowFreq, kMelHighFreq);
-    window_ = build_hamming_window(params_.win_length);
+    if (params_.lhotse) {
+        mel_fb_ = build_lhotse_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels);
+        window_ = build_povey_window(params_.win_length);
+    } else {
+        mel_fb_ =
+            build_htk_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels, kMelLowFreq, kMelHighFreq);
+        window_ = build_hamming_window(params_.win_length);
+    }
 }
 
-int KaldiFbankFrontend::compute(const float * pcm, size_t n_samples, std::vector<float> & out_features) const {
+// Mel rows [frame_begin, frame_end), row-major [rows, n_mels]. pcm[0] is
+// signal sample `pcm_base`; `signal_end` is where lhotse framing mirrors.
+void KaldiFbankFrontend::mel_rows(const float * pcm,
+                                  int64_t       pcm_base,
+                                  int64_t       signal_end,
+                                  int           frame_begin,
+                                  int           frame_end,
+                                  int           n_threads,
+                                  float *       out) const {
+    const int   win_length = params_.win_length;
+    const int   hop_length = params_.hop_length;
+    const int   n_mels     = params_.n_mels;
+    const int   n_freq     = padded_n_fft_ / 2 + 1;
+    const float upscale    = params_.upscale_samples ? 32768.0f : 1.0f;
+
+    // Rows are independent, so each thread takes a contiguous share.
+    const int rows    = frame_end - frame_begin;
+    const int workers = std::max(1, std::min(n_threads > 0 ? n_threads : default_n_threads(), rows));
+    const int per     = (rows + workers - 1) / workers;
+    run_on_threads(workers, [&](int tid) {
+        const int begin = std::min(frame_end, frame_begin + tid * per);
+        const int end   = std::min(frame_end, begin + per);
+
+        // Per-frame buffers reused across this thread's rows.
+        std::vector<double> frame(static_cast<size_t>(padded_n_fft_) * 2, 0.0);
+        std::vector<float>  frame_f(static_cast<size_t>(win_length), 0.0f);
+        std::vector<float>  power(static_cast<size_t>(n_freq), 0.0f);
+
+        for (int t = begin; t < end; ++t) {
+            // Step 1: read frame, upscale.
+            const int64_t base = static_cast<int64_t>(t) * hop_length - frame_pad();
+            for (int i = 0; i < win_length; ++i) {
+                int64_t index = base + i;
+                if (index < 0) {
+                    index = -index - 1;
+                } else if (index >= signal_end) {
+                    index = 2 * signal_end - 1 - index;
+                }
+                frame_f[static_cast<size_t>(i)] = pcm[index - pcm_base] * upscale;
+            }
+
+            // Step 2: remove DC offset (mean subtraction).
+            double sum = 0.0;
+            for (int i = 0; i < win_length; ++i) {
+                sum += frame_f[static_cast<size_t>(i)];
+            }
+            const float mean = static_cast<float>(sum / win_length);
+            for (int i = 0; i < win_length; ++i) {
+                frame_f[static_cast<size_t>(i)] -= mean;
+            }
+
+            // Step 3: kaldi preemphasis with special x[0] handling. The
+            // operation must not be done in-place forward (each x[i]
+            // depends on x[i-1] from BEFORE preemph) — kaldi works backward
+            // i = N-1 .. 1, then handles i=0.
+            for (int i = win_length - 1; i >= 1; --i) {
+                frame_f[static_cast<size_t>(i)] -= kPreemphasis * frame_f[static_cast<size_t>(i - 1)];
+            }
+            frame_f[0] *= (1.0f - kPreemphasis);
+
+            // Step 4: apply the analysis window.
+            for (int i = 0; i < win_length; ++i) {
+                frame_f[static_cast<size_t>(i)] *= window_[static_cast<size_t>(i)];
+            }
+
+            // Step 5: pad to padded_n_fft and FFT.
+            for (int i = 0; i < padded_n_fft_; ++i) {
+                const float re   = i < win_length ? frame_f[static_cast<size_t>(i)] : 0.0f;
+                frame[2 * i]     = static_cast<double>(re);
+                frame[2 * i + 1] = 0.0;
+            }
+            fft_radix2(frame.data(), padded_n_fft_);
+
+            // Step 6: power spectrum.
+            for (int b = 0; b < n_freq; ++b) {
+                const double re               = frame[2 * b];
+                const double im               = frame[2 * b + 1];
+                power[static_cast<size_t>(b)] = static_cast<float>(re * re + im * im);
+            }
+
+            // Step 7-8: HTK mel filterbank + log with energy_floor. funasr
+            // passes energy_floor=0.0; with that, kaldi falls back to its
+            // hard-coded mel-energy floor of `FLT_EPSILON` (≈ 1.19e-7), NOT
+            // the underflow-floor `FLT_MIN`. log of that floor is ~ -15.94.
+            float * mel_row = out + static_cast<size_t>(t - frame_begin) * n_mels;
+            for (int m = 0; m < n_mels; ++m) {
+                const float * fb_row = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
+                float         acc    = 0.0f;
+                for (int b = 0; b < n_freq; ++b) {
+                    acc += fb_row[b] * power[static_cast<size_t>(b)];
+                }
+                constexpr float kMelEpsilon     = 1.1920928955078125e-07f;
+                const float     floored         = std::max(acc, kMelEpsilon);
+                mel_row[static_cast<size_t>(m)] = std::log(floored);
+            }
+        }
+    });
+}
+
+int KaldiFbankFrontend::compute_range(const float *        pcm,
+                                      int64_t              pcm_base,
+                                      size_t               n_samples,
+                                      int                  frame_begin,
+                                      int                  frame_end,
+                                      int                  n_threads,
+                                      std::vector<float> & out_mel) const {
+    out_mel.clear();
+    if (!params_.lhotse || pcm == nullptr || pcm_base < 0 || frame_begin < 0 || frame_end <= frame_begin) {
+        return 0;
+    }
+    const int64_t signal_end = pcm_base + static_cast<int64_t>(n_samples);
+    const int64_t first      = static_cast<int64_t>(frame_begin) * params_.hop_length - frame_pad();
+    const int64_t last_end =
+        static_cast<int64_t>(frame_end - 1) * params_.hop_length - frame_pad() + params_.win_length;
+    if (pcm_base > std::max<int64_t>(0, first) || last_end > signal_end) {
+        return 0;
+    }
+    out_mel.assign(static_cast<size_t>(frame_end - frame_begin) * params_.n_mels, 0.0f);
+    mel_rows(pcm, pcm_base, signal_end, frame_begin, frame_end, n_threads, out_mel.data());
+    return frame_end - frame_begin;
+}
+
+int KaldiFbankFrontend::compute(const float *        pcm,
+                                size_t               n_samples,
+                                std::vector<float> & out_features,
+                                int                  n_threads) const {
     const int win_length = params_.win_length;
     const int hop_length = params_.hop_length;
     const int n_mels     = params_.n_mels;
@@ -164,86 +343,24 @@ int KaldiFbankFrontend::compute(const float * pcm, size_t n_samples, std::vector
         return 0;
     }
 
-    // Snip-edges framing: T_frames = 1 + floor((N - win_length) / hop).
+    // Default (snip edges): 1 + floor((N - win_length) / hop). Lhotse rounds
+    // N / hop to the nearest integer.
     const int T_frames =
-        1 + static_cast<int>((n_samples - static_cast<size_t>(win_length)) / static_cast<size_t>(hop_length));
+        params_.lhotse ?
+            static_cast<int>((n_samples + static_cast<size_t>(hop_length / 2)) / static_cast<size_t>(hop_length)) :
+            1 + static_cast<int>((n_samples - static_cast<size_t>(win_length)) / static_cast<size_t>(hop_length));
     if (T_frames <= 0) {
         out_features.clear();
         return 0;
     }
 
-    const int   n_freq  = padded_n_fft_ / 2 + 1;
-    const float upscale = params_.upscale_samples ? 32768.0f : 1.0f;
-
-    // Per-frame buffers reused across the loop.
-    std::vector<double> frame(static_cast<size_t>(padded_n_fft_) * 2, 0.0);
-    std::vector<float>  frame_f(static_cast<size_t>(win_length), 0.0f);
-    std::vector<float>  power(static_cast<size_t>(n_freq), 0.0f);
-
     // Mel features [T_frames, n_mels] row-major.
     std::vector<float> mel(static_cast<size_t>(T_frames) * n_mels, 0.0f);
+    mel_rows(pcm, 0, static_cast<int64_t>(n_samples), 0, T_frames, n_threads, mel.data());
 
-    for (int t = 0; t < T_frames; ++t) {
-        // Step 1: read frame, upscale.
-        const size_t base = static_cast<size_t>(t) * hop_length;
-        for (int i = 0; i < win_length; ++i) {
-            frame_f[static_cast<size_t>(i)] = pcm[base + i] * upscale;
-        }
-
-        // Step 2: remove DC offset (mean subtraction).
-        double sum = 0.0;
-        for (int i = 0; i < win_length; ++i) {
-            sum += frame_f[static_cast<size_t>(i)];
-        }
-        const float mean = static_cast<float>(sum / win_length);
-        for (int i = 0; i < win_length; ++i) {
-            frame_f[static_cast<size_t>(i)] -= mean;
-        }
-
-        // Step 3: kaldi preemphasis with special x[0] handling. The
-        // operation must not be done in-place forward (each x[i]
-        // depends on x[i-1] from BEFORE preemph) — kaldi works backward
-        // i = N-1 .. 1, then handles i=0.
-        for (int i = win_length - 1; i >= 1; --i) {
-            frame_f[static_cast<size_t>(i)] -= kPreemphasis * frame_f[static_cast<size_t>(i - 1)];
-        }
-        frame_f[0] *= (1.0f - kPreemphasis);
-
-        // Step 4: apply hamming window.
-        for (int i = 0; i < win_length; ++i) {
-            frame_f[static_cast<size_t>(i)] *= window_[static_cast<size_t>(i)];
-        }
-
-        // Step 5: pad to padded_n_fft and FFT.
-        for (int i = 0; i < padded_n_fft_; ++i) {
-            const float re   = i < win_length ? frame_f[static_cast<size_t>(i)] : 0.0f;
-            frame[2 * i]     = static_cast<double>(re);
-            frame[2 * i + 1] = 0.0;
-        }
-        fft_radix2(frame.data(), padded_n_fft_);
-
-        // Step 6: power spectrum.
-        for (int b = 0; b < n_freq; ++b) {
-            const double re               = frame[2 * b];
-            const double im               = frame[2 * b + 1];
-            power[static_cast<size_t>(b)] = static_cast<float>(re * re + im * im);
-        }
-
-        // Step 7-8: HTK mel filterbank + log with energy_floor. funasr
-        // passes energy_floor=0.0; with that, kaldi falls back to its
-        // hard-coded mel-energy floor of `FLT_EPSILON` (≈ 1.19e-7), NOT
-        // the underflow-floor `FLT_MIN`. log of that floor is ~ -15.94.
-        float * mel_row = mel.data() + static_cast<size_t>(t) * n_mels;
-        for (int m = 0; m < n_mels; ++m) {
-            const float * fb_row = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
-            float         acc    = 0.0f;
-            for (int b = 0; b < n_freq; ++b) {
-                acc += fb_row[b] * power[static_cast<size_t>(b)];
-            }
-            constexpr float kMelEpsilon     = 1.1920928955078125e-07f;
-            const float     floored         = std::max(acc, kMelEpsilon);
-            mel_row[static_cast<size_t>(m)] = std::log(floored);
-        }
+    if (lfr_m == 1 && lfr_n == 1 && !params_.apply_cmvn) {
+        out_features = std::move(mel);
+        return T_frames;
     }
 
     // Step 9: LFR stacking. Mirrors funasr.frontends.wav_frontend.apply_lfr.

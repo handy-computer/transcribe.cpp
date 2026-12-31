@@ -145,7 +145,6 @@ add_library(transcribe
     arch/tinyasr/model.cpp
     arch/tinyasr/capabilities.cpp
     arch/tinyasr/weights.cpp
-    arch/tinyasr/fbank.cpp
     arch/tinyasr/encoder.cpp
     arch/tinyasr/zapformer.cpp
     arch/tinyasr/decoder.cpp
