@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <unordered_set>
+#include <utility>
 
 namespace transcribe::tinyasr {
 
@@ -35,12 +36,23 @@ void linear(const float * matrix, const float * bias, const float * x, float * y
     cblas_sgemv(CblasRowMajor, CblasNoTrans, out_dim, in_dim, 1.0f, matrix, in_dim, x, 1, bias ? 1.0f : 0.0f, y, 1);
 #else
     for (int i = 0; i < out_dim; ++i) {
-        const float * row = matrix + static_cast<size_t>(i) * in_dim;
-        float         sum = bias ? bias[i] : 0.0f;
-        for (int j = 0; j < in_dim; ++j) {
-            sum += row[j] * x[j];
+        // Independent sums keep this vectorizable without fast-math.
+        float         sums[8] = {};
+        const float * row     = matrix + static_cast<size_t>(i) * in_dim;
+        int           j       = 0;
+        for (; j + 8 <= in_dim; j += 8) {
+            for (int k = 0; k < 8; ++k) {
+                sums[k] += row[j + k] * x[j + k];
+            }
         }
-        y[i] = sum;
+        float value = bias ? bias[i] : 0.0f;
+        for (float sum : sums) {
+            value += sum;
+        }
+        for (; j < in_dim; ++j) {
+            value += row[j] * x[j];
+        }
+        y[i] = value;
     }
 #endif
 }
@@ -305,6 +317,16 @@ transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
             }
         }
     }
+    // Allowed ids form a few contiguous blocks: score each with one product.
+    std::vector<std::pair<int, int>> runs;
+    for (int id : allowed) {
+        if (!runs.empty() && runs.back().second == id) {
+            ++runs.back().second;
+        } else {
+            runs.emplace_back(id, id + 1);
+        }
+    }
+    std::vector<float> scores(static_cast<size_t>(cfg.vocab));
     while (frame < frames) {
         if (session && session->poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
@@ -315,15 +337,14 @@ transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
         }
         int   best_id  = 0;
         float best_val = -1e30f;
-        for (int id : allowed) {
-            const float * row = hw.out_w + static_cast<size_t>(id) * dim;
-            float         v   = hw.out_b ? hw.out_b[id] : 0.0f;
-            for (int i = 0; i < dim; ++i) {
-                v += row[i] * joint[i];
-            }
-            if (v > best_val) {
-                best_val = v;
-                best_id  = id;
+        for (const auto & [begin, end] : runs) {
+            linear(hw.out_w + static_cast<size_t>(begin) * dim, hw.out_b ? hw.out_b + begin : nullptr, joint,
+                   scores.data() + begin, dim, end - begin);
+            for (int id = begin; id < end; ++id) {
+                if (scores[static_cast<size_t>(id)] > best_val) {
+                    best_val = scores[static_cast<size_t>(id)];
+                    best_id  = id;
+                }
             }
         }
         linear(hw.dur_w, hw.dur_b, joint, duration, dim, durations);

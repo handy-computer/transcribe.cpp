@@ -186,23 +186,28 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     if (n_samp <= 0) {
         return TRANSCRIBE_OK;
     }
-    if (!final_mode) {
-        // Wait until the right edge of the last frame needed by this window
-        // lies in received samples; then the frames are independent of any
-        // later tail reflection.
-        const int need_samples = (f_need - 1) * hop + ((400 - hop) / 2) + 400;
-        if (n_samp < need_samples) {
-            return TRANSCRIBE_OK;
-        }
+    // Wait until the right edge of the last frame needed by this window
+    // lies in received samples; then the frames are independent of any
+    // later tail reflection.
+    const int need_samples = (f_need - 1) * hop + ((400 - hop) / 2) + 400;
+    if (!final_mode && n_samp < need_samples) {
+        return TRANSCRIBE_OK;
     }
     const auto mel_start = ggml_time_us();
-    const int  frames    = compute_fbank(state.pcm.data(), static_cast<size_t>(n_samp), state.mel);
-    if (frames < f_need || ws < 0 || ws + mel_win > frames) {
+    // Frame only this window, not the whole segment. One extra leading hop
+    // supplies the left edge, so only the actual start of audio is reflected.
+    const int  first     = std::max(0, ws - 1);
+    const int  end       = std::min(n_samp, need_samples);
+    if (end <= first * hop) {
+        return TRANSCRIBE_OK;
+    }
+    const int frames = first + compute_fbank(state.pcm.data() + first * hop, end - first * hop, state.mel);
+    if (frames < f_need || ws + mel_win > frames) {
         return TRANSCRIBE_OK;
     }
     const auto encode_start = ggml_time_us();
     s.t_mel_us += encode_start - mel_start;
-    zap_fill_stream_inputs(g.zap_stream, cfg, state.zap, state.mel.data() + static_cast<size_t>(ws) * 80,
+    zap_fill_stream_inputs(g.zap_stream, cfg, state.zap, state.mel.data() + static_cast<size_t>(ws - first) * 80,
                            state.language);
     if (auto st = compute_graph(s, g); st != TRANSCRIBE_OK) {
         return st;
