@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -61,6 +63,123 @@ void check_shape(const char * label, const ggml_tensor * t, const std::vector<in
                          static_cast<long long>(t->ne[i]), static_cast<long long>(w));
             ++g_failures;
         }
+    }
+}
+
+// Deterministic noise whose level changes every 7000 samples.
+std::vector<float> make_noise(size_t n) {
+    std::vector<float> pcm(n);
+    uint32_t           state = 1;
+    for (size_t i = 0; i < n; ++i) {
+        state             = state * 1664525u + 1013904223u;
+        const float level = static_cast<float>(i / 7000 * 5 % 8 + 1) / 8.0f;
+        pcm[i]            = (static_cast<float>(state >> 8) / 16777216.0f - 0.5f) * level;
+    }
+    return pcm;
+}
+
+// Last projected encoder frame of each 320 ms chunk of make_noise(), CPU.
+// Recorded from this implementation, so a mismatch means streaming changed, not
+// which side is right: re-check a real pack against the reference (see the
+// family note) before re-recording. Losing or misplacing any one cache, running
+// sum, frame count or mask moves some value by more than 0.02.
+const std::vector<float> kZipformerStream = {
+    -0.44052f, 1.61905f, 2.93517f,  2.00207f, -0.49920f, 1.86999f, 3.25170f,  2.45242f, -0.83539f, 1.85180f,
+    3.19719f,  2.57759f, -0.58984f, 1.93760f, 3.26867f,  2.59143f, -0.32177f, 2.09763f, 3.45114f,  2.75496f,
+    -0.75679f, 1.97342f, 3.28352f,  2.73224f, -1.14151f, 1.80394f, 3.06367f,  2.65903f, -1.29479f, 1.70826f,
+    2.95007f,  2.58004f, -0.83802f, 1.93913f, 3.23857f,  2.71364f, -1.05473f, 1.88279f, 3.15631f,  2.74416f,
+    -1.37624f, 1.65743f, 2.88415f,  2.56251f, -1.36352f, 1.64996f, 2.86997f,  2.53142f, -0.76299f, 1.96040f,
+    3.25185f,  2.71132f, -1.02016f, 1.78140f, 3.01731f,  2.53836f, -0.51036f, 1.94859f, 3.25318f,  2.61685f,
+};
+
+const std::vector<float> kZapformerStream = {
+    0.81254f,  1.28099f,  0.24214f,  1.66083f,  -1.40612f, -0.35078f, 1.50495f,  -0.59523f, 0.00224f,  -0.80308f,
+    -0.13248f, 0.46581f,  -1.29871f, 0.68952f,  1.77900f,  -0.41490f, -1.65420f, 0.36559f,  1.01955f,  -0.86650f,
+    -1.36088f, -0.47721f, 0.98488f,  -0.67578f, 0.54591f,  0.79127f,  -0.02147f, 1.20303f,  0.73470f,  1.56274f,
+    0.85331f,  1.30871f,  -1.66525f, 0.36762f,  0.84801f,  -0.82089f, -1.29499f, -1.54931f, 0.37697f,  -0.65318f,
+    0.55728f,  0.72180f,  -0.37770f, 1.33376f,  0.79394f,  1.46024f,  0.58197f,  1.38115f,  -1.66718f, 0.29278f,
+    0.78508f,  -0.77190f, -0.17125f, 0.48339f,  1.08964f,  0.79613f,  -1.39593f, -0.00074f, 1.29594f,  -0.55747f,
+};
+
+void check_stream_encoder(const char * file, const std::vector<float> & golden) {
+    constexpr float  kTolerance = 0.005f;
+    constexpr size_t kChunk     = 5120;
+
+    transcribe_model_load_params mp;
+    transcribe_model_load_params_init(&mp);
+    mp.backend                        = TRANSCRIBE_BACKEND_CPU;
+    const std::string         path    = std::string(TRANSCRIBE_TEST_FIXTURES_DIR) + "/" + file;
+    transcribe_model *        model   = nullptr;
+    transcribe_session *      session = nullptr;
+    transcribe_session_params sp;
+    transcribe_session_params_init(&sp);
+    sp.n_threads = 1;
+    if (transcribe_model_load_file(path.c_str(), &mp, &model) != TRANSCRIBE_OK ||
+        transcribe_session_init(model, &sp, &session) != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "FAIL stream encoder: cannot open %s\n", file);
+        ++g_failures;
+        transcribe_model_free(model);
+        return;
+    }
+    const auto & projected = static_cast<const transcribe::tinyasr::TinyAsrSession *>(session)->enc_projected;
+    const size_t dim       = 4;
+    const auto   pcm       = make_noise((golden.size() / dim + 1) * kChunk);
+    CHECK(transcribe_stream_begin(session, nullptr, nullptr) == TRANSCRIBE_OK);
+    // The first packet only fills the lookahead; each later one completes a chunk.
+    CHECK(transcribe_stream_feed(session, pcm.data(), kChunk, nullptr) == TRANSCRIBE_OK);
+    CHECK(projected.empty());
+    float worst = 0.0f;
+    for (size_t chunk = 0; chunk < golden.size() / dim; ++chunk) {
+        CHECK(transcribe_stream_feed(session, pcm.data() + (chunk + 1) * kChunk, kChunk, nullptr) == TRANSCRIBE_OK);
+        if (projected.size() < dim) {
+            CHECK(projected.size() >= dim);
+            break;
+        }
+        for (size_t i = 0; i < dim; ++i) {
+            const float got = projected[projected.size() - dim + i];
+            CHECK(std::isfinite(got));
+            worst = std::max(worst, std::fabs(got - golden[chunk * dim + i]));
+        }
+    }
+    if (!(worst <= kTolerance)) {
+        std::fprintf(stderr, "FAIL stream encoder %s: off by %g, tolerance %g\n", file, worst, kTolerance);
+        ++g_failures;
+    }
+
+    // Live chunks are timed, and finalize adds its full-context pass on top. The
+    // hour stands in for live time that no final pass could exceed by itself.
+    constexpr int64_t kHourUs = 3600LL * 1000 * 1000;
+    CHECK(session->t_mel_us > 0 && session->t_encode_us > 0 && session->t_decode_us > 0);
+    session->t_mel_us = session->t_encode_us = session->t_decode_us = kHourUs;
+    CHECK(transcribe_stream_finalize(session, nullptr) == TRANSCRIBE_OK);
+    CHECK(session->t_mel_us > kHourUs && session->t_encode_us > kHourUs && session->t_decode_us > kHourUs);
+    transcribe_session_free(session);
+    transcribe_model_free(model);
+}
+
+// No token, word or segment may lie outside the audio.
+void check_times_within(transcribe_session * session, int64_t audio_ms) {
+    CHECK(transcribe_n_tokens(session) > 0);
+    const auto inside = [&](int64_t t0, int64_t t1) {
+        return 0 <= t0 && t0 <= t1 && t1 <= audio_ms;
+    };
+    for (int i = 0; i < transcribe_n_tokens(session); ++i) {
+        transcribe_token token;
+        transcribe_token_init(&token);
+        CHECK(transcribe_get_token(session, i, &token) == TRANSCRIBE_OK);
+        CHECK(inside(token.t0_ms, token.t1_ms));
+    }
+    for (int i = 0; i < transcribe_n_words(session); ++i) {
+        transcribe_word word;
+        transcribe_word_init(&word);
+        CHECK(transcribe_get_word(session, i, &word) == TRANSCRIBE_OK);
+        CHECK(inside(word.t0_ms, word.t1_ms));
+    }
+    for (int i = 0; i < transcribe_n_segments(session); ++i) {
+        transcribe_segment segment;
+        transcribe_segment_init(&segment);
+        CHECK(transcribe_get_segment(session, i, &segment) == TRANSCRIBE_OK);
+        CHECK(inside(segment.t0_ms, segment.t1_ms));
     }
 }
 
@@ -200,7 +319,7 @@ int main() {
                 CHECK(transcribe_stream_begin(fs, &frp, &stp) == TRANSCRIBE_OK);
                 transcribe_stream_update upd;
                 transcribe_stream_update_init(&upd);
-                std::vector<float> stream_audio(35 * 16000, 0.0f);
+                const std::vector<float> stream_audio = make_noise(35 * 16000);
                 for (size_t pos = 0; pos < stream_audio.size(); pos += 1600) {
                     const int n = static_cast<int>(std::min<size_t>(1600, stream_audio.size() - pos));
                     CHECK(transcribe_stream_feed(fs, stream_audio.data() + pos, n, &upd) == TRANSCRIBE_OK);
@@ -209,6 +328,7 @@ int main() {
                 CHECK(upd.is_final);
                 CHECK(upd.input_received_ms == 35000);
                 CHECK(upd.audio_committed_ms == 35000);
+                check_times_within(fs, 35000);
                 transcribe_stream_reset(fs);
                 CHECK(transcribe_stream_get_state(fs) == TRANSCRIBE_STREAM_IDLE);
             }
@@ -218,6 +338,8 @@ int main() {
     };
     run_fixture("arch_tinyasr.gguf", true, /*test_stream=*/true);
     run_fixture("arch_tinyasr_zapformer.gguf", true, /*test_stream=*/true);
+    check_stream_encoder("arch_tinyasr.gguf", kZipformerStream);
+    check_stream_encoder("arch_tinyasr_zapformer.gguf", kZapformerStream);
     run_fixture("arch_tinyasr_zapformer_q8.gguf", true);
     run_fixture("arch_tinyasr_zapformer_bad_rel_pos.gguf", false);
 

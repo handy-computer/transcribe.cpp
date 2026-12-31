@@ -203,10 +203,13 @@ transcribe_timestamp_kind resolve_timestamps(const TinyAsrModel & model, transcr
     return requested;
 }
 
+// Times are clamped to `n_samples` of audio: the padding of short clips and the
+// silence that flushes a long stream can produce tokens past the end.
 void populate_result(TinyAsrSession &          session,
                      const TinyAsrModel &      model,
                      const DecodedResult &     decoded,
                      const std::string &       text,
+                     int64_t                   n_samples,
                      transcribe_timestamp_kind effective_kind) {
     session.full_text   = text;
     session.raw_text    = text;
@@ -217,6 +220,7 @@ void populate_result(TinyAsrSession &          session,
     session.segments.clear();
 
     const int64_t frame_ms = model.hp.zapformer ? 20 * static_cast<int64_t>(model.hp.output_downsampling_factor) : 40;
+    const int64_t audio_ms = n_samples * 1000 / kSampleRate;
     int64_t       first_ms = 0;
     int64_t       last_ms  = 0;
 
@@ -251,8 +255,8 @@ void populate_result(TinyAsrSession &          session,
     for (size_t i = 0; i < decoded.tokens.size(); ++i) {
         const int32_t id    = decoded.tokens[i];
         const int32_t frame = decoded.frames[i];
-        const int64_t t0    = static_cast<int64_t>(frame) * frame_ms;
-        const int64_t t1    = t0 + frame_ms;
+        const int64_t t0    = std::min(frame * frame_ms, audio_ms);
+        const int64_t t1    = std::min(t0 + frame_ms, audio_ms);
         if (i == 0) {
             first_ms = t0;
         }
@@ -418,7 +422,7 @@ transcribe_status run(transcribe_session *          session,
     const std::string               text = decode_tinyasr_text(*gm, decoded.tokens);
     const transcribe_timestamp_kind effective_kind =
         resolve_timestamps(*gm, params != nullptr ? params->timestamps : TRANSCRIBE_TIMESTAMPS_AUTO);
-    populate_result(*gc, *gm, decoded, text, effective_kind);
+    populate_result(*gc, *gm, decoded, text, n_samples, effective_kind);
     // TinyASR has no language-ID head; detected_language stays empty rather
     // than echoing a hint or the pack's default language.
     return TRANSCRIBE_OK;
@@ -589,7 +593,7 @@ void rebuild_stream_result(TinyAsrSession &          session,
     decoded.tokens         = state.ids;
     decoded.frames         = state.token_frames;
     const std::string text = decode_tinyasr_text(model, decoded.tokens);
-    populate_result(session, model, decoded, text, effective_kind);
+    populate_result(session, model, decoded, text, state.received, effective_kind);
     session.n_committed_tokens   = 0;
     session.n_committed_words    = 0;
     session.n_committed_segments = 0;
@@ -639,6 +643,7 @@ transcribe_status stream_advance(TinyAsrSession * gc, TinyAsrModel * gm) {
     const int64_t ready64 = total < 280 ? 0 : (total - 280) / 160 + 1;
     const int     ready   = static_cast<int>(ready64);
     if (ready > state.n_feat_ready) {
+        const int64_t      t_mel = ggml_time_us();
         std::vector<float> fresh;
         if (gm->frontend->compute_range(state.pcm.data(), state.pcm_base, state.pcm.size(), state.n_feat_ready, ready,
                                         gc->n_threads, fresh) != ready - state.n_feat_ready) {
@@ -646,6 +651,7 @@ transcribe_status stream_advance(TinyAsrSession * gc, TinyAsrModel * gm) {
         }
         state.feats.insert(state.feats.end(), fresh.begin(), fresh.end());
         state.n_feat_ready = ready;
+        gc->t_mel_us += ggml_time_us() - t_mel;
     }
     if (state.received > kMaxAudioSamples) {
         // The full-context finalize path is no longer available; keep only the
@@ -662,26 +668,32 @@ transcribe_status stream_advance(TinyAsrSession * gc, TinyAsrModel * gm) {
     const int                       step           = 2 * gm->hp.chunk;
     const transcribe_timestamp_kind effective_kind = resolve_timestamps(*gm, state.timestamps);
 
-    bool result_dirty = false;
+    // Rebuilding costs time linear in the transcript, so do it at most once per
+    // call, and only for new tokens or the first (possibly empty) result.
+    const size_t known_tokens   = state.ids.size();
+    const auto   publish_result = [&] {
+        if (state.chunks > 0 && (state.ids.size() != known_tokens || !gc->has_result)) {
+            rebuild_stream_result(*gc, *gm, effective_kind);
+        }
+    };
     while (state.chunks * step + win <= state.n_feat_ready) {
         if (gc->poll_abort()) {
-            if (result_dirty) {
-                rebuild_stream_result(*gc, *gm, effective_kind);
-            }
+            publish_result();
             return TRANSCRIBE_ERR_ABORTED;
         }
         const float * window = state.feats.data() + static_cast<size_t>(state.chunks * step - state.feat_base) * kMels;
         if (const auto st = tinyasr_stream_encoder_run(*state.encoder, *gc, *gm, window); st != TRANSCRIBE_OK) {
             return st;
         }
+        const int64_t t_dec = ggml_time_us();
         if (!tinyasr_stream_decoder_feed(state.decoder, gc->enc_projected.data(), gc->enc_frames,
                                          state.chunks * gc->enc_frames, state.ids, state.token_frames)) {
             return TRANSCRIBE_ERR_BACKEND;
         }
+        gc->t_decode_us += ggml_time_us() - t_dec;
         ++state.chunks;
-        rebuild_stream_result(*gc, *gm, effective_kind);
-        result_dirty = true;
     }
+    publish_result();
 
     // Keep only the fbank frames the next chunk still reads. The transcript's
     // token history itself stays linear in stream length.
@@ -745,7 +757,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
     auto & state = *gc->stream;
     if (state.received <= 0) {
         DecodedResult empty;
-        populate_result(*gc, *gm, empty, std::string(), resolve_timestamps(*gm, state.timestamps));
+        populate_result(*gc, *gm, empty, std::string(), 0, resolve_timestamps(*gm, state.timestamps));
         gc->n_committed_tokens        = 0;
         gc->n_committed_words         = 0;
         gc->n_committed_segments      = 0;
@@ -769,26 +781,32 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
             samples      = padded.data();
             sample_count = 4000;
         }
-        const int mel_frames =
+        const int64_t t_mel = ggml_time_us();
+        const int     mel_frames =
             gm->frontend->compute(samples, static_cast<size_t>(sample_count), gc->mel, gc->n_threads);
         if (mel_frames < 25) {
             return TRANSCRIBE_ERR_INVALID_ARG;
         }
+        gc->t_mel_us += ggml_time_us() - t_mel;
+        const int64_t t_live_encode_us = gc->t_encode_us;
         if (const auto st = run_tinyasr_encoder(*gc, *gm, gc->mel.data(), mel_frames, state.language);
             st != TRANSCRIBE_OK) {
             return st;
         }
+        gc->t_encode_us += t_live_encode_us;
         if (gc->poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
         }
         DecodedResult decoded;
         std::string   err;
+        const int64_t t_dec = ggml_time_us();
         if (!decode_tinyasr(*gm, gc->enc_projected, gc->enc_frames, state.language, 4, decoded, err)) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s", err.c_str());
             return TRANSCRIBE_ERR_BACKEND;
         }
+        gc->t_decode_us += ggml_time_us() - t_dec;
         const std::string text = decode_tinyasr_text(*gm, decoded.tokens);
-        populate_result(*gc, *gm, decoded, text, resolve_timestamps(*gm, state.timestamps));
+        populate_result(*gc, *gm, decoded, text, state.received, resolve_timestamps(*gm, state.timestamps));
     } else {
         // Too long for a full-context pass: flush the last partial chunk with
         // silence, as the author runtime does, and keep the live transcript.

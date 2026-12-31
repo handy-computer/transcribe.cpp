@@ -2517,6 +2517,28 @@ TINYASR_CFG = {
 TINYASR_TOKENS = ["<blk>", "<sos/eos>", "<unk>", "\u2581", "a"]
 
 
+def _tinyasr_toy_values(name: str, ne: list[int]) -> list[float]:
+    """Deterministic non-zero toy weights.
+
+    The encoder stacks need lively weights: with tiny ones the layers barely
+    react to their input, and the streaming golden in tinyasr_smoke.cpp could
+    not tell a lost cache from rounding noise. The norms need positive scales.
+    """
+    n_elem = 1
+    for dim in ne:
+        n_elem *= dim
+    small = name.endswith((".log_scale", ".ballast_frames", ".offset", ".eps"))
+    if name.startswith("encoder.") and (small or name.endswith((".scale", "_scale", ".residual_scales", ".ballast_rms"))
+                                        and not name.endswith((".bypass_scale", ".chunkwise_conv_scale"))):
+        return [0.1 if small else 1.0] * n_elem
+    if name.startswith(("encoder.", "joiner.encoder_proj")) or ".convnext." in name:
+        rng = _random.Random(f"8{name}")  # seed picked so that every cache matters
+        limit = 2.0 / math.sqrt(ne[0]) if name.endswith("weight") else 0.5
+        return [rng.uniform(-limit, limit) for _ in range(n_elem)]
+    index = sum(name.encode("utf-8"))
+    return [((i * 37 + index * 11) % 19 - 9) * 0.01 for i in range(n_elem)]
+
+
 def _tinyasr_tensor_descriptors(kernel: int = 3) -> list[tuple[str, list[int]]]:
     d = 4
     out: list[tuple[str, list[int]]] = [
@@ -2602,13 +2624,8 @@ def _tinyasr_gguf(kernel: int = 3, layers: int = 1, family: str = "tinyasr") -> 
     embedded = config_bytes + tokens_bytes
     offsets = [0, len(config_bytes), len(embedded)]
     tensors: list[Tensor] = []
-    for index, (name, ne) in enumerate(_tinyasr_tensor_descriptors(kernel)):
-        n_elem = 1
-        for dim in ne:
-            n_elem *= dim
-        # Deterministic non-zero values: all-zero weights make the RMS norms
-        # divide by zero and the smoke test's run path non-finite.
-        values = [((i * 37 + index * 11) % 19 - 9) * 0.01 for i in range(n_elem)]
+    for name, ne in _tinyasr_tensor_descriptors(kernel):
+        values = _tinyasr_toy_values(name, ne)
         tensors.append(Tensor(name, ne, GGML_TYPE_F32, _f32_bytes(values)))
     return _build_full_gguf(
         GGUF_MAGIC,
@@ -2764,11 +2781,8 @@ def _tinyasr_zap_gguf(
         "decoder.conv2_out.weight",
     }
     tensors: list[Tensor] = []
-    for index, (name, ne) in enumerate(_tinyasr_zap_tensor_descriptors()):
-        n_elem = 1
-        for dim in ne:
-            n_elem *= dim
-        values = [((i * 37 + index * 11) % 19 - 9) * 0.01 for i in range(n_elem)]
+    for name, ne in _tinyasr_zap_tensor_descriptors():
+        values = _tinyasr_toy_values(name, ne)
         quantize = (
             (q8 and name in q8_names and ne[0] % 32 == 0)
             or (bad_rel_pos and name.endswith(".rel_pos.weight"))
