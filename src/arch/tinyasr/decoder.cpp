@@ -232,24 +232,29 @@ void init_state(const Config & cfg, DecoderState & state) {
 
 }  // namespace
 
-transcribe_status decode(const Weights &        w,
-                         const float *          encoded,
-                         int                    frames,
-                         int                    language,
-                         transcribe_session *   session,
-                         std::vector<int32_t> & ids) {
+transcribe_status decode(const Weights &          w,
+                         const float *            encoded,
+                         int                      frames,
+                         int                      language,
+                         transcribe_session *     session,
+                         int64_t                  offset_ms,
+                         std::vector<int32_t> &   ids,
+                         std::vector<TokenTime> & times) {
     ids.clear();
+    times.clear();
     DecoderState state;
-    return decode_chunk(w, encoded, frames, language, session, state, ids);
+    state.time_ms = offset_ms;
+    return decode_chunk(w, encoded, frames, language, session, state, ids, times);
 }
 
-transcribe_status decode_chunk(const Weights &        w,
-                               const float *          encoded,
-                               int                    frames,
-                               int                    language,
-                               transcribe_session *   session,
-                               DecoderState &         state,
-                               std::vector<int32_t> & ids) {
+transcribe_status decode_chunk(const Weights &          w,
+                               const float *            encoded,
+                               int                      frames,
+                               int                      language,
+                               transcribe_session *     session,
+                               DecoderState &           state,
+                               std::vector<int32_t> &   ids,
+                               std::vector<TokenTime> & times) {
     const Config & cfg = w.config;
     if (language < 0 || language >= cfg.n_langs) {
         return TRANSCRIBE_ERR_INVALID_ARG;
@@ -300,6 +305,11 @@ transcribe_status decode_chunk(const Weights &        w,
         // five consecutive zero-duration symbols on one frame. Packs without
         // a duration head use one frame per symbol (standard RNNT greedy).
         if (token != 0) {
+            const int span =
+                has_duration ? static_cast<int>(std::max_element(duration.begin(), duration.end()) - duration.begin()) :
+                               1;
+            const int64_t t0 = state.time_ms + static_cast<int64_t>(frame) * k_frame_ms;
+            times.push_back({ t0, t0 + static_cast<int64_t>(span) * k_frame_ms });
             ids.push_back(token);
             advance(w, state, token, language, false);
         }
@@ -327,6 +337,7 @@ transcribe_status decode_chunk(const Weights &        w,
         }
     }
     state.skip = frame - frames;
+    state.time_ms += static_cast<int64_t>(frames) * k_frame_ms;
     return TRANSCRIBE_OK;
 }
 

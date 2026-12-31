@@ -220,10 +220,126 @@ int language_index(const transcribe_model & model, const char * language) {
     return -1;
 }
 
-void populate(transcribe_session & s, const Tokenizer & tok, const std::vector<int32_t> & ids, int64_t n_samples) {
-    const auto * m = static_cast<const TinyASRModel *>(s.model);
-    s.full_text    = m && m->is_zap ? zap_render(tok, ids) : render(tok, ids);
-    s.raw_text     = ids.empty() ? std::string() : tok.decode(ids.data(), static_cast<int>(ids.size()));
+namespace {
+
+// SentencePiece word-boundary marker (U+2581).
+constexpr char k_word_marker[] = "\xE2\x96\x81";
+
+// Han and kana are written without spaces, so each such piece starts a word.
+// The long-vowel mark, middle dot and voicing marks never start one.
+bool starts_with_cjk(const std::string & piece) {
+    if (piece.size() < 3) {
+        return false;
+    }
+    const auto a = static_cast<unsigned char>(piece[0]);
+    const auto b = static_cast<unsigned char>(piece[1]);
+    const auto c = static_cast<unsigned char>(piece[2]);
+    if (a == 0xF0 && b >= 0xA0) {
+        return true;  // planes 2 and 3 hold the Han extensions
+    }
+    if ((a & 0xF0) != 0xE0) {
+        return false;
+    }
+    const uint32_t cp = ((a & 0x0Fu) << 12) | ((b & 0x3Fu) << 6) | (c & 0x3Fu);
+    if ((cp >= 0x3099 && cp <= 0x309C) || cp == 0x30FB || cp == 0x30FC) {
+        return false;
+    }
+    return (cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) ||
+           (cp >= 0xF900 && cp <= 0xFAFF);
+}
+
+// The boundary marker alone is a separator with no text of its own.
+bool has_text(const Tokenizer & tok, int id) {
+    return is_text_token(id) && tok.token(id) != k_word_marker;
+}
+
+// Group text tokens into words; times is parallel to the token rows. A lone
+// marker piece only separates words; the EOU marker and other specials have no
+// text and never open one.
+void build_words(transcribe_session & s, const Tokenizer & tok, const std::vector<TokenTime> & times) {
+    std::vector<int> pieces;
+    bool             boundary = true;
+    bool             cjk_word = false;
+    auto             close    = [&]() {
+        if (s.words.empty() || pieces.empty()) {
+            return;
+        }
+        auto &      word  = s.words.back();
+        std::string text  = tok.decode(pieces.data(), static_cast<int>(pieces.size()));
+        const auto  first = text.find_first_not_of(' ');
+        word.text =
+            first == std::string::npos ? std::string() : text.substr(first, text.find_last_not_of(' ') - first + 1);
+        pieces.clear();
+    };
+    for (size_t i = 0; i < s.tokens.size(); ++i) {
+        auto & token     = s.tokens[i];
+        token.word_index = -1;
+        if (!is_text_token(token.id)) {
+            continue;
+        }
+        std::string piece  = tok.token(token.id);
+        const bool  marked = piece.rfind(k_word_marker, 0) == 0;
+        if (marked) {
+            piece.erase(0, sizeof(k_word_marker) - 1);
+        }
+        if (piece.empty()) {
+            boundary = true;
+            continue;
+        }
+        const bool cjk       = starts_with_cjk(piece);
+        // Latin text and digits that follow Han or kana are a word of their own.
+        const bool after_cjk = cjk_word && std::isalnum(static_cast<unsigned char>(piece[0])) != 0;
+        if (boundary || marked || cjk || after_cjk) {
+            close();
+            transcribe_session::WordEntry word;
+            word.t0_ms       = times[i].t0_ms;
+            word.first_token = static_cast<int>(i);
+            s.words.push_back(std::move(word));
+            boundary = false;
+            cjk_word = cjk;
+        }
+        auto & word      = s.words.back();
+        word.t1_ms       = times[i].t1_ms;
+        word.n_tokens    = static_cast<int>(i) - word.first_token + 1;
+        token.word_index = static_cast<int>(s.words.size()) - 1;
+        pieces.push_back(token.id);
+    }
+    close();
+}
+
+// Offline results drop the rows finer than the request. Streams keep their
+// token rows, because commitment is counted in tokens.
+void elide_rows(transcribe_session & s, transcribe_timestamp_kind kind) {
+    if (kind == TRANSCRIBE_TIMESTAMPS_TOKEN) {
+        return;
+    }
+    s.tokens.clear();
+    for (auto & word : s.words) {
+        word.first_token = 0;
+        word.n_tokens    = 0;
+    }
+    for (auto & segment : s.segments) {
+        segment.n_tokens = 0;
+    }
+}
+
+}  // namespace
+
+transcribe_timestamp_kind resolve_timestamps(const transcribe_run_params * params) {
+    const auto kind = params ? params->timestamps : TRANSCRIBE_TIMESTAMPS_AUTO;
+    return kind == TRANSCRIBE_TIMESTAMPS_AUTO ? TRANSCRIBE_TIMESTAMPS_TOKEN : kind;
+}
+
+void populate(transcribe_session &           s,
+              const Tokenizer &              tok,
+              const std::vector<int32_t> &   ids,
+              const std::vector<TokenTime> & times,
+              int64_t                        n_samples,
+              transcribe_timestamp_kind      kind) {
+    const auto * m     = static_cast<const TinyASRModel *>(s.model);
+    const bool   timed = kind != TRANSCRIBE_TIMESTAMPS_NONE;
+    s.full_text        = m && m->is_zap ? zap_render(tok, ids) : render(tok, ids);
+    s.raw_text         = ids.empty() ? std::string() : tok.decode(ids.data(), static_cast<int>(ids.size()));
     s.tokens.reserve(ids.size());
     for (size_t i = s.tokens.size(); i < ids.size(); ++i) {
         const int                      id = ids[i];
@@ -233,16 +349,41 @@ void populate(transcribe_session & s, const Tokenizer & tok, const std::vector<i
         if (is_text_token(id)) {
             token.text = tok.decode(&id, 1);
         }
+        if (kind == TRANSCRIBE_TIMESTAMPS_TOKEN) {
+            token.t0_ms = times[i].t0_ms;
+            token.t1_ms = times[i].t1_ms;
+        }
         s.tokens.push_back(std::move(token));
     }
+    s.words.clear();
     if (!ids.empty()) {
+        if (kind == TRANSCRIBE_TIMESTAMPS_WORD || kind == TRANSCRIBE_TIMESTAMPS_TOKEN) {
+            build_words(s, tok, times);
+        }
         s.segments.resize(1);
         auto & segment   = s.segments.front();
         segment.text     = s.full_text;
+        segment.t0_ms    = 0;
         segment.t1_ms    = (n_samples + 8) / 16;
         segment.n_tokens = static_cast<int>(ids.size());
+        segment.n_words  = static_cast<int>(s.words.size());
+        if (timed) {
+            // The segment spans the text, not the silence around it.
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (has_text(tok, ids[i])) {
+                    segment.t0_ms = times[i].t0_ms;
+                    break;
+                }
+            }
+            for (size_t i = ids.size(); i > 0; --i) {
+                if (has_text(tok, ids[i - 1])) {
+                    segment.t1_ms = times[i - 1].t1_ms;
+                    break;
+                }
+            }
+        }
     }
-    s.result_kind = TRANSCRIBE_TIMESTAMPS_NONE;
+    s.result_kind = kind;
     s.has_result  = true;
 }
 
@@ -336,7 +477,9 @@ transcribe_status decode_full_context(transcribe_session &          s,
                                       int                           lang,
                                       std::vector<ggml_backend_t> & backends,
                                       int                           batch_index,
-                                      std::vector<int32_t> &        ids) {
+                                      int64_t                       offset_ms,
+                                      std::vector<int32_t> &        ids,
+                                      std::vector<TokenTime> &      times) {
     auto &             m     = *static_cast<TinyASRModel *>(s.model);
     const auto         start = ggml_time_us();
     std::vector<float> mel;
@@ -398,20 +541,23 @@ transcribe_status decode_full_context(transcribe_session &          s,
         const auto name = "enc.final.b" + std::to_string(batch_index);
         debug::dump_tensor(name.c_str(), output, "encoder");
     }
-    std::vector<int32_t> piece;
-    auto *               callback_session = batch_index < 0 || s.abort_cb ? &s : nullptr;
-    transcribe_status    st;
+    std::vector<int32_t>   piece;
+    std::vector<TokenTime> piece_times;
+    auto *                 callback_session = batch_index < 0 || s.abort_cb ? &s : nullptr;
+    transcribe_status      st;
     if (g.is_zap) {
         st = zap_decode(m.zap_cfg, m.zap_host, ggml_get_data_f32(output), static_cast<int>(output->ne[1]), lang,
-                        callback_session, piece);
+                        callback_session, offset_ms, piece, piece_times);
     } else {
         st = decode(m.weights, ggml_get_data_f32(output), static_cast<int>(output->ne[1]), lang, callback_session,
-                    piece);
+                    offset_ms, piece, piece_times);
     }
     if (st != TRANSCRIBE_OK) {
         return st;
     }
+    clamp_times(piece_times, offset_ms + (static_cast<int64_t>(n_samples) + 8) / 16);
     ids.insert(ids.end(), piece.begin(), piece.end());
+    times.insert(times.end(), piece_times.begin(), piece_times.end());
     s.t_decode_us += ggml_time_us() - decode_start;
     return TRANSCRIBE_OK;
 }
@@ -421,7 +567,8 @@ transcribe_status run_one(transcribe_session &          s,
                           int                           n_samples,
                           const char *                  language,
                           std::vector<ggml_backend_t> & backends,
-                          int                           batch_index) {
+                          int                           batch_index,
+                          transcribe_timestamp_kind     kind) {
     auto & m = *static_cast<TinyASRModel *>(s.model);
     if (!pcm || n_samples <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
@@ -436,11 +583,14 @@ transcribe_status run_one(transcribe_session &          s,
     s.t_mel_us    = 0;
     s.t_encode_us = 0;
     s.t_decode_us = 0;
-    std::vector<int32_t> ids;
-    if (auto st = decode_full_context(s, pcm, n_samples, lang, backends, batch_index, ids); st != TRANSCRIBE_OK) {
+    std::vector<int32_t>   ids;
+    std::vector<TokenTime> times;
+    if (auto st = decode_full_context(s, pcm, n_samples, lang, backends, batch_index, 0, ids, times);
+        st != TRANSCRIBE_OK) {
         return st;
     }
-    populate(s, m.tok, ids, n_samples);
+    populate(s, m.tok, ids, times, n_samples, kind);
+    elide_rows(s, kind);
     return TRANSCRIBE_OK;
 }
 
@@ -493,7 +643,11 @@ std::vector<int> long_form_cut_points(const float * pcm, int n_samples) {
     return cuts;
 }
 
-transcribe_status run_long_offline(transcribe_session & s, const float * pcm, int n_samples, const char * language) {
+transcribe_status run_long_offline(transcribe_session &      s,
+                                   const float *             pcm,
+                                   int                       n_samples,
+                                   const char *              language,
+                                   transcribe_timestamp_kind kind) {
     auto & m = *static_cast<TinyASRModel *>(s.model);
     if (!pcm || n_samples <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
@@ -510,8 +664,9 @@ transcribe_status run_long_offline(transcribe_session & s, const float * pcm, in
     s.t_mel_us    = 0;
     s.t_encode_us = 0;
     s.t_decode_us = 0;
-    std::vector<int32_t> ids;
-    int                  pos = 0;
+    std::vector<int32_t>   ids;
+    std::vector<TokenTime> times;
+    int                    pos = 0;
     for (int cut : cuts) {
         if (cut <= pos) {
             continue;
@@ -519,7 +674,8 @@ transcribe_status run_long_offline(transcribe_session & s, const float * pcm, in
         if (s.poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
         }
-        if (auto st = decode_full_context(s, pcm + pos, cut - pos, lang, m.plan.scheduler_list, -1, ids);
+        if (auto st =
+                decode_full_context(s, pcm + pos, cut - pos, lang, m.plan.scheduler_list, -1, pos / 16, ids, times);
             st != TRANSCRIBE_OK) {
             return st;
         }
@@ -528,7 +684,8 @@ transcribe_status run_long_offline(transcribe_session & s, const float * pcm, in
         s.release_scratch();
         pos = cut;
     }
-    populate(s, m.tok, ids, n_samples);
+    populate(s, m.tok, ids, times, n_samples, kind);
+    elide_rows(s, kind);
     return TRANSCRIBE_OK;
 }
 
@@ -543,9 +700,9 @@ transcribe_status run(transcribe_session *          session,
         if (!pcm) {
             return TRANSCRIBE_ERR_INVALID_ARG;
         }
-        return run_long_offline(*session, pcm, n_samples, params->language);
+        return run_long_offline(*session, pcm, n_samples, params->language, resolve_timestamps(params));
     }
-    return run_one(*session, pcm, n_samples, params->language, m.plan.scheduler_list, -1);
+    return run_one(*session, pcm, n_samples, params->language, m.plan.scheduler_list, -1, resolve_timestamps(params));
 }
 
 transcribe_status run_batch(transcribe_session *          session,
@@ -570,9 +727,10 @@ transcribe_status run_batch(transcribe_session *          session,
             // The serial helper records invalid slots without calling this lambda.
             const int index = static_cast<int>(session->batch_results.size());
             if (count > 16 * k_full_context_max_ms) {
-                return run_long_offline(*session, samples, count, params->language);
+                return run_long_offline(*session, samples, count, params->language, resolve_timestamps(params));
             }
-            return run_one(*session, samples, count, params->language, m.plan.scheduler_list, index);
+            return run_one(*session, samples, count, params->language, m.plan.scheduler_list, index,
+                           resolve_timestamps(params));
         });
     }
     // Independent graphs avoid padding variable lengths through the
@@ -595,9 +753,9 @@ transcribe_status run_batch(transcribe_session *          session,
         auto & backends = worker == 0 ? m.plan.scheduler_list : secondary;
         for (int i = worker; i < n; i += workers) {
             transcribe_session item;
-            item.model                = session->model;
-            item.n_threads            = threads / workers;
-            auto st                   = run_one(item, pcm[i], n_samples[i], params->language, backends, i);
+            item.model     = session->model;
+            item.n_threads = threads / workers;
+            auto st = run_one(item, pcm[i], n_samples[i], params->language, backends, i, resolve_timestamps(params));
             session->batch_results[i] = item.capture_result(st);
         }
     });

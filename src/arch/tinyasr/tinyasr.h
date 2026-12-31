@@ -79,19 +79,21 @@ struct SegmentDetector {
 };
 
 struct StreamState {
-    EncoderGraph         graph;
-    EncoderState         encoder;
-    DecoderState         decoder;
-    ZapStreamState       zap;
-    ZapDecodeState       zap_decoder;
-    float                stem[k_subsample_cache] = {};
-    std::vector<float>   pcm;
-    std::vector<float>   mel;
-    std::vector<int32_t> ids;
-    int                  language  = 0;
-    int64_t              chunks    = 0;
-    int64_t              received  = 0;
-    bool                 zap_final = false;
+    EncoderGraph              graph;
+    EncoderState              encoder;
+    DecoderState              decoder;
+    ZapStreamState            zap;
+    ZapDecodeState            zap_decoder;
+    float                     stem[k_subsample_cache] = {};
+    std::vector<float>        pcm;
+    std::vector<float>        mel;
+    std::vector<int32_t>      ids;
+    std::vector<TokenTime>    times;  // parallel to ids
+    transcribe_timestamp_kind timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
+    int                       language   = 0;
+    int64_t                   chunks     = 0;
+    int64_t                   received   = 0;
+    bool                      zap_final  = false;
 
     // Absolute sample offset of the start of the current streaming segment
     // and the detector block index at that point.
@@ -107,20 +109,34 @@ struct TinyASRSession final : transcribe_session {
     void on_scratch_released() noexcept override { stream.reset(); }
 };
 
-int               language_index(const transcribe_model & model, const char * language);
-transcribe_status compute_graph(transcribe_session & s, const EncoderGraph & g);
+int                       language_index(const transcribe_model & model, const char * language);
+transcribe_status         compute_graph(transcribe_session & s, const EncoderGraph & g);
 // Offline long-form decode: split at pauses into <=30 s pieces, decode each
 // with the full-context graph, concatenate token ids and render once.
-transcribe_status run_long_offline(transcribe_session & s, const float * pcm, int n_samples, const char * language);
-transcribe_status build_graph(transcribe_session &          s,
-                              EncoderGraph &                g,
-                              int                           frames,
-                              int                           language,
-                              std::vector<ggml_backend_t> & backends,
-                              bool                          streaming);
-void populate(transcribe_session & s, const Tokenizer & tok, const std::vector<int32_t> & ids, int64_t n_samples);
+transcribe_status         run_long_offline(transcribe_session &      s,
+                                           const float *             pcm,
+                                           int                       n_samples,
+                                           const char *              language,
+                                           transcribe_timestamp_kind kind);
+transcribe_status         build_graph(transcribe_session &          s,
+                                      EncoderGraph &                g,
+                                      int                           frames,
+                                      int                           language,
+                                      std::vector<ggml_backend_t> & backends,
+                                      bool                          streaming);
+// Rebuild the result rows from all ids decoded so far; times is parallel to ids
+// and n_samples is the audio the result covers. Words are built for WORD and
+// TOKEN, token times set for TOKEN only. NONE has no times but the segment end.
+void                      populate(transcribe_session &           s,
+                                   const Tokenizer &              tok,
+                                   const std::vector<int32_t> &   ids,
+                                   const std::vector<TokenTime> & times,
+                                   int64_t                        n_samples,
+                                   transcribe_timestamp_kind      kind);
+// The granularity a request resolves to (AUTO is the finest: TOKEN).
+transcribe_timestamp_kind resolve_timestamps(const transcribe_run_params * params);
 // Offline long-form cut points (sample offsets, excluding 0 and n_samples).
-std::vector<int>  long_form_cut_points(const float * pcm, int n_samples);
+std::vector<int>          long_form_cut_points(const float * pcm, int n_samples);
 transcribe_status stream_begin(transcribe_session *, const transcribe_run_params *, const transcribe_stream_params *);
 transcribe_status stream_feed(transcribe_session *, const float *, int, transcribe_stream_update *);
 transcribe_status stream_finalize(transcribe_session *, transcribe_stream_update *);

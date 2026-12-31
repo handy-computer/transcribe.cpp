@@ -213,7 +213,11 @@
     ],
     "language_detection": false,
     "translation": false,
-    "timestamps": [],
+    "timestamps": [
+      "segment",
+      "word",
+      "token"
+    ],
     "streaming": true,
     "speaker_diarization": false
   },
@@ -228,7 +232,7 @@
     }
   ],
   "reference_framework": "author_repo_tinyasr",
-  "reference_rationale": "The pinned Hugging Face snapshot's Apache-2.0 train/ PyTorch modules (train/zapformer_v10) implement the exact forward pass for this checkpoint. The separate dkaraush/tinyasr runtime is GPL-3.0 and is not referenced.",
+  "reference_rationale": "The pinned Hugging Face snapshot's Apache-2.0 train/ PyTorch modules (train/zapformer_v10) implement the exact forward pass for this checkpoint. The separate dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is not referenced and no code is copied from it.",
   "architecture_pattern": "encoder-transducer",
   "known_risks": [
     "zapformer architecture; pinned upstream train/zapformer_v10 modules are the canonical Apache-2.0 reference.",
@@ -238,9 +242,9 @@
     "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
     "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
     "Checkpoint includes lang_dec.weight (per-language decoder vector, TZF4); add its row to decoder output before the joiner.",
-    "Timestamps/word alignment, EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1; the ASR runtime exposes transcript tokens/text only.",
+    "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
     "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
-    "The GPL-3.0 dkaraush/tinyasr runtime is NOT used as a code reference; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
+    "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [
     {

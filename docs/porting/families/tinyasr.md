@@ -39,8 +39,9 @@ give identical transcripts (4,746/4,746). Nothing has been published.
     `nl-sv-no-da-is-af`, `tg`, `th-lo`, `tk`, `tt-ba`, `vi`, `yue`. All 26
     have a TDT duration head and `lang_dec`, no LSTM, and `chunk=16`.
 - License: HF repository (`train/` code + checkpoints/weights) is Apache-2.0.
-  The separate GPL-3.0 [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)
-  runtime is **not** used as a code reference. The porting work adapts the
+  The separate [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) runtime
+  (Apache-2.0 since 2026-12-29, GPL-3.0 before) is **not** used as a code
+  reference and no code is copied from it. The porting work adapts the
   Apache-2.0 HF `train/` PyTorch modules and the in-repo PR #350 en-ru-uk
   Zipformer slice with credit (below).
 
@@ -82,7 +83,7 @@ give identical transcripts (4,746/4,746). Nothing has been published.
 - Bridge validation: the canonical and instrumented references are the same
   pinned HF PyTorch modules (the adapter only assembles them and adds
   inference-only shims), so no separate bridge implementation is needed. The
-  separately packaged GPL-3.0 runtime uses compressed weights, beam search and
+  separately packaged runtime uses compressed weights, beam search and
   a different search policy, so its published numbers are not used as the
   accuracy gate; the `en-ru-uk` checkpoint SHA-256 matches PR #350's pinned
   manifest and the generalized adapter reproduces PR #350's probe naming
@@ -323,7 +324,7 @@ The old F32-master WER/CER numbers were measured from the float32 safetensors
 GGUFs on the same full-split manifests. `zh` and `ja` are unchanged because
 their tensors are byte-identical (see the 10-pack identity check). The published
 column is the upstream README table (INT4 runtime, beam=4, 400 clips), recorded
-for comparison only (the GPL runtime and its beam search are not our gate).
+for comparison only (that runtime and its beam search are not our gate).
 
 Quantized GGUFs made with `transcribe-quantize` from the INT4-derived F32
 files, same splits, C++ batch 1, CPU threads=1 (sizes are `en-ru-uk`; F32 is
@@ -358,12 +359,12 @@ decision, `Status` is the observed Stage 4 outcome.
 | Streaming | Cached first pass, both architectures | `validate.py all` streaming cases (38 cases, one per variant, manifest `dump_args: ["--streaming"]` + `cpp_args: ["--stream-chunk-ms", "80"]`); CLI `--stream-chunk-ms 80` | Exact streaming reference text and cache probes | MUST PASS | **PASS** — 38/38 streaming cases exact transcripts and tensor suites; Zipformer `stream.{0,1}.{embed_cache,key,final}` and Zapformer `stream.{0,1}.{key,final}` within finalized tolerances (evidence: local integration logs, not committed; Zapformer sliding-window semantics in `forward-map-zapformer.md` §4). |
 | Batch (offline) | Multiple workers/items | `uv run scripts/batch_parity.py --model models/<variant>/<variant>-F32.gguf --list <wav-list.txt> --batch-sizes 2,4 --backend cpu` | Byte-identical transcripts and stable CPU encoder outputs | MUST PASS | **PASS** — `tinyasr-en-es-it-pt` (Zipformer RNN-T) and `tinyasr-nl-sv-no-da-is-af` (Zapformer), F32, 4 varied FLEURS clips each: batch sizes 2 and 4 byte-identical to serial (`PARITY OK`); `enc.final` single-shot vs batch `enc.final.b{0..3}` bit-exact on all 4 clips for both models (local validation artifacts, not committed). `run_batch()` uses independent graphs (≤2 parallel workers) with a serial fallback. |
 | Language hint mapping | Row selection + lang_embed/lang_dec | `validate.py all` manifests with explicit tags and CLI spot checks (`--language zh`, `ar-EG`, `uz-Cyrl`, `ja-Kana`, `hy`, etc.) | Correct row mask/transcript per hint; default row 0 | MUST PASS | **PASS** — 98 explicit full-context cases cover every configured language row except `si`/`sq` (no FLEURS configs; 92 distinct explicit tags), including script/regional rows (`ja-Hira`/`ja-Kana`, `zh-Hans`/`zh-Hant`, `hi-Deva`/`mr-Deva`, `sr_latn`, Arabic regional rows, `uz-Latn`/`uz-Cyrl`/`uz-Latin-Russian`); CLI spot checks verify base aliases (e.g. `zh`, `hy`, `no`, `ar-EG`, `uz-Cyrl`) resolve to the first matching row; exact transcripts/tensors in local integration logs; catalogue in local reference transcripts (not committed). |
-| Timestamps | Token/word timing from TDT durations | — | Deferred; durations decoded internally but not exposed/validated | OUT OF SCOPE — deferred to stretch after core v1; would need timestamp output implemented and validated | ACCEPTED GAP — TDT duration logits drive frame advancement internally, but capabilities expose `timestamps=false`/`word_timestamps=false`; no timestamp output is produced or validated. |
+| Timestamps | Segment, word and token times from greedy emission frames (see [Timestamps](#timestamps)) | `ctest -R tinyasr` with `TRANSCRIBE_TINYASR_GGUF` (`tinyasr_e2e_smoke`); CLI `--timestamps word` | Ordered times inside the audio; words cover the text; offline, batch, long-form and streaming | Added after core v1 | **PASS** — token start and duration equal the PyTorch reference greedy search (after the audio-end clamp) on every manifest case of all 38 packs, 99 offline and 38 streaming. One streaming case (`my`, 21.6 s) passes the 20 s segment minimum, so it lacks a trailing EOU the unsegmented reference emits; its other 79 tokens match. The times are not forced alignment and their accuracy against an aligner has not been measured (local validation artifacts, not committed). |
 | EOU head | End-of-utterance head (`en-ru-uk`, `en-es-it-pt`) | — | Deferred; optional `eou_head` weights not loaded in v1 | OUT OF SCOPE — deferred until validated; needs optional head loading/validation | ACCEPTED GAP — the released `en-ru-uk.tzf.gz` and `en-es-it-pt.tzf.gz` contain `eou_head.*` tensors (11 each); the converter and reference adapter deliberately drop them explicitly (`dropped_unsupported`); `eou_head.dequantized.safetensors` files are also present upstream. Not loaded or validated in v1. |
 | `tinylid` | Spoken language identification | — | Separate LANGID role/family deliverable | OUT OF SCOPE — separate model, see [docs/langid.md](../../langid.md) | SKIP — not exposed by this ASR runtime; separate LANGID role/model deliverable. |
 | `tinypar` | Paragraph segmentation | — | Separate paragraph model deliverable | OUT OF SCOPE — separate model | SKIP — not exposed by this ASR runtime; separate paragraph model deliverable. |
 | Translation / diarization / language detection | — | — | Not supported by ASR packs | OUT OF SCOPE — capability absent | SKIP — not exposed by runtime; model capability flags are false and the loader rejects translate/language-detect/diarization capabilities. |
-| Native INT4 `.tzf.gz` runtime | - | - | Released INT4 weights are the GGUF source, expanded to F32 GGUF; the GPL-3.0 runtime is not used | OUT OF SCOPE - runtime-specific format; converter reads the container and emits GGUF | **DONE for conversion** — `scripts/lib/tinyasr_tzf.py` reads TZF3–TZF7 and expands to training-layout float32 (converter + reference); the C++ runtime consumes F32 GGUF (standard GGUF quants), not `.tzf.gz` directly. |
+| Native INT4 `.tzf.gz` runtime | - | - | Released INT4 weights are the GGUF source, expanded to F32 GGUF; the dkaraush/tinyasr runtime is not used | OUT OF SCOPE - runtime-specific format; converter reads the container and emits GGUF | **DONE for conversion** — `scripts/lib/tinyasr_tzf.py` reads TZF3–TZF7 and expands to training-layout float32 (converter + reference); the C++ runtime consumes F32 GGUF (standard GGUF quants), not `.tzf.gz` directly. |
 
 Acceptance dataset: LibriSpeech test-clean is not applicable to most packs;
 the oracle uses targeted sample cases (FLEURS validation clips and repo
@@ -377,21 +378,52 @@ bounded 128-utterance Q8_0/Q4_K_M spot-check on `ru` (run on the earlier
 float32-checkpoint GGUFs) are recorded in local WER artifacts (not committed); full-split WER sweeps for the remaining packs and
 publication benchmarks/ship docs remain future work.
 
+## Timestamps
+
+`max_timestamp_kind` is `TOKEN`, and `AUTO` resolves to it.
+
+- **Source.** Both architectures emit 40 ms encoder frames. A token starts at
+  the frame where greedy search emitted it and lasts for its predicted
+  duration (0 to 4 frames, so it can have zero length). The three RNN-T packs
+  without a duration head (`en-es-it-pt`, `en-fa`, `en-km`) give each token
+  one frame, so tokens emitted on the same frame overlap.
+- **Accuracy.** These are greedy emission frames, not forced alignment, and a
+  token is usually placed later than the sound it spells. On four clips
+  (`jfk`, `fleurs-en`, `fleurs-ru`, `uk-short`, `en-ru-uk` F32) the first
+  word started 0.1 to 0.5 s after the speech onset. No offset is applied, and
+  no comparison with an aligner has been made.
+- **Words.** A word starts at the SentencePiece marker. Each Han or kana piece
+  is its own word, and Latin text or digits that follow one start a new word.
+  Other scripts written without spaces (for example Thai, Lao, Khmer and
+  Burmese) get coarse words that can cover a whole phrase.
+- **Segments.** A result has one segment spanning its first to last text
+  token, long-form audio included. Times count from the start of the audio,
+  across long-form pieces and stream segment resets.
+- **Coarser requests.** Offline and batch results drop the rows finer than the
+  request: `WORD` has no token table; `SEGMENT` and `NONE` have no word or
+  token table. A stream keeps its token rows at every granularity, because
+  commitment is counted in tokens; their times are zero unless `TOKEN` was
+  requested.
+- **Streaming.** Words are rebuilt as tokens arrive and are reported committed
+  only at finalize. Token times do not change once published.
+
 ## Notes
 
 - **Provenance / credit:** canonical semantics and weights come from
   Apache-2.0 `TelegramMessenger/TinyASR` @ `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`
-  (`train/` only; the GPL-3.0 `dkaraush/tinyasr` runtime was not read or
-  copied). The Zipformer assembly, language masking, greedy TDT/RNN-T search,
-  probe naming and converter/fixture/quant-policy slices extend
+  (`train/` only; the `dkaraush/tinyasr` runtime was not read or
+  copied). This port builds on
   [PR #350](https://github.com/handy-computer/transcribe.cpp/pull/350) by
   `vitarg` (`Add TinyASR en-ru-uk support on CPU`, head
-  `530b7e65b4c01c7473a102f1443cc8de65075206`, an AI-written draft that
-  explicitly invites takeover). The en-ru-uk weight SHA-256 matches the PR
-  manifest. The reference revision and adapter were then generalized to both
-  architectures and all 38 packs; PR #350's en-ru-uk-only hardcoding is not
-  retained. Credit also belongs to the canonical HF recipe authors and to the
-  in-tree GigaAM Zapformer encoder as a structural ggml reference (MIT).
+  `530b7e65b4c01c7473a102f1443cc8de65075206`), which brought TinyASR
+  `en-ru-uk` to transcribe.cpp first. The Zipformer encoder, the frontend and
+  fbank changes, the model and streaming code, language masking, greedy
+  TDT/RNN-T search, probe naming and the converter, fixture and quant-policy
+  slices derive from that work. The en-ru-uk weight SHA-256 matches its
+  manifest. The reference revision, adapter and runtime were then generalized
+  to both architectures and all 38 packs. Credit also belongs to the authors
+  of the canonical HF recipes and to the in-tree GigaAM Zapformer encoder as a
+  structural ggml reference (MIT).
 - **AI disclosure:** intake, reference adapter, oracle dumps, converter, C++
   runtime/tests, fixtures, docs and validation logs were produced with AI
   coding-agent assistance. Human review and maintainer sign-off are still
@@ -425,7 +457,7 @@ publication benchmarks/ship docs remain future work.
   upstream README uses VAD, so segmentation is required, not a porting
   artifact. Long-form state is discarded between utterances; a
   long run does not alter a following short run. Cancellation is supported on
-  both paths; timestamps are not (`TRANSCRIBE_TIMESTAMPS_NONE`).
+  both paths.
 - **Long-form accuracy (measured):** concatenated FLEURS test items (4 items
   per model, 18 long clips per item) against the item reference, held out from
   the pause-detector tuning (tuned on other FLEURS clips), INT4-derived GGUFs.
@@ -460,7 +492,7 @@ publication benchmarks/ship docs remain future work.
   frames); Zipformer streaming uses its causal cached stem window
   `2*chunk+13` mel frames with chunk sizes 16/32 per pack, and finalization
   adds 1 s of silence in both.
-- **Deferred capabilities:** timestamps, EOU head (`en-ru-uk`,
+- **Deferred capabilities:** EOU head (`en-ru-uk`,
   `en-es-it-pt`), `tinylid`, `tinypar`, translation/diarization/language
   detection, and native `.tzf.gz` are out of scope for v1 (see table). Local
   quant matrix, representative GB10 CPU benchmarks and bounded 128-utterance

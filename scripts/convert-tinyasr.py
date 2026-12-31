@@ -725,8 +725,8 @@ def write_metadata(writer, pack: str, variant: str, plan: dict) -> list[str]:
     writer.add_string("stt.tinyasr.weight_source_sha256", plan["tzf_sha256"])
     writer.add_string("stt.tinyasr.weight_source_file", plan["tzf_model_name"])
     writer.add_bool("stt.capability.streaming", True)
-    writer.add_bool("stt.capability.timestamps", False)
-    writer.add_bool("stt.capability.word_timestamps", False)
+    writer.add_bool("stt.capability.timestamps", True)
+    writer.add_bool("stt.capability.word_timestamps", True)
 
     # Lhotse Fbank(FbankConfig(num_mel_bins=80)) defaults, both arch datamodules.
     frontend = (

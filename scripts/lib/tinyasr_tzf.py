@@ -6,8 +6,8 @@ The container (TZF3..TZF7: config map, text config strings, quantized/float32
 tensors, tokenizer pieces) and the training-layout transform (Zapformer stack
 projection unfolding, scalar parameter shape restoration, unused vocabulary
 block removal) follow the Apache-2.0 ``TelegramMessenger/TinyASR`` snapshot
-``train/model_io.py`` and ``train/dequantize.py --training-layout``.  The
-GPL-3.0 ``dkaraush/tinyasr`` runtime is not used.
+``train/model_io.py`` and ``train/dequantize.py --training-layout``.  No code
+is taken from the ``dkaraush/tinyasr`` runtime.
 """
 
 from __future__ import annotations

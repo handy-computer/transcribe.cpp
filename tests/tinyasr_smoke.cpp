@@ -50,7 +50,7 @@ int main() {
     CHECK(transcribe_model_get_capabilities(model, &caps) == TRANSCRIBE_OK);
     CHECK(caps.native_sample_rate == 16000);
     CHECK(caps.max_audio_ms == 0);  // long offline audio is cut into <=30 s full-context segments
-    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_NONE);
+    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_TOKEN);
     CHECK(!caps.supports_translate && caps.supports_streaming && !caps.supports_language_detect);
     CHECK(transcribe_model_supports(model, TRANSCRIBE_FEATURE_LONG_FORM));
     CHECK(transcribe_model_supports(model, TRANSCRIBE_FEATURE_CANCELLATION));

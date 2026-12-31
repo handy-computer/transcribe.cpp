@@ -6,7 +6,7 @@ in the pinned Apache-2.0 `TelegramMessenger/TinyASR` snapshot
 `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`). Canonical semantics are
 `train/zapformer_v10/{model.py,zapformer.py,zapformer_modules.py,zap_subsampling.py,decoder.py,joiner.py,scaling.py,export_tzf_zapformer.py}`.
 Structural ggml patterns come from the in-tree GigaAM Zapformer encoder and
-PR #350; no GPL runtime code was used.
+PR #350 by `vitarg`; no `dkaraush/tinyasr` runtime code was used.
 
 Notation: PyTorch tensors are `[T, B, C]` in the encoder, `[B, T]` in the
 subsampler; `T` is frames, `C` channels. `ds = downsampling_factor[stack]`.

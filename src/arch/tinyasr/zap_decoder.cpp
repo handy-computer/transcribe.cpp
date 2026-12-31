@@ -271,14 +271,15 @@ void zap_decode_state_init(const ZapConfig & cfg, int lang, ZapDecodeState & st)
     (void) lang;
 }
 
-transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
-                                   const ZapHostWeights & hw,
-                                   const float *          encoded,
-                                   int                    frames,
-                                   int                    lang,
-                                   transcribe_session *   session,
-                                   ZapDecodeState &       st,
-                                   std::vector<int32_t> & ids) {
+transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
+                                   const ZapHostWeights &   hw,
+                                   const float *            encoded,
+                                   int                      frames,
+                                   int                      lang,
+                                   transcribe_session *     session,
+                                   ZapDecodeState &         st,
+                                   std::vector<int32_t> &   ids,
+                                   std::vector<TokenTime> & times) {
     if (!st.started) {
         predictor_step(hw, lang, st);
         st.started = true;
@@ -350,6 +351,8 @@ transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
             }
         }
         if (best_id != cfg.blank) {
+            const int64_t t0 = st.time_ms + static_cast<int64_t>(frame) * k_frame_ms;
+            times.push_back({ t0, t0 + static_cast<int64_t>(step) * k_frame_ms });
             ids.push_back(best_id);
             for (int i = 0; i + 1 < hw.context; ++i) {
                 st.window[i] = st.window[i + 1];
@@ -366,20 +369,25 @@ transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
         }
     }
     st.skip = frame - frames;
+    st.time_ms += static_cast<int64_t>(frames) * k_frame_ms;
     return TRANSCRIBE_OK;
 }
 
-transcribe_status zap_decode(const ZapConfig &      cfg,
-                             const ZapHostWeights & hw,
-                             const float *          encoded,
-                             int                    frames,
-                             int                    lang,
-                             transcribe_session *   session,
-                             std::vector<int32_t> & ids) {
+transcribe_status zap_decode(const ZapConfig &        cfg,
+                             const ZapHostWeights &   hw,
+                             const float *            encoded,
+                             int                      frames,
+                             int                      lang,
+                             transcribe_session *     session,
+                             int64_t                  offset_ms,
+                             std::vector<int32_t> &   ids,
+                             std::vector<TokenTime> & times) {
     ids.clear();
+    times.clear();
     ZapDecodeState st;
     zap_decode_state_init(cfg, lang, st);
-    return zap_decode_chunk(cfg, hw, encoded, frames, lang, session, st, ids);
+    st.time_ms = offset_ms;
+    return zap_decode_chunk(cfg, hw, encoded, frames, lang, session, st, ids, times);
 }
 
 std::string zap_render(const Tokenizer & tokenizer, const std::vector<int32_t> & ids) {

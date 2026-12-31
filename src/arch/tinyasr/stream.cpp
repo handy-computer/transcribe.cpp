@@ -150,7 +150,7 @@ transcribe_status step(TinyASRSession & s) {
     const auto decode_start = ggml_time_us();
     s.t_encode_us += decode_start - encode_start;
     auto st = decode_chunk(m.weights, ggml_get_data_f32(g.output), config.chunk / 2, state.language, &s, state.decoder,
-                           state.ids);
+                           state.ids, state.times);
     s.t_decode_us += ggml_time_us() - decode_start;
     if (st != TRANSCRIBE_OK) {
         return st;
@@ -233,7 +233,7 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     }
     const int t_out = (chunk + cfg.out_ds - 1) / cfg.out_ds;
     auto      dst   = zap_decode_chunk(cfg, m.zap_host, ggml_get_data_f32(g.output), t_out, state.language, &s,
-                                       state.zap_decoder, state.ids);
+                                       state.zap_decoder, state.ids, state.times);
     s.t_decode_us += ggml_time_us() - decode_start;
     if (dst != TRANSCRIBE_OK) {
         return dst;
@@ -279,9 +279,14 @@ transcribe_status process_zap_segment(TinyASRSession &           s,
         final ? state.received : std::min<int64_t>(state.received, state.committed_base + state.chunks * stride_ms);
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
+    if (final) {
+        clamp_times(state.times, (state.received + 8) / 16);
+    }
     if (state.ids.size() != before || final) {
-        populate(s, m.tok, state.ids, committed);
+        populate(s, m.tok, state.ids, state.times, committed, state.timestamps);
         s.n_committed_tokens   = static_cast<int>(s.tokens.size());
+        // The last word can still grow until the segment is final.
+        s.n_committed_words    = final ? static_cast<int>(s.words.size()) : 0;
         s.n_committed_segments = final ? static_cast<int>(s.segments.size()) : 0;
         ++s.stream_revision;
     }
@@ -335,8 +340,10 @@ transcribe_status process_zip_segment(TinyASRSession &           s,
                     // A feed can span multiple chunks. Keep completed chunks
                     // readable, without advancing the last successful commit.
                     state.ids.resize(completed);
+                    state.times.resize(completed);
+                    clamp_times(state.times, (state.received + 8) / 16);
                     const auto end = std::min(state.received, state.committed_base + state.chunks * stride);
-                    populate(s, m.tok, state.ids, end);
+                    populate(s, m.tok, state.ids, state.times, end, state.timestamps);
                     s.stream_tentative_text = s.full_text.substr(s.stream_raw_tentative_start_bytes);
                 }
                 return st;
@@ -347,9 +354,14 @@ transcribe_status process_zip_segment(TinyASRSession &           s,
     const int64_t committed     = final ? state.received : state.committed_base + state.chunks * stride;
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
+    if (final) {
+        clamp_times(state.times, (state.received + 8) / 16);
+    }
     if (state.ids.size() != before || final) {
-        populate(s, m.tok, state.ids, committed);
+        populate(s, m.tok, state.ids, state.times, committed, state.timestamps);
         s.n_committed_tokens   = static_cast<int>(s.tokens.size());
+        // The last word can still grow until the segment is final.
+        s.n_committed_words    = final ? static_cast<int>(s.words.size()) : 0;
         s.n_committed_segments = final ? static_cast<int>(s.segments.size()) : 0;
         ++s.stream_revision;
     }
@@ -389,17 +401,20 @@ void reset_segment(TinyASRSession & s) {
     // The segment just finished was published as final; the session is still
     // streaming and its one result segment keeps growing, so uncommit it.
     s.n_committed_segments      = 0;
+    s.n_committed_words         = 0;
     state.detector.quiet_blocks = 0;
     // Block history stays: pause detection across segments uses the same
     // 10 s floor and 2 s peak context as within a segment.
     if (m.is_zap) {
         zap_stream_state_init(m.weights, m.zap_cfg, state.zap);
         zap_decode_state_init(m.zap_cfg, state.language, state.zap_decoder);
+        state.zap_decoder.time_ms      = state.committed_base / 16;
         state.zap_decoder.dumped_probe = true;
         return;
     }
     state.encoder              = EncoderState{};
     state.decoder              = DecoderState{};
+    state.decoder.time_ms      = state.committed_base / 16;
     state.decoder.dumped_probe = true;
     std::fill(std::begin(state.stem), std::end(state.stem), 0.0f);
 }
@@ -461,7 +476,8 @@ transcribe_status stream_begin(transcribe_session *          session,
     s.stream     = std::make_unique<StreamState>();
     auto & state = *s.stream;
     state.pcm.reserve(static_cast<size_t>(stream_window(m.config) + hop));
-    state.language = language;
+    state.language   = language;
+    state.timestamps = resolve_timestamps(params);
     if (m.is_zap) {
         zap_stream_state_init(m.weights, m.zap_cfg, state.zap);
         zap_decode_state_init(m.zap_cfg, state.language, state.zap_decoder);

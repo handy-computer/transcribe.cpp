@@ -1,5 +1,6 @@
 #pragma once
 
+#include "decoder.h"
 #include "transcribe.h"
 #include "zap_meta.h"
 
@@ -21,12 +22,13 @@ constexpr int k_zap_decoder_dim = 512;
 constexpr int k_zap_max_context = 16;
 
 struct ZapDecodeState {
-    int   window[k_zap_max_context] = {};
-    float dec_out[512]              = {};
-    float dec_proj[512]             = {};
-    int   skip                      = 0;
-    bool  started                   = false;
-    bool  dumped_probe              = false;
+    int64_t time_ms                   = 0;  // audio time of the next chunk's first frame
+    int     window[k_zap_max_context] = {};
+    float   dec_out[512]              = {};
+    float   dec_proj[512]             = {};
+    int     skip                      = 0;
+    bool    started                   = false;
+    bool    dumped_probe              = false;
 };
 
 struct ZapHostWeights {
@@ -66,22 +68,25 @@ transcribe_status zap_prepare_decoder(const Weights &   w,
 
 void zap_decode_state_init(const ZapConfig & cfg, int lang, ZapDecodeState & st);
 
-transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
-                                   const ZapHostWeights & hw,
-                                   const float *          encoded,
-                                   int                    frames,
-                                   int                    lang,
-                                   transcribe_session *   session,
-                                   ZapDecodeState &       st,
-                                   std::vector<int32_t> & ids);
+transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
+                                   const ZapHostWeights &   hw,
+                                   const float *            encoded,
+                                   int                      frames,
+                                   int                      lang,
+                                   transcribe_session *     session,
+                                   ZapDecodeState &         st,
+                                   std::vector<int32_t> &   ids,
+                                   std::vector<TokenTime> & times);
 
-transcribe_status zap_decode(const ZapConfig &      cfg,
-                             const ZapHostWeights & hw,
-                             const float *          encoded,
-                             int                    frames,
-                             int                    lang,
-                             transcribe_session *   session,
-                             std::vector<int32_t> & ids);
+transcribe_status zap_decode(const ZapConfig &        cfg,
+                             const ZapHostWeights &   hw,
+                             const float *            encoded,
+                             int                      frames,
+                             int                      lang,
+                             transcribe_session *     session,
+                             int64_t                  offset_ms,
+                             std::vector<int32_t> &   ids,
+                             std::vector<TokenTime> & times);
 
 std::string zap_render(const Tokenizer & tokenizer, const std::vector<int32_t> & ids);
 

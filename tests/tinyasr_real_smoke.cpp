@@ -56,7 +56,7 @@ int main() {
     CHECK(caps.native_sample_rate == 16000 && caps.max_audio_ms == 0);
     CHECK(!caps.supports_translate && !caps.supports_language_detect && caps.supports_streaming);
     CHECK(transcribe_model_supports(model, TRANSCRIBE_FEATURE_LONG_FORM));
-    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_NONE);
+    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_TOKEN);
     CHECK(caps.n_languages == 3 && caps.languages && std::strcmp(caps.languages[0], "en") == 0 &&
           std::strcmp(caps.languages[1], "ru") == 0 && std::strcmp(caps.languages[2], "uk") == 0);
 

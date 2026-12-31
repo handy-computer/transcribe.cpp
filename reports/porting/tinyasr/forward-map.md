@@ -10,7 +10,7 @@ and `train/support/v5tok.py`; the inference-only probe adapter is
 `src/arch/tinyasr/{frontend,encoder,decoder,weights,stream,model}.cpp`.
 The Zipformer assembly, greedy search and probe names extend
 [transcribe.cpp PR #350](https://github.com/handy-computer/transcribe.cpp/pull/350)
-by `vitarg` with credit; no GPL-3.0 `dkaraush/tinyasr` code was used. For the
+by `vitarg` with credit; no `dkaraush/tinyasr` code was used. For the
 26 Zapformer packs see [`forward-map-zapformer.md`](forward-map-zapformer.md).
 
 Notation: PyTorch tensors are `[T, B, C]` in the encoder and `[B, T]` in the
@@ -218,8 +218,8 @@ optional `decoder.lstm.weight_ih_l0`, `weight_hh_l0`, `bias_ih_l0`,
   requires a CPU primary backend and rejects GPU primaries with
   `TRANSCRIBE_ERR_BACKEND`. Offline full-context is bounded at 35 s
   (`max_audio_ms=35000`, 1750 subsampled frames) to bound quadratic attention
-  scratch. Capabilities: streaming=true, timestamps=false, cancellation
-  supported.
+  scratch. Capabilities: streaming=true, token/word/segment timestamps from the
+  emission frames, cancellation supported.
 - Quant policy (`tools/transcribe-quantize/policy.cpp`,
   `scripts/lib/gguf_common.py::reference_dtype_for`,
   `scripts/lib/test_quant_policy_sync.py`): actual conv kernels

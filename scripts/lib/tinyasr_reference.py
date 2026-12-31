@@ -646,8 +646,12 @@ class TinyASRModel(nn.Module):
 
     @torch.inference_mode()
     def decode(
-        self, encoded: torch.Tensor, language: str | None = None, dump=None
+        self, encoded: torch.Tensor, language: str | None = None, dump=None,
+        emissions: list | None = None,
     ) -> tuple[str, list[int]]:
+        """Greedy search. ``emissions``, when given, receives one
+        ``(frame, duration)`` per token; duration is None for packs without a
+        duration head."""
         row = self.language_row(language)
         allowed = self.allowed_mask(row, device=encoded.device)
         blank = self.blank
@@ -699,6 +703,8 @@ class TinyASRModel(nn.Module):
                     advance = 1 + durations[0, 1:].argmax().item()
                 else:
                     advance = durations.argmax().item()
+                    if emissions is not None:
+                        emissions.append((frame, advance))
                     history.append(token)
                     prediction = None
                     repeats += 1
@@ -712,6 +718,8 @@ class TinyASRModel(nn.Module):
                     frame += 1
                     repeats = 0
                 else:
+                    if emissions is not None:
+                        emissions.append((frame, None))
                     history.append(token)
                     prediction = None
                     repeats += 1
