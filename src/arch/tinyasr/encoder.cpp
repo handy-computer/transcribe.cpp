@@ -5,6 +5,7 @@
 #include "conformer/conformer.h"
 #include "ggml-backend.h"
 #include "ggml.h"
+#include "read_batch.h"
 #include "transcribe-debug.h"
 
 #include <algorithm>
@@ -343,12 +344,14 @@ void set_encoder_inputs(const EncoderInputs & inputs, const Config & config, con
 
 void get_encoder_state(const EncoderInputs & inputs, const Config & config, EncoderState & state) {
     state.cache.resize(inputs.cache.size());
+    ReadBatch reads;
     for (size_t i = 0; i < inputs.cache.size(); ++i) {
         const auto & cache = inputs.cache[i];
         const size_t bytes = ggml_nbytes(cache.previous);
         state.cache[i].resize(bytes / sizeof(float));
-        ggml_backend_tensor_get(cache.joined, state.cache[i].data(), ggml_nbytes(cache.joined) - bytes, bytes);
+        reads.add(cache.joined, state.cache[i].data(), ggml_nbytes(cache.joined) - bytes, bytes);
     }
+    reads.run();
     state.left = std::min(state.left + config.chunk, config.left_context);
 }
 

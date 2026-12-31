@@ -8,6 +8,7 @@
 #include "conformer/conformer.h"
 #include "ggml-backend.h"
 #include "ggml.h"
+#include "read_batch.h"
 #include "transcribe-debug.h"
 
 #include <algorithm>
@@ -958,22 +959,24 @@ void zap_fill_stream_inputs(const ZapStreamGraph & g,
 }
 
 void zap_read_stream_outputs(const ZapStreamGraph & g, const ZapConfig & cfg, ZapStreamState & st) {
-    int idx = 0;
+    ReadBatch reads;
+    int       idx = 0;
     for (int s = 0; s < cfg.n_stacks; ++s) {
         const auto & stg = cfg.stacks[static_cast<size_t>(s)];
         for (int l = 0; l < stg.layers; ++l, ++idx) {
             const auto & c  = g.stacks[s].layers[static_cast<size_t>(l)];
             auto &       cs = st.layers[static_cast<size_t>(idx)];
-            ggml_backend_tensor_get(c.key_out, cs.key.data(), 0, cs.key.size() * sizeof(float));
-            ggml_backend_tensor_get(c.val_out, cs.value.data(), 0, cs.value.size() * sizeof(float));
-            ggml_backend_tensor_get(c.norm_out, &cs.norm_stats, 0, sizeof(float));
-            ggml_backend_tensor_get(c.attn_sum_out, cs.attn_sum.data(), 0, cs.attn_sum.size() * sizeof(float));
+            reads.add(c.key_out, cs.key.data(), 0, cs.key.size() * sizeof(float));
+            reads.add(c.val_out, cs.value.data(), 0, cs.value.size() * sizeof(float));
+            reads.add(c.norm_out, &cs.norm_stats, 0, sizeof(float));
+            reads.add(c.attn_sum_out, cs.attn_sum.data(), 0, cs.attn_sum.size() * sizeof(float));
             if (c.conv_out != nullptr) {
-                ggml_backend_tensor_get(c.conv_out, cs.conv.data(), 0, cs.conv.size() * sizeof(float));
-                ggml_backend_tensor_get(c.conv_sum_out, cs.conv_sum.data(), 0, cs.conv_sum.size() * sizeof(float));
+                reads.add(c.conv_out, cs.conv.data(), 0, cs.conv.size() * sizeof(float));
+                reads.add(c.conv_sum_out, cs.conv_sum.data(), 0, cs.conv_sum.size() * sizeof(float));
             }
         }
     }
+    reads.run();
 }
 
 }  // namespace transcribe::tinyasr
