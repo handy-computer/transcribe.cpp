@@ -48,7 +48,7 @@ at the end cover the Zipformer/Zapformer split.
 | Word/token timestamps | predicted token frames converted at 40 ms | 40 ms token/word spans in `populate_result`; `max_timestamp_kind=TOKEN` | Word and token timestamps |
 | Streaming | live `Session` and chunked `Transcription` | Cached chunkwise feed/finalize for both encoders (`supports_streaming=true`) | Streaming |
 | Translate / EOU / VAD / diarization | translate false; optional EOU head, Silero VAD, tinypar separate | not implemented; family invariants false | Translate / End-of-turn / Silero VAD |
-| Batch | `Model::search` per clip | `run_batch` currently dispatches serial fallback (see Stage 4 blocker in family note) | Batch (offline) |
+| Batch | `Model::search` per clip | `run_batch` runs a pool of independent CPU workers; other backends use the serial loop | Batch (offline) |
 
 ## Deviations From Closest Analog
 
