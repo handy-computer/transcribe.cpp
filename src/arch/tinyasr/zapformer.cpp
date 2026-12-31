@@ -124,10 +124,6 @@ struct ZapBuilder {
         return ggml_scale(ctx, ggml_rms_norm(ctx, x, eps2), scale);
     }
 
-    ggml_tensor * repeat_2d(ggml_tensor * v, int64_t channels, int64_t frames) {
-        return ggml_repeat_4d(ctx, v, channels, frames, 1, 1);
-    }
-
     ggml_tensor * lower_tri(int64_t n) {
         std::vector<float> values(static_cast<size_t>(n * n), 0.0f);
         for (int64_t i = 0; i < n; ++i) {
@@ -159,8 +155,8 @@ struct ZapBuilder {
     ggml_tensor * weighted_mean(ggml_tensor * x, const std::string & prefix, const Stack & st) {
         const int64_t channels = x->ne[0];
         auto          weights  = constant2d(channels, 1, host(prefix + ".weighted_mean.weights"));
-        auto          mean     = ggml_mul(ctx, running_sum(x, st), repeat_2d(weights, channels, st.frames));
-        return ggml_mul(ctx, mean, repeat_2d(st.inv, channels, st.frames));
+        auto          mean     = ggml_mul(ctx, running_sum(x, st), weights);
+        return ggml_mul(ctx, mean, st.inv);
     }
 
     ggml_tensor * causal_seq_norm(ggml_tensor * x, const std::string & prefix, const Stack & st) {
@@ -177,7 +173,7 @@ struct ZapBuilder {
         auto ratio    = ggml_div(ctx, lengths, run);
         auto mult     = ggml_scale_bias(ctx, ggml_sqrt(ctx, ratio), scale, offset);
         auto mult_row = ggml_reshape_2d(ctx, mult, 1, st.frames);
-        return ggml_mul(ctx, x, repeat_2d(mult_row, st.dim, st.frames));
+        return ggml_mul(ctx, x, mult_row);
     }
 
     ggml_tensor * conv2d(ggml_tensor * x, const std::string & prefix, int sW, int sH, int pW, int pH) {
@@ -275,6 +271,24 @@ struct ZapBuilder {
         return basis;
     }
 
+    // Split `width` channels per head, starting at channel `first`, out of a
+    // [channels, frames] matrix: [width, frames, heads].
+    ggml_tensor * split_heads(ggml_tensor * x, int64_t first, int64_t width, int64_t heads) {
+        auto view = ggml_view_3d(ctx, x, width, heads, x->ne[1], static_cast<size_t>(width) * x->nb[0], x->nb[1],
+                                 static_cast<size_t>(first) * x->nb[0]);
+        return ggml_cont(ctx, ggml_permute(ctx, view, 0, 2, 1, 3));
+    }
+
+    // Attention-weighted sum of [heads * width, sources] values, joined back to
+    // [heads * width, queries]. `attention` is [sources, queries, heads].
+    ggml_tensor * attend(ggml_tensor * values, ggml_tensor * attention, int64_t width, int64_t heads) {
+        auto view   = ggml_view_3d(ctx, values, width, heads, values->ne[1], static_cast<size_t>(width) * values->nb[0],
+                                   values->nb[1], 0);
+        auto by_dim = ggml_cont(ctx, ggml_permute(ctx, view, 1, 2, 0, 3));  // [sources, width, heads]
+        auto out    = ggml_mul_mat(ctx, by_dim, attention);                 // [width, queries, heads]
+        return ggml_cont_2d(ctx, ggml_permute(ctx, out, 0, 2, 1, 3), heads * width, attention->ne[1]);
+    }
+
     ggml_tensor * attention(ggml_tensor * x_qkp, ggml_tensor * x_vg, const std::string & prefix, const Stack & st) {
         const int64_t frames  = st.frames;
         const int64_t sources = st.left + frames;
@@ -302,42 +316,19 @@ struct ZapBuilder {
             v    = stream->prepend(ctx, v, st.left);
         }
 
-        std::vector<ggml_tensor *> head_outs;
-        head_outs.reserve(static_cast<size_t>(heads));
-        auto rel = tensor(prefix + ".rel_pos.weight");
-        for (int64_t h = 0; h < heads; ++h) {
-            auto q = ggml_cont(
-                ctx, ggml_view_2d(ctx, qkp, qd, frames, qkp->nb[1], static_cast<size_t>(h * qd) * qkp->nb[0]));
-            q      = ggml_scale(ctx, q, 1.0f / std::sqrt(static_cast<float>(qd)));
-            auto k = ggml_cont(
-                ctx, ggml_view_2d(ctx, keys, qd, sources, keys->nb[1], static_cast<size_t>(h * qd) * keys->nb[0]));
-            auto p      = ggml_cont(ctx, ggml_view_2d(ctx, qkp, pd, frames, qkp->nb[1],
-                                                      static_cast<size_t>(2 * qdim + h * pd) * qkp->nb[0]));
-            auto scores = ggml_mul_mat(ctx, k, q);
+        auto q = ggml_scale(ctx, split_heads(qkp, 0, qd, heads), 1.0f / std::sqrt(static_cast<float>(qd)));
+        auto k = split_heads(keys, 0, qd, heads);
+        auto p = split_heads(qkp, 2 * qdim, pd, heads);
 
-            auto rel_h    = ggml_cont(ctx, ggml_transpose(ctx, ggml_view_2d(ctx, rel, 128, pd, rel->nb[1],
-                                                                            static_cast<size_t>(h) * rel->nb[2])));
-            auto ph_rel   = ggml_mul_mat(ctx, rel_h, p);
-            auto pos_all  = ggml_mul_mat(ctx, st.basis, ph_rel);
-            auto pos_view = ggml_view_2d(ctx, pos_all, sources, frames, pos_all->nb[1] - pos_all->nb[0],
-                                         static_cast<size_t>(frames - 1) * pos_all->nb[0]);
-            auto summed   = ggml_add(ctx, scores, ggml_cont(ctx, pos_view));
-            if (st.mask != nullptr) {
-                summed = ggml_add(ctx, summed, st.mask);
-            }
-            auto probs = ggml_soft_max(ctx, summed);
-
-            auto v_h =
-                ggml_cont(ctx, ggml_view_2d(ctx, v, vd, sources, v->nb[1], static_cast<size_t>(h * vd) * v->nb[0]));
-            auto v_t   = ggml_cont(ctx, ggml_transpose(ctx, v_h));
-            auto out_h = ggml_mul_mat(ctx, v_t, probs);
-            head_outs.push_back(ggml_reshape_3d(ctx, out_h, vd, 1, frames));
+        auto rel      = ggml_cont(ctx, ggml_permute(ctx, tensor(prefix + ".rel_pos.weight"), 1, 0, 2, 3));
+        auto pos_all  = ggml_mul_mat(ctx, st.basis, ggml_mul_mat(ctx, rel, p));  // [lags, frames, heads]
+        auto pos_view = ggml_view_3d(ctx, pos_all, sources, frames, heads, pos_all->nb[1] - pos_all->nb[0],
+                                     pos_all->nb[2], static_cast<size_t>(frames - 1) * pos_all->nb[0]);
+        auto summed   = ggml_add(ctx, ggml_mul_mat(ctx, k, q), pos_view);
+        if (st.mask != nullptr) {
+            summed = ggml_add(ctx, summed, st.mask);
         }
-        ggml_tensor * stacked = head_outs.front();
-        for (size_t h = 1; h < head_outs.size(); ++h) {
-            stacked = ggml_concat(ctx, stacked, head_outs[h], 1);
-        }
-        auto out_v = ggml_reshape_2d(ctx, stacked, vdim, frames);
+        auto out_v = attend(v, ggml_soft_max(ctx, summed), vd, heads);
         out_v      = ggml_mul(ctx, ggml_add(ctx, out_v, wm), ggml_sigmoid(ctx, g_out));
         return linear(out_v, prefix + ".out_proj");
     }

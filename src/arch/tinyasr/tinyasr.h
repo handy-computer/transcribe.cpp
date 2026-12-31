@@ -220,12 +220,12 @@ inline int tinyasr_stream_window(const TinyAsrHParams & hp) {
     return 2 * hp.chunk + 13;
 }
 
-// One layer input carried from chunk to chunk. The graph reads `previous` and
-// produces `next`, the rows the following chunk needs.
+// One layer input carried from chunk to chunk. The graph reads `previous`,
+// produces `next`, the rows the following chunk needs, and finally copies them
+// over `previous`, which lives on the backend.
 struct TinyAsrStreamCache {
-    ggml_tensor *      previous = nullptr;
-    ggml_tensor *      next     = nullptr;
-    std::vector<float> values;
+    ggml_tensor * previous = nullptr;
+    ggml_tensor * next     = nullptr;
 };
 
 // Per-stack input whose content depends on how much audio came before.
