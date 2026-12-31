@@ -19,6 +19,18 @@ struct ggml_cgraph;
 
 namespace transcribe::tinyasr {
 
+// Offline inputs up to this length (35 s, 1750 subsampled frames) use the
+// full-context graph directly; longer inputs are cut at pauses into pieces of
+// at most 30 s and decoded with that same full-context graph.
+constexpr int k_full_context_max_ms      = 35000;
+constexpr int k_long_form_max_segment_ms = 30000;
+// Streaming keeps one encoder/decoder state per segment. Once the current
+// segment is at least k_stream_min_segment_ms long, the next pause ends it;
+// without a pause it is cut at k_stream_max_segment_ms. Sessions shorter than
+// the minimum never reset and match the unsegmented streaming path exactly.
+constexpr int k_stream_min_segment_ms    = 20000;
+constexpr int k_stream_max_segment_ms    = 30000;
+
 void apply_family_invariants(transcribe_model & model);
 
 struct TinyASRModel final : transcribe_model {
@@ -49,6 +61,23 @@ struct EncoderGraph {
     bool           is_zap = false;
 };
 
+// Energy-based pause detector for long-form streaming segmentation. A
+// 200 ms window is quiet when its mean energy is at most k_pause_ratio of the
+// loudest 200 ms window in the preceding 2 s AND at most k_pause_floor_mult
+// times the quietest window of the preceding 10 s. The relative test is
+// level-independent; the floor test rejects quiet syllables for which the
+// "loud" reference had itself decayed. A pause fires once the quiet condition
+// has held for k_det_run_blocks, while the recording is still silent, so both
+// segments get silence at the boundary. Block energies live in a ring of the
+// last 16 s.
+struct SegmentDetector {
+    float   blk_sum      = 0.0f;
+    int     blk_fill     = 0;
+    float   blocks[1600] = {};
+    int64_t n_blocks     = 0;
+    int     quiet_blocks = 0;
+};
+
 struct StreamState {
     EncoderGraph         graph;
     EncoderState         encoder;
@@ -63,6 +92,13 @@ struct StreamState {
     int64_t              chunks    = 0;
     int64_t              received  = 0;
     bool                 zap_final = false;
+
+    // Absolute sample offset of the start of the current streaming segment
+    // and the detector block index at that point.
+    int64_t         committed_base = 0;
+    int64_t         seg_received   = 0;
+    int64_t         seg_block      = 0;
+    SegmentDetector detector;
 };
 
 struct TinyASRSession final : transcribe_session {
@@ -73,6 +109,9 @@ struct TinyASRSession final : transcribe_session {
 
 int               language_index(const transcribe_model & model, const char * language);
 transcribe_status compute_graph(transcribe_session & s, const EncoderGraph & g);
+// Offline long-form decode: split at pauses into <=30 s pieces, decode each
+// with the full-context graph, concatenate token ids and render once.
+transcribe_status run_long_offline(transcribe_session & s, const float * pcm, int n_samples, const char * language);
 transcribe_status build_graph(transcribe_session &          s,
                               EncoderGraph &                g,
                               int                           frames,
@@ -80,6 +119,8 @@ transcribe_status build_graph(transcribe_session &          s,
                               std::vector<ggml_backend_t> & backends,
                               bool                          streaming);
 void populate(transcribe_session & s, const Tokenizer & tok, const std::vector<int32_t> & ids, int64_t n_samples);
+// Offline long-form cut points (sample offsets, excluding 0 and n_samples).
+std::vector<int>  long_form_cut_points(const float * pcm, int n_samples);
 transcribe_status stream_begin(transcribe_session *, const transcribe_run_params *, const transcribe_stream_params *);
 transcribe_status stream_feed(transcribe_session *, const float *, int, transcribe_stream_update *);
 transcribe_status stream_finalize(transcribe_session *, transcribe_stream_update *);

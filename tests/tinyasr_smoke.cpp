@@ -49,9 +49,11 @@ int main() {
     transcribe_capabilities_init(&caps);
     CHECK(transcribe_model_get_capabilities(model, &caps) == TRANSCRIBE_OK);
     CHECK(caps.native_sample_rate == 16000);
-    CHECK(caps.max_audio_ms == 35000);
+    CHECK(caps.max_audio_ms == 0);  // long offline audio is cut into <=30 s full-context segments
     CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_NONE);
     CHECK(!caps.supports_translate && caps.supports_streaming && !caps.supports_language_detect);
+    CHECK(transcribe_model_supports(model, TRANSCRIBE_FEATURE_LONG_FORM));
+    CHECK(transcribe_model_supports(model, TRANSCRIBE_FEATURE_CANCELLATION));
     CHECK(caps.n_languages == 3 && caps.languages);
     if (caps.n_languages == 3 && caps.languages) {
         CHECK(std::strcmp(caps.languages[0], "en") == 0);
@@ -62,10 +64,39 @@ int main() {
     transcribe_session * session = nullptr;
     CHECK(transcribe_session_init(model, nullptr, &session) == TRANSCRIBE_OK);
     if (session) {
-        const std::vector<float> pcm(35 * 16000 + 1);
-        CHECK(transcribe_run(session, pcm.data(), 1359, nullptr) == TRANSCRIBE_ERR_INPUT_TOO_SHORT);
-        CHECK(transcribe_run(session, pcm.data(), static_cast<int>(pcm.size()), nullptr) ==
-              TRANSCRIBE_ERR_INPUT_TOO_LONG);
+        transcribe_session_limits limits;
+        transcribe_session_limits_init(&limits);
+        CHECK(transcribe_session_get_limits(session, &limits) == TRANSCRIBE_OK);
+        CHECK(limits.effective_n_ctx == 0 && limits.effective_max_audio_ms == 0);
+
+        // Exactly 35.0 s stays on the full-context path; one sample more takes
+        // the segmented long-form path. Neither is rejected for length.
+        const std::vector<float> exact(35 * 16000);
+        const std::vector<float> over(35 * 16000 + 1);
+        CHECK(transcribe_run(session, exact.data(), 1359, nullptr) == TRANSCRIBE_ERR_INPUT_TOO_SHORT);
+        CHECK(transcribe_run(session, exact.data(), static_cast<int>(exact.size()), nullptr) == TRANSCRIBE_OK);
+        CHECK(transcribe_run(session, over.data(), static_cast<int>(over.size()), nullptr) == TRANSCRIBE_OK);
+        // Long-form offline runs leave no streaming bookkeeping on the result.
+        CHECK(transcribe_stream_get_state(session) == TRANSCRIBE_STREAM_IDLE);
+        CHECK(transcribe_stream_revision(session) == 0);
+        CHECK(transcribe_stream_n_committed_tokens(session) == 0);
+        // A short run after a long run is unaffected.
+        CHECK(transcribe_run(session, exact.data(), 1359, nullptr) == TRANSCRIBE_ERR_INPUT_TOO_SHORT);
+        // Cancellation on the long path.
+        int polls = 0;
+        transcribe_set_abort_callback(session, [](void * p) { return ++*static_cast<int *>(p) > 4; }, &polls);
+        CHECK(transcribe_run(session, over.data(), static_cast<int>(over.size()), nullptr) == TRANSCRIBE_ERR_ABORTED);
+        CHECK(transcribe_was_aborted(session));
+        transcribe_set_abort_callback(session, nullptr, nullptr);
+        // A mixed short/long batch runs both through their own paths.
+        const std::vector<float> short_clip(16000);
+        const float *            batch_pcm[] = { short_clip.data(), over.data(), exact.data() };
+        const int batch_lens[]               = { 16000, static_cast<int>(over.size()), static_cast<int>(exact.size()) };
+        CHECK(transcribe_run_batch(session, batch_pcm, batch_lens, 3, nullptr) == TRANSCRIBE_OK);
+        CHECK(transcribe_batch_n_results(session) == 3);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(transcribe_batch_status(session, i) == TRANSCRIBE_OK);
+        }
         CHECK(transcribe_stream_begin(session, nullptr, nullptr) == TRANSCRIBE_OK);
         transcribe_stream_reset(session);
         transcribe_session_free(session);
@@ -84,6 +115,7 @@ int main() {
             CHECK(std::strcmp(zcaps.languages[0], "am") == 0);
         }
         CHECK(zcaps.supports_streaming && !zcaps.supports_translate && !zcaps.supports_language_detect);
+        CHECK(zcaps.max_audio_ms == 0 && transcribe_model_supports(zap, TRANSCRIBE_FEATURE_LONG_FORM));
         transcribe_session * zsession = nullptr;
         CHECK(transcribe_session_init(zap, nullptr, &zsession) == TRANSCRIBE_OK);
         if (zsession) {

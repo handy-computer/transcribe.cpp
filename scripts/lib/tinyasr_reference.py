@@ -195,7 +195,7 @@ def _resolve_weight_file(
         # Trusted local snapshot with weights stored separately.
         from huggingface_hub import hf_hub_download
 
-        cached = Path(hf_hub_download(model=REPO, filename=rel, revision=revision))
+        cached = Path(hf_hub_download(repo_id=REPO, filename=rel, revision=revision))
         return cached, rel
     # Snapshot download above fetched only files matching allow_patterns; the
     # selected checkpoint is already present.

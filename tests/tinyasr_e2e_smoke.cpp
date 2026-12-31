@@ -151,6 +151,101 @@ void check_stream_abort(transcribe_session * session, const std::vector<float> &
     transcribe_set_abort_callback(session, nullptr, nullptr);
 }
 
+void check_long_offline(transcribe_session *       session,
+                        transcribe_model *         model,
+                        const std::vector<float> & short_audio,
+                        int                        sample_index,
+                        const char *               language) {
+    transcribe_run_params params;
+    transcribe_run_params_init(&params);
+    params.language       = language;
+    const std::string ref = samples[sample_index].text;
+
+    // Exactly 35.0 s stays on the full-context path.
+    const std::vector<float> exact(35 * 16000);
+    CHECK(transcribe_run(session, exact.data(), static_cast<int>(exact.size()), &params) == TRANSCRIBE_OK);
+
+    // Just past 35 s takes the long-form segmented path: cut at pauses into
+    // <=30 s pieces, each decoded full-context, token ids joined and rendered
+    // once. The result must be deterministic and free of stream bookkeeping.
+    std::vector<float> over = exact;
+    over.push_back(0.0f);
+    CHECK(transcribe_run(session, over.data(), static_cast<int>(over.size()), &params) == TRANSCRIBE_OK);
+    const std::string long_text = transcribe_full_text(session);
+    CHECK(transcribe_stream_get_state(session) == TRANSCRIBE_STREAM_IDLE);
+    CHECK(transcribe_stream_revision(session) == 0);
+    CHECK(transcribe_stream_n_committed_tokens(session) == 0);
+    CHECK(transcribe_run(session, over.data(), static_cast<int>(over.size()), &params) == TRANSCRIBE_OK);
+    CHECK(long_text == transcribe_full_text(session));
+
+    // The same audio built by repeating the clip decodes without loss and is
+    // deterministic too.
+    std::vector<float> repeated;
+    while (repeated.size() < static_cast<size_t>(16 * 40000)) {
+        repeated.insert(repeated.end(), short_audio.begin(), short_audio.end());
+    }
+    CHECK(transcribe_run(session, repeated.data(), static_cast<int>(repeated.size()), &params) == TRANSCRIBE_OK);
+    const std::string repeat_text = transcribe_full_text(session);
+    CHECK(!repeat_text.empty());
+
+    // Streaming past the segmentation threshold resets encoder/decoder state
+    // at pauses; already committed text (the returned full text) must only
+    // ever grow as a prefix across updates.
+    CHECK(transcribe_stream_begin(session, &params, nullptr) == TRANSCRIBE_OK);
+    {
+        std::string              seen;
+        transcribe_stream_update update;
+        transcribe_stream_update_init(&update);
+        for (int pos = 0; pos < static_cast<int>(repeated.size()); pos += 1280) {
+            const int take = std::min(1280, static_cast<int>(repeated.size()) - pos);
+            CHECK(transcribe_stream_feed(session, repeated.data() + pos, take, &update) == TRANSCRIBE_OK);
+            if (update.result_changed) {
+                const std::string now = transcribe_full_text(session);
+                CHECK(now.compare(0, seen.size(), seen) == 0);
+                seen = now;
+            }
+        }
+        CHECK(transcribe_stream_finalize(session, nullptr) == TRANSCRIBE_OK);
+        CHECK(transcribe_full_text(session) != nullptr && transcribe_full_text(session)[0] != '\0');
+    }
+    transcribe_stream_reset(session);
+
+    // A short run after a long run matches a fresh session's result.
+    transcribe_session *      fresh = nullptr;
+    transcribe_session_params sp;
+    transcribe_session_params_init(&sp);
+    CHECK(transcribe_session_init(model, &sp, &fresh) == TRANSCRIBE_OK);
+    CHECK(transcribe_run(fresh, short_audio.data(), static_cast<int>(short_audio.size()), &params) == TRANSCRIBE_OK);
+    const std::string fresh_text = transcribe_full_text(fresh);
+    CHECK(fresh_text == ref);
+    CHECK(transcribe_run(session, short_audio.data(), static_cast<int>(short_audio.size()), &params) == TRANSCRIBE_OK);
+    CHECK(fresh_text == transcribe_full_text(session));
+    transcribe_session_free(fresh);
+
+    // Cancellation on the long path.
+    int polls = 0;
+    transcribe_set_abort_callback(session, [](void * p) { return ++*static_cast<int *>(p) > 4; }, &polls);
+    CHECK(transcribe_run(session, repeated.data(), static_cast<int>(repeated.size()), &params) ==
+          TRANSCRIBE_ERR_ABORTED);
+    CHECK(transcribe_was_aborted(session));
+    transcribe_set_abort_callback(session, nullptr, nullptr);
+    CHECK(transcribe_run(session, short_audio.data(), static_cast<int>(short_audio.size()), &params) == TRANSCRIBE_OK);
+    CHECK(fresh_text == transcribe_full_text(session));
+
+    // Mixed short and long batch items.
+    const float * batch_pcm[]  = { short_audio.data(), repeated.data(), short_audio.data() };
+    const int     batch_lens[] = { static_cast<int>(short_audio.size()), static_cast<int>(repeated.size()),
+                                   static_cast<int>(short_audio.size()) };
+    CHECK(transcribe_run_batch(session, batch_pcm, batch_lens, 3, &params) == TRANSCRIBE_OK);
+    CHECK(transcribe_batch_n_results(session) == 3);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(transcribe_batch_status(session, i) == TRANSCRIBE_OK);
+    }
+    CHECK(fresh_text == transcribe_batch_full_text(session, 0));
+    CHECK(repeat_text == transcribe_batch_full_text(session, 1));
+    CHECK(fresh_text == transcribe_batch_full_text(session, 2));
+}
+
 }  // namespace
 
 int main() {
@@ -167,6 +262,8 @@ int main() {
     config.n_ctx                 = 1;  // A fixed recurrent predictor has no decoder context window.
     transcribe_session * session = nullptr;
     const auto           st      = transcribe_open(path, &load, &config, &session);
+    transcribe_model *   model =
+        session != nullptr ? const_cast<transcribe_model *>(transcribe_get_model(session)) : nullptr;
     if (st != TRANSCRIBE_OK || !session) {
         std::fprintf(stderr, "FAIL open: %s\n", transcribe_status_string(st));
         return EXIT_FAILURE;
@@ -231,6 +328,7 @@ int main() {
     check_stream(session, audio[2], 1280);
     check_stream(session, audio[2], 7999);
     check_stream_abort(session, audio[2]);
+    check_long_offline(session, model, audio[2], 2, "ru");
     CHECK(transcribe_stream_begin(session, nullptr, nullptr) == TRANSCRIBE_OK);
     CHECK(transcribe_stream_feed(session, pcm[0], 7320, nullptr) == TRANSCRIBE_OK);
     transcribe_stream_reset(session);

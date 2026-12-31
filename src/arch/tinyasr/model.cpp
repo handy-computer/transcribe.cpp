@@ -328,28 +328,16 @@ transcribe_status build_graph(transcribe_session &          s,
 
 namespace {
 
-transcribe_status run_one(transcribe_session &          s,
-                          const float *                 pcm,
-                          int                           n_samples,
-                          const char *                  language,
-                          std::vector<ggml_backend_t> & backends,
-                          int                           batch_index) {
-    auto & m = *static_cast<TinyASRModel *>(s.model);
-    if (!pcm || n_samples <= 0) {
-        return TRANSCRIBE_ERR_INVALID_ARG;
-    }
-    if (n_samples > 16 * m.caps.max_audio_ms) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: split audio into utterances of at most %lld ms",
-                static_cast<long long>(m.caps.max_audio_ms));
-        return TRANSCRIBE_ERR_INPUT_TOO_LONG;
-    }
-    if (s.poll_abort()) {
-        return TRANSCRIBE_ERR_ABORTED;
-    }
-    const int lang = language_index(m, language);
-    if (lang < 0) {
-        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
-    }
+// Decode one full-context utterance into ids without touching the session
+// result. run_one() and the long-form segment loop share this step.
+transcribe_status decode_full_context(transcribe_session &          s,
+                                      const float *                 pcm,
+                                      int                           n_samples,
+                                      int                           lang,
+                                      std::vector<ggml_backend_t> & backends,
+                                      int                           batch_index,
+                                      std::vector<int32_t> &        ids) {
+    auto &             m     = *static_cast<TinyASRModel *>(s.model);
     const auto         start = ggml_time_us();
     std::vector<float> mel;
     const int          frames = compute_fbank(pcm, n_samples, mel);
@@ -357,7 +345,7 @@ transcribe_status run_one(transcribe_session &          s,
         return TRANSCRIBE_ERR_INPUT_TOO_SHORT;
     }
     const auto encode_start = ggml_time_us();
-    s.t_mel_us              = encode_start - start;
+    s.t_mel_us += encode_start - start;
     EncoderGraph g;
     if (auto st = build_graph(s, g, frames, lang, backends, false); st != TRANSCRIBE_OK) {
         return st;
@@ -378,8 +366,8 @@ transcribe_status run_one(transcribe_session &          s,
         return st;
     }
     const auto decode_start = ggml_time_us();
-    s.t_encode_us           = decode_start - encode_start;
-    auto * output           = g.output;
+    s.t_encode_us += decode_start - encode_start;
+    auto * output = g.output;
     if (debug::enabled() && batch_index < 0) {
         if (g.is_zap) {
             debug::dump_tensor("enc.pre_encode.out", g.zap.dumps.subsample, "encoder");
@@ -410,20 +398,137 @@ transcribe_status run_one(transcribe_session &          s,
         const auto name = "enc.final.b" + std::to_string(batch_index);
         debug::dump_tensor(name.c_str(), output, "encoder");
     }
-    std::vector<int32_t> ids;
+    std::vector<int32_t> piece;
     auto *               callback_session = batch_index < 0 || s.abort_cb ? &s : nullptr;
     transcribe_status    st;
     if (g.is_zap) {
         st = zap_decode(m.zap_cfg, m.zap_host, ggml_get_data_f32(output), static_cast<int>(output->ne[1]), lang,
-                        callback_session, ids);
+                        callback_session, piece);
     } else {
-        st = decode(m.weights, ggml_get_data_f32(output), static_cast<int>(output->ne[1]), lang, callback_session, ids);
+        st = decode(m.weights, ggml_get_data_f32(output), static_cast<int>(output->ne[1]), lang, callback_session,
+                    piece);
     }
     if (st != TRANSCRIBE_OK) {
         return st;
     }
+    ids.insert(ids.end(), piece.begin(), piece.end());
+    s.t_decode_us += ggml_time_us() - decode_start;
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status run_one(transcribe_session &          s,
+                          const float *                 pcm,
+                          int                           n_samples,
+                          const char *                  language,
+                          std::vector<ggml_backend_t> & backends,
+                          int                           batch_index) {
+    auto & m = *static_cast<TinyASRModel *>(s.model);
+    if (!pcm || n_samples <= 0) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (s.poll_abort()) {
+        return TRANSCRIBE_ERR_ABORTED;
+    }
+    const int lang = language_index(m, language);
+    if (lang < 0) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+    }
+    s.t_mel_us    = 0;
+    s.t_encode_us = 0;
+    s.t_decode_us = 0;
+    std::vector<int32_t> ids;
+    if (auto st = decode_full_context(s, pcm, n_samples, lang, backends, batch_index, ids); st != TRANSCRIBE_OK) {
+        return st;
+    }
     populate(s, m.tok, ids, n_samples);
-    s.t_decode_us = ggml_time_us() - decode_start;
+    return TRANSCRIBE_OK;
+}
+
+// Energy of 10 ms blocks, with the quietest 200 ms window chosen in the last
+// k_look_ms before a 30 s cut target (same criterion as streaming pauses).
+constexpr int k_block        = 160;
+constexpr int k_pause_window = 20;     // 200 ms
+constexpr int k_long_look_ms = 10000;  // search the last 10 s before 30 s
+
+}  // namespace
+
+std::vector<int> long_form_cut_points(const float * pcm, int n_samples) {
+    std::vector<int>   cuts;
+    const int          n_blocks = n_samples / k_block;
+    std::vector<float> energy(static_cast<size_t>(n_blocks), 0.0f);
+    for (int b = 0; b < n_blocks; ++b) {
+        double sum = 0.0;
+        for (int i = 0; i < k_block; ++i) {
+            const float v = pcm[static_cast<size_t>(b) * k_block + i];
+            sum += static_cast<double>(v) * v;
+        }
+        energy[static_cast<size_t>(b)] = static_cast<float>(sum / k_block);
+    }
+    const int max_seg_blocks = k_long_form_max_segment_ms / 10;
+    const int look_blocks    = k_long_look_ms / 10;
+    int       start_block    = 0;
+    while (n_samples - start_block * k_block > k_full_context_max_ms * 16) {
+        const int lo         = start_block + max_seg_blocks - look_blocks;
+        const int hi         = std::min(start_block + max_seg_blocks, n_blocks);
+        const int last_start = std::min(hi, n_blocks) - k_pause_window;
+        int       best       = std::min(start_block + max_seg_blocks, n_blocks);
+        double    best_e     = std::numeric_limits<double>::infinity();
+        for (int c = std::max(start_block + 1, lo); c <= last_start; ++c) {
+            double sum = 0.0;
+            for (int j = 0; j < k_pause_window; ++j) {
+                sum += energy[static_cast<size_t>(c + j)];
+            }
+            if (sum < best_e) {
+                best_e = sum;
+                best   = c + k_pause_window / 2;
+            }
+        }
+        if (best <= start_block || best >= n_blocks) {
+            best = std::min(start_block + max_seg_blocks, n_blocks);
+        }
+        const int cut = best * k_block;
+        cuts.push_back(cut);
+        start_block = best;
+    }
+    return cuts;
+}
+
+transcribe_status run_long_offline(transcribe_session & s, const float * pcm, int n_samples, const char * language) {
+    auto & m = *static_cast<TinyASRModel *>(s.model);
+    if (!pcm || n_samples <= 0) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (s.poll_abort()) {
+        return TRANSCRIBE_ERR_ABORTED;
+    }
+    const int lang = language_index(m, language);
+    if (lang < 0) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+    }
+    std::vector<int> cuts = long_form_cut_points(pcm, n_samples);
+    cuts.push_back(n_samples);
+    s.t_mel_us    = 0;
+    s.t_encode_us = 0;
+    s.t_decode_us = 0;
+    std::vector<int32_t> ids;
+    int                  pos = 0;
+    for (int cut : cuts) {
+        if (cut <= pos) {
+            continue;
+        }
+        if (s.poll_abort()) {
+            return TRANSCRIBE_ERR_ABORTED;
+        }
+        if (auto st = decode_full_context(s, pcm + pos, cut - pos, lang, m.plan.scheduler_list, -1, ids);
+            st != TRANSCRIBE_OK) {
+            return st;
+        }
+        // Each segment has its own graph size; release the scheduler and
+        // compute context so long-form peak memory stays at one segment.
+        s.release_scratch();
+        pos = cut;
+    }
+    populate(s, m.tok, ids, n_samples);
     return TRANSCRIBE_OK;
 }
 
@@ -434,6 +539,12 @@ transcribe_status run(transcribe_session *          session,
     debug::init();
     auto & m = *static_cast<TinyASRModel *>(session->model);
     session->release_scratch();
+    if (n_samples > 16 * k_full_context_max_ms) {
+        if (!pcm) {
+            return TRANSCRIBE_ERR_INVALID_ARG;
+        }
+        return run_long_offline(*session, pcm, n_samples, params->language);
+    }
     return run_one(*session, pcm, n_samples, params->language, m.plan.scheduler_list, -1);
 }
 
@@ -443,13 +554,24 @@ transcribe_status run_batch(transcribe_session *          session,
                             int                           n,
                             const transcribe_run_params * params) {
     debug::init();
-    auto & m = *static_cast<TinyASRModel *>(session->model);
-    // Never invoke a caller callback from a worker.
-    if (session->abort_cb || session->n_threads == 1 || n == 1) {
+    auto & m        = *static_cast<TinyASRModel *>(session->model);
+    bool   any_long = false;
+    for (int i = 0; i < n; ++i) {
+        if (n_samples[i] > 16 * k_full_context_max_ms) {
+            any_long = true;
+        }
+    }
+    // Never invoke a caller callback from a worker. A long item is cut and
+    // decoded on the calling thread, so any long item sends the whole batch
+    // through the serial path; its segments use the session's graph scratch.
+    if (session->abort_cb || session->n_threads == 1 || n == 1 || any_long) {
         return run_batch_serial(session, pcm, n_samples, n, [&](const float * samples, int count) {
             session->release_scratch();
             // The serial helper records invalid slots without calling this lambda.
             const int index = static_cast<int>(session->batch_results.size());
+            if (count > 16 * k_full_context_max_ms) {
+                return run_long_offline(*session, samples, count, params->language);
+            }
             return run_one(*session, samples, count, params->language, m.plan.scheduler_list, index);
         });
     }
@@ -481,8 +603,6 @@ transcribe_status run_batch(transcribe_session *          session,
     });
     return TRANSCRIBE_OK;
 }
-
-}  // namespace
 
 extern const Arch arch = {
     "tinyasr",

@@ -23,6 +23,93 @@ int stream_stride(const Config & config) {
     return 2 * config.chunk * hop;
 }
 
+// ---------------------------------------------------------------------------
+// Long-form pause detector. Audio is summarized in 10 ms energy blocks; a
+// 200 ms window is quiet when its mean energy is at most k_pause_ratio of the
+// loudest 200 ms window in the preceding 2 s AND at most k_pause_floor_mult
+// times the quietest window in the preceding 10 s. The relative test is
+// independent of the recording level; the floor test rejects quiet syllables
+// whose "loud" reference has itself decayed in steady background noise. Once
+// the quiet condition has held for k_det_run_blocks, the cut lands while the
+// recording is still silent, so the rest of the pause is lead-in for the next
+// segment. Only segments at least k_stream_min_segment_ms long are candidates,
+// so shorter sessions never reset and stay byte-identical to the unsegmented
+// streaming path.
+// ---------------------------------------------------------------------------
+
+constexpr int   k_det_block        = 160;   // 10 ms
+constexpr int   k_det_win          = 20;    // 200 ms
+constexpr int   k_det_ring         = 1600;  // 16 s of block energies
+constexpr int   k_det_ref_blocks   = 200;   // loudest window in the preceding 2 s
+constexpr int   k_det_floor_blocks = 1000;  // quietest window in the preceding 10 s
+constexpr int   k_det_run_blocks   = 20;    // quiet condition must hold 200 ms
+constexpr float k_pause_ratio      = 0.05f;
+constexpr float k_pause_floor_mult = 5.0f;
+
+// Consume samples for the pause detector. Sets *consumed to the number of
+// samples taken (a cut lands on a 10 ms block boundary) and returns true when
+// the current segment must end at that point. A cut is placed in the middle
+// of a sustained quiet run, at least k_stream_min_segment_ms into the segment,
+// or forced once the segment reaches k_stream_max_segment_ms.
+bool detector_scan(SegmentDetector & det, int64_t seg_block, const float * pcm, int count, int & consumed) {
+    for (int i = 0; i < count; ++i) {
+        det.blk_sum += pcm[i] * pcm[i];
+        if (++det.blk_fill < k_det_block) {
+            continue;
+        }
+        const float   e            = det.blk_sum / k_det_block;
+        const int64_t b            = det.n_blocks;
+        det.blk_sum                = 0.0f;
+        det.blk_fill               = 0;
+        det.blocks[b % k_det_ring] = e;
+        det.n_blocks++;
+        const int64_t seg_blocks = b + 1 - seg_block;
+        bool          quiet      = false;
+        if (b + 1 >= k_det_win) {
+            float win = 0.0f;
+            for (int j = 0; j < k_det_win; ++j) {
+                win += det.blocks[(b - j) % k_det_ring];
+            }
+            float         ref          = 0.0f;
+            float         floor        = win;
+            const int64_t last_ref_end = b - k_det_win;
+            for (int64_t end = last_ref_end; end >= last_ref_end - k_det_ref_blocks && end >= k_det_win - 1; --end) {
+                float s = 0.0f;
+                for (int j = 0; j < k_det_win; ++j) {
+                    s += det.blocks[(end - j) % k_det_ring];
+                }
+                ref = std::max(ref, s);
+            }
+            for (int64_t end = b; end >= b - k_det_floor_blocks && end >= k_det_win - 1; --end) {
+                float s = 0.0f;
+                for (int j = 0; j < k_det_win; ++j) {
+                    s += det.blocks[(end - j) % k_det_ring];
+                }
+                floor = std::min(floor, s);
+            }
+            quiet = ref > 0.0f && win <= k_pause_ratio * ref && win <= k_pause_floor_mult * std::max(floor, 1e-9f);
+        }
+        if (quiet) {
+            ++det.quiet_blocks;
+            if (det.quiet_blocks >= k_det_run_blocks && (b + 1 - seg_block) * 10 >= k_stream_min_segment_ms) {
+                // The quiet condition has held for k_det_run_blocks; cut now,
+                // while the recording is still silent, so the rest of the
+                // pause becomes lead-in for the next segment.
+                consumed = i + 1;
+                return true;
+            }
+        } else {
+            det.quiet_blocks = 0;
+        }
+        if (seg_blocks * 10 >= k_stream_max_segment_ms) {
+            consumed = i + 1;
+            return true;
+        }
+    }
+    consumed = count;
+    return false;
+}
+
 transcribe_status step(TinyASRSession & s) {
     auto &         m      = *static_cast<TinyASRModel *>(s.model);
     auto &         state  = *s.stream;
@@ -157,11 +244,11 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     return TRANSCRIBE_OK;
 }
 
-transcribe_status process_zap(TinyASRSession &           s,
-                              const float *              pcm,
-                              int                        count,
-                              bool                       final,
-                              transcribe_stream_update * update) {
+transcribe_status process_zap_segment(TinyASRSession &           s,
+                                      const float *              pcm,
+                                      int                        count,
+                                      bool                       final,
+                                      transcribe_stream_update * update) {
     auto & m     = *static_cast<TinyASRModel *>(s.model);
     auto & state = *s.stream;
     if (s.poll_abort()) {
@@ -172,8 +259,9 @@ transcribe_status process_zap(TinyASRSession &           s,
         if (count > 0) {
             state.pcm.insert(state.pcm.end(), pcm, pcm + count);
             state.received += count;
+            state.seg_received += count;
         }
-    } else if (state.received > 0) {
+    } else if (state.seg_received > 0 && !state.zap_final) {
         state.pcm.insert(state.pcm.end(), 16000, 0.0f);
         state.zap_final = true;
     }
@@ -186,8 +274,9 @@ transcribe_status process_zap(TinyASRSession &           s,
             break;
         }
     }
-    const int64_t stride_ms     = static_cast<int64_t>(2) * m.zap_cfg.chunk * hop;
-    const int64_t committed     = final ? state.received : std::min<int64_t>(state.received, state.chunks * stride_ms);
+    const int64_t stride_ms = static_cast<int64_t>(2) * m.zap_cfg.chunk * hop;
+    const int64_t committed =
+        final ? state.received : std::min<int64_t>(state.received, state.committed_base + state.chunks * stride_ms);
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
     if (state.ids.size() != before || final) {
@@ -204,15 +293,16 @@ transcribe_status process_zap(TinyASRSession &           s,
     return TRANSCRIBE_OK;
 }
 
-transcribe_status process(TinyASRSession &           s,
-                          const float *              pcm,
-                          int                        count,
-                          bool                       final,
-                          transcribe_stream_update * update) {
-    auto & m = *static_cast<TinyASRModel *>(s.model);
-    if (m.is_zap) {
-        return process_zap(s, pcm, count, final, update);
-    }
+// One segment's Zipformer streaming state, without the long-form detector.
+// A session that never reaches the pause detector's minimum length calls
+// stream_feed for the whole input, so this path is also the byte-exact
+// pre-long-form implementation.
+transcribe_status process_zip_segment(TinyASRSession &           s,
+                                      const float *              pcm,
+                                      int                        count,
+                                      bool                       final,
+                                      transcribe_stream_update * update) {
+    auto & m     = *static_cast<TinyASRModel *>(s.model);
     auto & state = *s.stream;
     if (s.poll_abort()) {
         return TRANSCRIBE_ERR_ABORTED;
@@ -220,6 +310,7 @@ transcribe_status process(TinyASRSession &           s,
     const auto before = state.ids.size();
     if (!final) {
         state.received += count;
+        state.seg_received += count;
     }
     const int window = stream_window(m.config);
     const int stride = stream_stride(m.config);
@@ -244,8 +335,8 @@ transcribe_status process(TinyASRSession &           s,
                     // A feed can span multiple chunks. Keep completed chunks
                     // readable, without advancing the last successful commit.
                     state.ids.resize(completed);
-                    const auto end = std::min(state.received, state.chunks * stride);
-                    populate(s, static_cast<TinyASRModel *>(s.model)->tok, state.ids, end);
+                    const auto end = std::min(state.received, state.committed_base + state.chunks * stride);
+                    populate(s, m.tok, state.ids, end);
                     s.stream_tentative_text = s.full_text.substr(s.stream_raw_tentative_start_bytes);
                 }
                 return st;
@@ -253,11 +344,11 @@ transcribe_status process(TinyASRSession &           s,
         }
     }
 
-    const int64_t committed     = final ? state.received : state.chunks * stride;
+    const int64_t committed     = final ? state.received : state.committed_base + state.chunks * stride;
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
     if (state.ids.size() != before || final) {
-        populate(s, static_cast<TinyASRModel *>(s.model)->tok, state.ids, committed);
+        populate(s, m.tok, state.ids, committed);
         s.n_committed_tokens   = static_cast<int>(s.tokens.size());
         s.n_committed_segments = final ? static_cast<int>(s.segments.size()) : 0;
         ++s.stream_revision;
@@ -266,6 +357,88 @@ transcribe_status process(TinyASRSession &           s,
         update->input_received_ms  = state.received / 16;
         update->audio_committed_ms = committed / 16;
         update->buffered_ms        = (state.received - committed) / 16;
+    }
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status process_segment(TinyASRSession &           s,
+                                  const float *              pcm,
+                                  int                        count,
+                                  bool                       final,
+                                  transcribe_stream_update * update) {
+    auto & m = *static_cast<TinyASRModel *>(s.model);
+    if (m.is_zap) {
+        return process_zap_segment(s, pcm, count, final, update);
+    }
+    return process_zip_segment(s, pcm, count, final, update);
+}
+
+// Restore the encoder/decoder caches to their fresh-stream values for the
+// next segment. The compiled graph and the accumulated token ids are kept, so
+// text already produced is never rewritten.
+void reset_segment(TinyASRSession & s) {
+    auto & m     = *static_cast<TinyASRModel *>(s.model);
+    auto & state = *s.stream;
+    state.pcm.clear();
+    state.mel.clear();
+    state.zap_final             = false;
+    state.chunks                = 0;
+    state.committed_base        = state.received;
+    state.seg_received          = 0;
+    state.seg_block             = state.detector.n_blocks;
+    // The segment just finished was published as final; the session is still
+    // streaming and its one result segment keeps growing, so uncommit it.
+    s.n_committed_segments      = 0;
+    state.detector.quiet_blocks = 0;
+    // Block history stays: pause detection across segments uses the same
+    // 10 s floor and 2 s peak context as within a segment.
+    if (m.is_zap) {
+        zap_stream_state_init(m.weights, m.zap_cfg, state.zap);
+        zap_decode_state_init(m.zap_cfg, state.language, state.zap_decoder);
+        return;
+    }
+    state.encoder = EncoderState{};
+    state.decoder = DecoderState{};
+    std::fill(std::begin(state.stem), std::end(state.stem), 0.0f);
+}
+
+transcribe_status finish_segment(TinyASRSession & s, transcribe_stream_update * update) {
+    auto & m     = *static_cast<TinyASRModel *>(s.model);
+    auto & state = *s.stream;
+    if (m.is_zap) {
+        return process_zap_segment(s, nullptr, 0, true, update);
+    }
+    return process_zip_segment(s, nullptr, state.seg_received > 0 ? 16000 : 0, true, update);
+}
+
+transcribe_status process(TinyASRSession &           s,
+                          const float *              pcm,
+                          int                        count,
+                          bool                       final,
+                          transcribe_stream_update * update) {
+    if (final) {
+        return finish_segment(s, update);
+    }
+    if (s.poll_abort()) {
+        return TRANSCRIBE_ERR_ABORTED;
+    }
+    auto & state = *s.stream;
+    while (count > 0) {
+        int  consumed = 0;
+        bool cut      = detector_scan(state.detector, state.seg_block, pcm, count, consumed);
+        if (consumed > 0) {
+            if (auto st = process_segment(s, pcm, consumed, false, update); st != TRANSCRIBE_OK) {
+                return st;
+            }
+            pcm += consumed;
+            count -= consumed;
+        }
+        if (cut) {
+            if (auto st = finish_segment(s, update); st != TRANSCRIBE_OK) {
+                return st;
+            }
+            reset_segment(s);
+        }
     }
     return TRANSCRIBE_OK;
 }
@@ -306,7 +479,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
     auto & s = *static_cast<TinyASRSession *>(session);
     auto & m = *static_cast<TinyASRModel *>(s.model);
     if (m.is_zap) {
-        auto st = process_zap(s, nullptr, 0, true, update);
+        auto st = process_zap_segment(s, nullptr, 0, true, update);
         s.release_scratch();
         return st;
     }

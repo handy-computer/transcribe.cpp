@@ -165,8 +165,12 @@ published.
   `arch_tinyasr_bad_languages.gguf`, `arch_tinyasr_bad_blank.gguf`.
 - C++ runtime/tests: `src/arch/tinyasr/` (`model`, `weights`, `encoder`,
   `decoder`, `frontend`, `stream`, `capabilities`, and `zap_*` files);
-  `tests/tinyasr_smoke.cpp`, `tests/tinyasr_real_smoke.cpp`
-  (`TRANSCRIBE_TINYASR_GGUF`), `tests/tinyasr_e2e_smoke.cpp`;
+  `tests/tinyasr_smoke.cpp` (capability invariants `max_audio_ms == 0` /
+  `LONG_FORM`; 35.0 s boundary, long-path result state, cancellation, mixed
+  batch), `tests/tinyasr_real_smoke.cpp` (`TRANSCRIBE_TINYASR_GGUF`),
+  `tests/tinyasr_e2e_smoke.cpp` (long offline determinism, long-then-short
+  session, monotonic streaming text across segment resets, cancellation,
+  mixed batch);
   `tests/quantize_policy_unit.cpp`,
   `tools/transcribe-quantize/policy.cpp`,
   `scripts/lib/test_quant_policy_sync.py`, `scripts/lib/gguf_common.py`.
@@ -353,10 +357,56 @@ publication benchmarks/ship docs remain future work.
 - **Runtime constraints:** CPU-only in v1. `load_weights()` rejects any
   non-CPU primary backend (`TRANSCRIBE_ERR_BACKEND`, log `tinyasr: CPU device
   required`) because the predictor/joiner read host F32 weights; no
-  CUDA/Metal/Vulkan parity is claimed. Offline full-context is capped at
-  **35 s** per utterance (`max_audio_ms = 35000`, 1750 subsampled frames;
-  longer audio returns `TRANSCRIBE_ERR_INPUT_TOO_LONG`). Cancellation is
-  supported; timestamps are not (`TRANSCRIBE_TIMESTAMPS_NONE`).
+  CUDA/Metal/Vulkan parity is claimed. Offline clips up to **35 s** (1750
+  subsampled frames) keep the full-context path byte-identically. Longer
+  offline input has no length rejection (`max_audio_ms = 0`,
+  `TRANSCRIBE_FEATURE_LONG_FORM = true`): it is cut at pauses into pieces of
+  at most 30 s, each piece is decoded with the same full-context graph, and
+  the piece token ids are joined and rendered once (no samples dropped or
+  duplicated; the 35 s path is untouched). Cuts are energy-based (no external
+  VAD model): a 200 ms window is quiet when its mean energy is at most 0.05 of
+  the loudest 200 ms window in the preceding 2 s and at most 5x the quietest
+  window in the preceding 10 s; the piece ends 200 ms into a sustained quiet
+  run, so both pieces start/end in silence. Each segment's scratch is
+  released, so memory stays at one 30 s full-context pass. Streaming also
+  segments: once the current segment has received at least 20 s, the next
+  pause (same detector; forced cut at 30 s if no pause) finishes the segment,
+  resets encoder and decoder caches and continues in the same graph; token
+  ids are append-only, so already committed text never changes. Sessions
+  shorter than 20 s never reset and stay byte-identical to the unsegmented
+  streaming path. The upstream PyTorch model is trained on <=30 s audio and
+  degrades the same way when given minutes of audio in one pass (its
+  streaming run on the long `en` items matched ours byte-for-byte before
+  segmentation; full-context on the same items gave 39.02% WER vs 35.47%
+  streaming, and the upstream README uses VAD), so segmentation is required,
+  not a porting artifact. Long-form state is discarded between utterances; a
+  long run does not alter a following short run. Cancellation is supported on
+  both paths; timestamps are not (`TRANSCRIBE_TIMESTAMPS_NONE`).
+- **Long-form accuracy (measured):** concatenated FLEURS test items (4 items
+  per model, 18 long clips per item) against the item reference, held out
+  from the pause-detector tuning (tuned on other FLEURS clips), compared with
+  the same per-clip decoding measured before the change:
+
+  | model / language | long offline | per-clip offline | long streaming | per-clip streaming | unsegmented streaming (before) |
+  | --- | --- | --- | --- | --- | --- |
+  | `tinyasr-en-ru-uk` / `en` (Zipformer, WER) | 9.87% | 9.70% | 16.80% | 13.50% | 35.47% |
+  | `tinyasr-en-ru-uk` / `ru` (Zipformer, WER) | 7.53% | 7.75% | 10.96% | 11.34% | not measured |
+  | `tinyasr-en-ru-uk` / `uk` (Zipformer, WER) | 9.28% | 8.04% | 12.86% | 11.05% | not measured |
+  | `tinyasr-ja` / `ja` (Zapformer, CER) | 9.98% | 9.15% | 21.62% | 15.93% | 33.14% |
+  | `tinyasr-ka-hy` / `ka` (Zapformer, WER) | 18.18% | 16.67% | 24.87% | 21.43% | not measured |
+
+  The long offline and per-clip offline rows use the same reference; per-clip
+  values for `en`/`ja` are the pre-change measurements (the short path is
+  unchanged), `ru`/`uk`/`ka` were measured in this run. Long streaming is a
+  pause reset every 20-30 s, so it stays near per-clip streaming instead of
+  collapsing like one unbroken stream. Full-split FLEURS WER above was
+  measured on <=35 s per-clip offline items and is unchanged. Short audio (all
+  38 packs, offline and streaming) is byte-identical to the pre-change
+  baseline.
+- **10-minute benchmark (GB10 CPU, 8 threads):** 600 s of concatenated
+  `tinyasr-en-ru-uk` audio: offline 14.7 s wall, streaming 38.9 s wall; peak
+  RSS for both ~745,040 KiB in the child-runner that also measures the
+  segments (short 35 s offline peak in the same runner was 429,016 KiB).
 - **Architecture/checkpoint caveats:** 3 Zipformer packs (`en-es-it-pt`,
   `en-fa`, `en-km`) are RNN-T without LSTM/duration/lang_dec; optional
   `lang_dec.weight` exists in 6 Zipformer packs and in all Zapformer packs
