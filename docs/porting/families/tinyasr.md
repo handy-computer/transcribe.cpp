@@ -281,7 +281,8 @@ not publication-ready):
 
 ```bash
 # (quant matrix, benchmark and bounded check below ran on the earlier
-# float32-checkpoint GGUFs and were not repeated for the INT4-derived ones)
+# float32-checkpoint GGUFs; full-split Q8_0/Q5_K_M/Q4_K_M numbers for the
+# INT4-derived GGUFs are in the table further down)
 
 # quant matrix for every pack (F16, Q8_0, Q6_K, Q5_K_M, Q4_K_M alongside F32)
 for g in models/tinyasr-*/tinyasr-*-F32.gguf; do
@@ -324,7 +325,24 @@ their tensors are byte-identical (see the 10-pack identity check). The published
 column is the upstream README table (INT4 runtime, beam=4, 400 clips), recorded
 for comparison only (the GPL runtime and its beam search are not our gate).
 
-Full-split WER for the remaining 34 packs (and uncovered rows such as `hy`), per-quant full-split WER,
+Quantized GGUFs made with `transcribe-quantize` from the INT4-derived F32
+files, same splits, C++ batch 1, CPU threads=1 (sizes are `en-ru-uk`; F32 is
+252 MB):
+
+| Language | Metric | F32 | `Q8_0` (71 MB) | `Q5_K_M` (57 MB) | `Q4_K_M` (53 MB) |
+| --- | --- | --- | --- | --- | --- |
+| `en` | WER | 7.88% | 7.89% | 7.86% | 8.08% |
+| `uk` | WER | 6.87% | 6.99% | 7.10% | 7.28% |
+| `ru` | WER | 6.75% | 6.77% | 6.85% | 6.98% |
+| `ka` | WER | 14.45% | 14.47% | 15.35% | 15.60% |
+| `zh` | CER | 9.78% | 9.75% | 9.74% | 9.87% |
+| `ja` | CER | 7.94% | 8.06% | 8.28% | 8.66% |
+
+`Q8_0` is the recommended small file: it stays within 0.13 pp of F32 on all six
+splits. The smaller presets lose up to 0.90 pp (`Q5_K_M`) and 1.16 pp
+(`Q4_K_M`).
+
+Full-split WER for the remaining 33 packs (and uncovered rows such as `hy`), other presets,
 the Stage 6 publication matrix (Apple M4 Max + AMD Ryzen 7 PRO 4750U) and
 Stage 8 ship docs/catalog/HF uploads remain open.
 
@@ -450,8 +468,7 @@ publication benchmarks/ship docs remain future work.
   float32-checkpoint GGUFs, and the 6-config
   full-split FLEURS test ref-dtype WER/CER gate (4,746/4,746 exact at batch 1
   and batch 8) are recorded in local validation artifacts (not committed);
-  full-split WER sweeps for the remaining packs/languages, per-quant
-  full-split WER, publication-rig benchmarks and ship docs/catalog/HF
+  full-split WER sweeps for the remaining packs/languages, quant WER for the other packs, publication-rig benchmarks and ship docs/catalog/HF
   publication remain open.
 - **Audio/licensing:** all `samples/fleurs-*.wav` clips are CC-BY-4.0 from
   `google/fleurs` (60 validation-split clips: 55 newly fetched + 5 from the
