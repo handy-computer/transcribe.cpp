@@ -31,9 +31,10 @@ struct DecoderState {
     std::vector<float>   recurrent;
     std::vector<float>   prediction;
     std::vector<int32_t> history;
-    int                  last_token = 0;
-    int                  skip       = 0;
-    bool                 started    = false;
+    int                  last_token   = 0;
+    int                  skip         = 0;
+    bool                 started      = false;
+    bool                 dumped_probe = false;  // set once debug probes belong to an earlier segment
 };
 
 // Consume only newly encoded frames. Append emissions to ids, carrying both

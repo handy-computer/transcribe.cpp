@@ -272,7 +272,7 @@ transcribe_status decode_chunk(const Weights &        w,
         if (session && session->poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
         }
-        const bool dump = !state.started && session && debug::enabled();
+        const bool dump = !state.started && !state.dumped_probe && session && debug::enabled();
         if (!state.started) {
             // Start the convolution at [blank, blank], but feed the LSTM only once.
             advance(w, state, 0, language, dump);

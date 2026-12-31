@@ -136,7 +136,7 @@ transcribe_status step(TinyASRSession & s) {
     }
     ggml_backend_tensor_get(g.stem.output, state.stem, 0, sizeof(state.stem));
     get_encoder_state(g.inputs, config, state.encoder);
-    if (debug::enabled() && state.chunks < 2 && !state.encoder.cache.empty()) {
+    if (debug::enabled() && state.committed_base == 0 && state.chunks < 2 && !state.encoder.cache.empty()) {
         const auto      base    = "stream." + std::to_string(state.chunks);
         const Stage &   first   = config.stages[0];
         const int       left    = config.left_context / first.factor;
@@ -210,7 +210,7 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     zap_read_stream_outputs(g.zap_stream, cfg, state.zap);
     const auto decode_start = ggml_time_us();
     s.t_encode_us += decode_start - encode_start;
-    if (debug::enabled() && i < 2 && state.chunks < 2) {
+    if (debug::enabled() && state.committed_base == 0 && i < 2 && state.chunks < 2) {
         const auto &       stg = cfg.stacks[0];
         const int          L   = cfg.left_context / stg.ds;
         const int          H   = stg.heads;
@@ -395,10 +395,12 @@ void reset_segment(TinyASRSession & s) {
     if (m.is_zap) {
         zap_stream_state_init(m.weights, m.zap_cfg, state.zap);
         zap_decode_state_init(m.zap_cfg, state.language, state.zap_decoder);
+        state.zap_decoder.dumped_probe = true;
         return;
     }
-    state.encoder = EncoderState{};
-    state.decoder = DecoderState{};
+    state.encoder              = EncoderState{};
+    state.decoder              = DecoderState{};
+    state.decoder.dumped_probe = true;
     std::fill(std::begin(state.stem), std::end(state.stem), 0.0f);
 }
 
