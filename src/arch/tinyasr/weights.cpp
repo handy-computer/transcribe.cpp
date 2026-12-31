@@ -1,5 +1,6 @@
 #include "weights.h"
 
+#include "ggml-backend.h"
 #include "ggml.h"
 #include "transcribe-log.h"
 #include "transcribe-meta.h"
@@ -445,18 +446,32 @@ transcribe_status read_header(const gguf_context * gguf, Tokenizer & tok, Config
     return TRANSCRIBE_OK;
 }
 
-// The CPU predictor and joiner operate on host floats. Expand only their
-// non-F32 tensors once, without changing the read-only GGUF mapping.
-transcribe_status Weights::prepare_decoder() {
-    decoder_f32.clear();
+// The predictor and joiner always run on host floats, whatever backend runs the
+// encoder, and the Zapformer graph builders read scalar parameters at build
+// time. F32 tensors in host memory are used in place; anything else is
+// copied (and expanded) once.
+static const float * host_data(const ggml_tensor * t) {
+    return t->buffer && ggml_backend_buffer_is_host(t->buffer) ? static_cast<const float *>(t->data) : nullptr;
+}
+
+transcribe_status Weights::prepare_host() {
+    constexpr int64_t max_parameter_size = 64;
+    host_f32.clear();
     for (const auto & [name, t] : tensors) {
-        if (name.rfind("decoder.", 0) != 0 && name.rfind("joiner.", 0) != 0 && name.rfind("lang_dec.", 0) != 0) {
+        if (name.rfind("decoder.", 0) != 0 && name.rfind("joiner.", 0) != 0 && name.rfind("lang_dec.", 0) != 0 &&
+            ggml_nelements(t) > max_parameter_size) {
             continue;
         }
         if (!t->data || !ggml_is_contiguous(t)) {
             return TRANSCRIBE_ERR_GGUF;
         }
+        const int64_t count = ggml_nelements(t);
         if (t->type == GGML_TYPE_F32) {
+            if (!host_data(t)) {
+                auto & data = host_f32[name];
+                data.resize(static_cast<size_t>(count));
+                ggml_backend_tensor_get(t, data.data(), 0, ggml_nbytes(t));
+            }
             continue;
         }
         const auto * traits = ggml_get_type_traits(t->type);
@@ -464,17 +479,18 @@ transcribe_status Weights::prepare_decoder() {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: cannot convert %s to F32", name.c_str());
             return TRANSCRIBE_ERR_GGUF;
         }
-        const int64_t count = ggml_nelements(t);
-        auto &        data  = decoder_f32[name];
+        std::vector<uint8_t> raw(ggml_nbytes(t));
+        ggml_backend_tensor_get(t, raw.data(), 0, raw.size());
+        auto & data = host_f32[name];
         data.resize(static_cast<size_t>(count));
-        traits->to_float(t->data, data.data(), count);
+        traits->to_float(raw.data(), data.data(), count);
     }
     return TRANSCRIBE_OK;
 }
 
 const float * Weights::host(const std::string & name) const {
-    const ggml_tensor * t = get(name);
-    return t->type == GGML_TYPE_F32 ? static_cast<const float *>(t->data) : decoder_f32.at(name).data();
+    const auto it = host_f32.find(name);
+    return it != host_f32.end() ? it->second.data() : static_cast<const float *>(get(name)->data);
 }
 
 // Shapes are in ggml order (innermost first).

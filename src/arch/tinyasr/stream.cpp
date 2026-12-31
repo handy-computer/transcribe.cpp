@@ -149,8 +149,8 @@ transcribe_status step(TinyASRSession & s) {
     }
     const auto decode_start = ggml_time_us();
     s.t_encode_us += decode_start - encode_start;
-    auto st = decode_chunk(m.weights, ggml_get_data_f32(g.output), config.chunk / 2, state.language, &s, state.decoder,
-                           state.ids, state.times);
+    auto st = decode_chunk(m.weights, read_output(g.output, state.encoded), config.chunk / 2, state.language, &s,
+                           state.decoder, state.ids, state.times);
     s.t_decode_us += ggml_time_us() - decode_start;
     if (st != TRANSCRIBE_OK) {
         return st;
@@ -237,7 +237,7 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
         debug::dump_tensor((base + ".final").c_str(), g.output, "encoder");
     }
     const int t_out = (chunk + cfg.out_ds - 1) / cfg.out_ds;
-    auto      dst   = zap_decode_chunk(cfg, m.zap_host, ggml_get_data_f32(g.output), t_out, state.language, &s,
+    auto      dst   = zap_decode_chunk(cfg, m.zap_host, read_output(g.output, state.encoded), t_out, state.language, &s,
                                        state.zap_decoder, state.ids, state.times);
     s.t_decode_us += ggml_time_us() - decode_start;
     if (dst != TRANSCRIBE_OK) {

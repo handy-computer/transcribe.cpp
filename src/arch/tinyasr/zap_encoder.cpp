@@ -32,8 +32,7 @@ ggml_tensor * slice_rows(ggml_context * ctx, ggml_tensor * x, int start, int cou
 }
 
 float host_scalar(const Weights & w, const std::string & name, int idx = 0) {
-    ggml_tensor * t = w.get(name);
-    return static_cast<const float *>(t->data)[idx];
+    return w.host(name)[idx];
 }
 
 ggml_tensor * swash(ggml_context * ctx, ggml_tensor * x) {
@@ -419,7 +418,7 @@ transcribe_status zap_build_full_graph(ggml_context *    ctx,
         {
             ggml_tensor * rw = w.get("enc." + std::to_string(s) + ".residual_scales");
             for (int i = 0; i < rscale_n; ++i) {
-                rscales[static_cast<size_t>(i)] = static_cast<const float *>(rw->data)[i];
+                rscales[static_cast<size_t>(i)] = host_scalar(w, rw->name, i);
             }
         }
         ggml_tensor * bypass = ggml_scale(ctx, src_t, rscales[0]);
@@ -837,7 +836,7 @@ transcribe_status zap_build_stream_graph(ggml_context *    ctx,
         {
             ggml_tensor * rw = w.get("enc." + std::to_string(s) + ".residual_scales");
             for (int i = 0; i < rscale_n; ++i) {
-                rscales[static_cast<size_t>(i)] = static_cast<const float *>(rw->data)[i];
+                rscales[static_cast<size_t>(i)] = host_scalar(w, rw->name, i);
             }
         }
         ggml_tensor * bypass = ggml_scale(ctx, src_t, rscales[0]);

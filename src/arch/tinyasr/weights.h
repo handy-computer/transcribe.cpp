@@ -68,11 +68,11 @@ struct Weights {
 
     bool has(const std::string & name) const { return tensors.find(name) != tensors.end(); }
 
-    transcribe_status prepare_decoder();
+    transcribe_status prepare_host();
     const float *     host(const std::string & name) const;
 
   private:
-    std::unordered_map<std::string, std::vector<float>> decoder_f32;
+    std::unordered_map<std::string, std::vector<float>> host_f32;
 };
 
 transcribe_status read_header(const gguf_context * gguf,

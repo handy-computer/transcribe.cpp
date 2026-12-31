@@ -429,10 +429,15 @@ publication benchmarks/ship docs remain future work.
   coding-agent assistance. Human review and maintainer sign-off are still
   pending. No numbers here are fabricated; only commands actually run and
   outputs observed are recorded.
-- **Runtime constraints:** CPU-only in v1. `load_weights()` rejects any
-  non-CPU primary backend (`TRANSCRIBE_ERR_BACKEND`, log `tinyasr: CPU device
-  required`) because the predictor/joiner read host F32 weights; no
-  CUDA/Metal/Vulkan parity is claimed. Offline clips up to **35 s** (1750
+- **Runtime constraints:** `AUTO` selects the CPU; a GPU runs only on request
+  (`--backend metal`). The encoder then runs on that device, while the
+  predictor/joiner stay on the CPU with host copies of their weights. GPU
+  batches run serially. Checked on an M2 Pro with `en-ru-uk`, `fr-de` and
+  `ja`, F32 and Q8_0, offline and streaming: Metal and Vulkan (through
+  MoltenVK) give the same transcripts as the CPU on 8 clip/language pairs.
+  A GPU helps offline decoding, not 320 ms streaming, and Vulkan streaming is
+  slower than the CPU there. CUDA and native Vulkan drivers are untested.
+  Offline clips up to **35 s** (1750
   subsampled frames) keep the full-context path byte-identically. Longer
   offline input has no length rejection (`max_audio_ms = 0`,
   `TRANSCRIBE_FEATURE_LONG_FORM = true`): it is cut at pauses into pieces of

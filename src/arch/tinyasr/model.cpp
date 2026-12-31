@@ -103,12 +103,8 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
     auto * m       = static_cast<TinyASRModel *>(model);
     // Let the common loader validate an exact device against the original request.
     auto   request = params->backend;
-    if (!params->device) {
-        if (request == TRANSCRIBE_BACKEND_AUTO) {
-            request = TRANSCRIBE_BACKEND_CPU_ACCEL;
-        } else if (request != TRANSCRIBE_BACKEND_CPU && request != TRANSCRIBE_BACKEND_CPU_ACCEL) {
-            return TRANSCRIBE_ERR_BACKEND;
-        }
+    if (!params->device && request == TRANSCRIBE_BACKEND_AUTO) {
+        request = TRANSCRIBE_BACKEND_CPU_ACCEL;
     }
     std::unique_ptr<gguf_context, decltype(&gguf_free)> data(
         gguf_init_from_file(loader.path().c_str(), { true, &m->ctx_meta }), gguf_free);
@@ -128,11 +124,6 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
     if (auto st = load_common::init_backends(request, params->device, "tinyasr", m->plan); st != TRANSCRIBE_OK) {
         return st;
     }
-    // The predictor reads host weights directly. Reject GPU primaries before placing weights.
-    if (m->plan.primary_kind != BackendKind::Cpu) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: CPU device required");
-        return TRANSCRIBE_ERR_BACKEND;
-    }
     m->backend         = ggml_backend_name(m->plan.primary);
     m->primary_backend = m->plan.primary;
     if (auto st =
@@ -140,7 +131,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
         st != TRANSCRIBE_OK) {
         return st;
     }
-    if (auto st = m->weights.prepare_decoder(); st != TRANSCRIBE_OK) {
+    if (auto st = m->weights.prepare_host(); st != TRANSCRIBE_OK) {
         return st;
     }
     if (m->is_zap) {
@@ -392,6 +383,15 @@ static transcribe_status graph_oom(const char * stage) {
     return TRANSCRIBE_ERR_OOM;
 }
 
+const float * read_output(const ggml_tensor * output, std::vector<float> & copy) {
+    if (ggml_backend_buffer_is_host(output->buffer)) {
+        return ggml_get_data_f32(output);
+    }
+    copy.resize(static_cast<size_t>(ggml_nelements(output)));
+    ggml_backend_tensor_get(output, copy.data(), 0, ggml_nbytes(output));
+    return copy.data();
+}
+
 transcribe_status compute_graph(transcribe_session & s, const EncoderGraph & g) {
     const auto status = ggml_backend_sched_graph_compute(s.sched, g.graph);
     if (status == GGML_STATUS_ALLOC_FAILED) {
@@ -541,16 +541,18 @@ transcribe_status decode_full_context(transcribe_session &          s,
         const auto name = "enc.final.b" + std::to_string(batch_index);
         debug::dump_tensor(name.c_str(), output, "encoder");
     }
+    std::vector<float>     copy;
+    const float *          encoded = read_output(output, copy);
     std::vector<int32_t>   piece;
     std::vector<TokenTime> piece_times;
     auto *                 callback_session = batch_index < 0 || s.abort_cb ? &s : nullptr;
     transcribe_status      st;
     if (g.is_zap) {
-        st = zap_decode(m.zap_cfg, m.zap_host, ggml_get_data_f32(output), static_cast<int>(output->ne[1]), lang,
-                        callback_session, offset_ms, piece, piece_times);
+        st = zap_decode(m.zap_cfg, m.zap_host, encoded, static_cast<int>(output->ne[1]), lang, callback_session,
+                        offset_ms, piece, piece_times);
     } else {
-        st = decode(m.weights, ggml_get_data_f32(output), static_cast<int>(output->ne[1]), lang, callback_session,
-                    offset_ms, piece, piece_times);
+        st = decode(m.weights, encoded, static_cast<int>(output->ne[1]), lang, callback_session, offset_ms, piece,
+                    piece_times);
     }
     if (st != TRANSCRIBE_OK) {
         return st;
@@ -721,7 +723,8 @@ transcribe_status run_batch(transcribe_session *          session,
     // Never invoke a caller callback from a worker. A long item is cut and
     // decoded on the calling thread, so any long item sends the whole batch
     // through the serial path; its segments use the session's graph scratch.
-    if (session->abort_cb || session->n_threads == 1 || n == 1 || any_long) {
+    // GPU batches are serial too: workers would only contend for one device.
+    if (session->abort_cb || session->n_threads == 1 || n == 1 || any_long || m.plan.primary_kind != BackendKind::Cpu) {
         return run_batch_serial(session, pcm, n_samples, n, [&](const float * samples, int count) {
             session->release_scratch();
             // The serial helper records invalid slots without calling this lambda.

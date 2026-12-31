@@ -87,6 +87,7 @@ struct StreamState {
     float                     stem[k_subsample_cache] = {};
     std::vector<float>        pcm;
     std::vector<float>        mel;
+    std::vector<float>        encoded;
     std::vector<int32_t>      ids;
     std::vector<TokenTime>    times;  // parallel to ids
     transcribe_timestamp_kind timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
@@ -110,6 +111,8 @@ struct TinyASRSession final : transcribe_session {
 };
 
 int                       language_index(const transcribe_model & model, const char * language);
+// Encoder output on the host: in place for host buffers, else copied into `copy`.
+const float *             read_output(const ggml_tensor * output, std::vector<float> & copy);
 transcribe_status         compute_graph(transcribe_session & s, const EncoderGraph & g);
 // Offline long-form decode: split at pauses into <=30 s pieces, decode each
 // with the full-context graph, concatenate token ids and render once.
