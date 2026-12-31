@@ -134,15 +134,15 @@ int main() {
     check_shape("joiner.encoder_proj.weight", ggml_get_tensor(tm->ctx_meta, "joiner.encoder_proj.weight"),
                 { hp.joiner_dim, hp.joiner_dim });
     if (!hp.zapformer) {
-        // The primary Zipformer pack has the full Zipformer2 encoder shape
-        // and tensor count; other Zipformer packs may differ, so only assert
-        // the exact catalog on the known reference pack.
+        // Zipformer2 packs with vocab_size == 4128 share the full encoder shape
+        // and at least the 771 core tensors (TZF3-converted packs may also carry
+        // optional tensors such as EOU heads).
         if (hp.vocab_size == 4128) {
             check_shape("encoder_embed.conv.7.weight", ggml_get_tensor(tm->ctx_meta, "encoder_embed.conv.7.weight"),
                         { 3, 3, 32, 128 });
             check_shape("encoder.3.layer.0.feed_forward1.in_proj.weight",
                         ggml_get_tensor(tm->ctx_meta, "encoder.3.layer.0.feed_forward1.in_proj.weight"), { 512, 1152 });
-            CHECK_EQ(n_tensors, 771);
+            CHECK(n_tensors >= 771);
         }
     } else {
         check_shape("encoder_embed.conv.0.weight", ggml_get_tensor(tm->ctx_meta, "encoder_embed.conv.0.weight"),
