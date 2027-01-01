@@ -155,9 +155,9 @@ give identical transcripts (4,746/4,746). Nothing has been published.
   language-row cases covering all configured rows except `si`/`sq`, whose
   FLEURS configs do not exist, plus the no-hint `en-ru-uk/jfk` default-row-0
   case) and **38 streaming** cases (one per variant). Audio: 60 FLEURS
-  validation-split clips in `samples/fleurs-*.wav` (55 newly fetched + 5 from
-  the first pass) plus 8 existing test-split `fleurs-*` clips reused (68
-  `samples/fleurs-*.wav` total); `tt`/`ba` fall back to `fleurs-ru.wav` and
+  validation-split clips in `samples/fleurs-*.wav` (downloaded by
+  `scripts/fetch_tinyasr_samples.py`, not committed) plus 8 committed
+  test-split `fleurs-*` clips reused (68 clips in total); `tt`/`ba` fall back to `fleurs-ru.wav` and
   `tk` to `fleurs-tr.wav` (out-of-domain; flagged in sanity check).
 - Tolerances: `tests/tolerances/tinyasr.json` finalized from observed C++ vs
   reference drift over all 137 cases — 20 tensor names, 1362 tensor pairs,
@@ -194,9 +194,9 @@ give identical transcripts (4,746/4,746). Nothing has been published.
   weights and GGUFs live under a local model cache outside the repository.
   Quant/bench/WER measurement reports and logs are local validation artifacts
   (not committed).
-- Sample audio: `samples/fleurs-<code>.wav` (60 validation clips added + 8
-  reused; CC-BY-4.0 provenance table in `samples/README.md`, per-clip JSON
-  provenance stored with local validation artifacts, not committed).
+- Sample audio: `samples/fleurs-<code>.wav` (60 validation clips downloaded by
+  `scripts/fetch_tinyasr_samples.py` + 8 committed; CC-BY-4.0, see
+  `samples/README.md`).
 - Validation evidence (local logs/dumps, not committed): reference and C++
   validation logs, Gate A/B preflight logs, transcript/sanity summaries,
   worst-observed drift JSON, model/provenance tables, and generated tensor
@@ -212,6 +212,9 @@ directory containing the released `<pack>.tzf.gz` models when they are not
 inside the local snapshot):
 
 ```bash
+# FLEURS clips named by the manifests (not committed; SHA-256 checked)
+uv run scripts/fetch_tinyasr_samples.py
+
 export TRANSCRIBE_TINYASR_TZF_DIR=<tzf-dir>
 uv run scripts/validate.py ref --family tinyasr --variant tinyasr-en-ru-uk \
   --model <pinned-TinyASR-snapshot>
@@ -536,8 +539,8 @@ publication benchmarks/ship docs remain future work.
   publication remain open.
 - **Audio/licensing:** all `samples/fleurs-*.wav` clips are CC-BY-4.0 from
   `google/fleurs` (60 validation-split clips: 55 newly fetched + 5 from the
-  first pass; 8 existing test-split clips reused, 68 total; provenance JSONs
-  stored with local validation artifacts and tabulated in `samples/README.md`).
+  first pass; 8 existing test-split clips reused, 68 total). The 60 are not
+  committed; `scripts/fetch_tinyasr_samples.py` lists and downloads them.
   Fallback rows `tt`/`ba` use `fleurs-ru.wav` and `tk` uses `fleurs-tr.wav`
   and are out-of-domain (flagged in sanity check); `si`/`sq` rows are omitted
   because FLEURS has no config. Oracle oddities worth noting:

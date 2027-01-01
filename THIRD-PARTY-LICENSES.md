@@ -24,6 +24,15 @@ pinned artifact handling and F32 conversion. Its license text is
 It is not linked into native binaries. Model-weight attribution and licenses
 are separate; see [`docs/models/phonon-2.md`](docs/models/phonon-2.md).
 
+The TinyASR family in `src/arch/tinyasr/` and its tooling
+(`scripts/lib/tinyasr_tzf.py`, `scripts/lib/tinyasr_reference.py`) are ported
+from the Apache-2.0 model sources of `TelegramMessenger/TinyASR` at
+`0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`. The runtime is a C++
+reimplementation, and the tooling reads the released weights and expands them to
+F32. The Apache-2.0 license text is
+[`scripts/lib/phonon-LICENSE-Apache-2.0.txt`](scripts/lib/phonon-LICENSE-Apache-2.0.txt).
+Model-weight attribution is separate.
+
 ---
 
 ## ggml
