@@ -503,6 +503,12 @@ publication benchmarks/ship docs remain future work.
   behind on `uk` and about 5 pp behind on `ja` and `ka`. The pause detector
   was tuned on limited data. Short audio (all 38 packs, offline and streaming)
   is byte-identical to the build before segmentation.
+- **Very quiet audio:** long recordings at a very low level can lose text,
+  more in streaming than offline. With the long files scaled to a 0.006 peak,
+  streaming error rises from 21.6% to 48.5% CER (`ja`) and from 14.5% to 61.6%
+  WER (`en`), and `ja` offline from 10.0% to 29.4%. The upstream PyTorch model
+  also stays blank when a stream starts on very quiet speech, as happens after a
+  pause reset. No gain normalisation is applied.
 - **10-minute benchmark (GB10 CPU, 8 threads):** 600 s of audio through
   `tinyasr-en-ru-uk`: offline 15.6 s wall, peak RSS 412,084 KiB; streaming
   37.7 s wall, peak RSS 294,456 KiB (a 35 s offline clip peaks at 431,396 KiB).
