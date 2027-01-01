@@ -455,11 +455,17 @@ static const float * host_data(const ggml_tensor * t) {
 }
 
 transcribe_status Weights::prepare_host() {
-    constexpr int64_t max_parameter_size = 64;
+    const std::string residual_scales = ".residual_scales";
     host_f32.clear();
     for (const auto & [name, t] : tensors) {
-        if (name.rfind("decoder.", 0) != 0 && name.rfind("joiner.", 0) != 0 && name.rfind("lang_dec.", 0) != 0 &&
-            ggml_nelements(t) > max_parameter_size) {
+        const bool decoder =
+            name.rfind("decoder.", 0) == 0 || name.rfind("joiner.", 0) == 0 || name.rfind("lang_dec.", 0) == 0;
+        // Encoder parameters read while building a graph: scalars, and one
+        // residual scale per layer whatever the depth.
+        const bool parameter = ggml_nelements(t) == 1 || (name.size() > residual_scales.size() &&
+                                                          name.compare(name.size() - residual_scales.size(),
+                                                                       residual_scales.size(), residual_scales) == 0);
+        if (!decoder && !parameter) {
             continue;
         }
         if (!t->data || !ggml_is_contiguous(t)) {

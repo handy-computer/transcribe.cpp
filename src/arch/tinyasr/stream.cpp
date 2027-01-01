@@ -229,7 +229,7 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
         return TRANSCRIBE_OK;
     }
     const int frames = first + compute_fbank(state.pcm.data() + first * hop, end - first * hop, state.mel);
-    if (frames < f_need || ws + mel_win > frames) {
+    if (frames < f_need || ws < 0 || ws + mel_win > frames) {
         return TRANSCRIBE_OK;
     }
     const auto encode_start = ggml_time_us();
