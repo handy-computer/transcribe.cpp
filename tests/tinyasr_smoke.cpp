@@ -169,7 +169,8 @@ int main() {
     for (const char * file : { "arch_tinyasr_bad_zap_context.gguf", "arch_tinyasr_bad_zap_downsampling.gguf",
                                "arch_tinyasr_bad_zap_decoder_dim.gguf", "arch_tinyasr_bad_zap_langs.gguf",
                                "arch_tinyasr_bad_zap_freqs.gguf", "arch_tinyasr_bad_zap_encoder_dim.gguf",
-                               "arch_tinyasr_bad_zap_odd_factor.gguf", "arch_tinyasr_bad_zap_uneven_factor.gguf" }) {
+                               "arch_tinyasr_bad_zap_odd_factor.gguf", "arch_tinyasr_bad_zap_uneven_factor.gguf",
+                               "arch_tinyasr_bad_zap_chunk.gguf" }) {
         transcribe_model_free(load(file, true, TRANSCRIBE_ERR_GGUF));
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;

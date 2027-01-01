@@ -3009,6 +3009,7 @@ def _emit_tinyasr_fixtures(out_dir: Path) -> None:
     # Header-only Zapformer geometry the runtime cannot run.
     for suffix, overrides in (
         ("context", {"context": 17}),
+        ("chunk", {"chunk": 2, "downsampling_factor": [1, 2, 2, 2]}),
         ("downsampling", {"output_downsampling_factor": 3}),
         ("decoder_dim", {"decoder_dim": 1024}),
         ("langs", {"n_langs": 17}),

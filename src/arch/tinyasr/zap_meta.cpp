@@ -193,7 +193,8 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
             cfg.own = std::move(own);
         }
     }
-    if (cfg.chunk < 2 || cfg.chunk % 2 != 0 || cfg.left_context <= 0 || cfg.vocab <= 0) {
+    // Streaming window i > 0 starts at mel frame i * 2 * chunk - 6.
+    if (cfg.chunk < 4 || cfg.chunk % 2 != 0 || cfg.left_context <= 0 || cfg.vocab <= 0) {
         return bad_key("stt.tinyasr geometry");
     }
 
