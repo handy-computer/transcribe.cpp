@@ -272,13 +272,15 @@ void linear_many(const float *         matrix,
                  float * const *       y,
                  int                   n,
                  int                   rows,
-                 int                   cols) {
+                 int                   cols,
+                 RowPool *             pool) {
 #if TRANSCRIBE_HAS_BLAS
     for (int v = 0; v < n; ++v) {
         linear(matrix, bias, x[v], y[v], rows, cols);
     }
+    (void) pool;
 #else
-    linear_blocked(matrix, bias, x, y, n, rows, cols);
+    linear_blocked(matrix, bias, x, y, n, rows, cols, pool);
 #endif
 }
 
@@ -286,7 +288,7 @@ void linear_many(const float *         matrix,
 // and the LSTM's input product computed once per token.
 class BatchPredictor {
   public:
-    BatchPredictor(const Weights & w, int language) : w_(w), language_(language) {}
+    BatchPredictor(const Weights & w, int language, RowPool * pool) : w_(w), language_(language), pool_(pool) {}
 
     void advance(DecoderState * const * states, const int32_t * tokens, int n) {
         const Config & cfg      = w_.config;
@@ -299,7 +301,7 @@ class BatchPredictor {
                 x_[static_cast<size_t>(v)] = input(*states[v]).data();
                 y_[static_cast<size_t>(v)] = output(*states[v]).data();
             }
-            linear_many(w_.host(weight), bias ? w_.host(bias) : nullptr, x_.data(), y_.data(), n, rows, dim);
+            linear_many(w_.host(weight), bias ? w_.host(bias) : nullptr, x_.data(), y_.data(), n, rows, dim, pool_);
         };
         if (has_lstm) {
             apply(
@@ -340,13 +342,14 @@ class BatchPredictor {
             entry->second.resize(static_cast<size_t>(4 * dim));
             float * y = entry->second.data();
             linear_many(w_.host("decoder.lstm.weight_ih_l0"), w_.host("decoder.lstm.bias_ih_l0"), &x, &y, 1, 4 * dim,
-                        dim);
+                        dim, pool_);
         }
         return entry->second;
     }
 
     const Weights &                   w_;
     const int                         language_;
+    RowPool * const                   pool_;
     std::map<int, std::vector<float>> inputs_;
     std::vector<const float *>        x_;
     std::vector<float *>              y_;
@@ -387,7 +390,8 @@ transcribe_status decode_beam(const Weights &          w,
     DecoderState initial;
     init_state(cfg, initial);
     advance(w, initial, 0, language, false);
-    BatchPredictor predictor(w, language);
+    RowPool        pool(beam_threads(session));
+    BatchPredictor predictor(w, language, &pool);
 
     // Project every encoder frame up front.
     std::vector<float> acoustic(static_cast<size_t>(std::max(frames, 0)) * dim);
@@ -400,7 +404,7 @@ transcribe_status decode_beam(const Weights &          w,
             y[v] = acoustic.data() + static_cast<size_t>(frame + v) * dim;
         }
         linear_many(w.host("joiner.encoder_proj.weight"), w.host("joiner.encoder_proj.bias"), x, y, n, dim,
-                    cfg.encoder_width);
+                    cfg.encoder_width, &pool);
     }
 
     std::vector<float>         joint;
@@ -425,7 +429,7 @@ transcribe_status decode_beam(const Weights &          w,
             const int rows = intervals[i].end - intervals[i].start;
             if (rows > 0) {
                 linear_many(matrix + static_cast<size_t>(intervals[i].start) * dim, bias + intervals[i].start,
-                            inputs.data(), outputs.data(), n, rows, dim);
+                            inputs.data(), outputs.data(), n, rows, dim, &pool);
                 for (float *& out : outputs) {
                     out += rows;
                 }
@@ -433,7 +437,7 @@ transcribe_status decode_beam(const Weights &          w,
         }
         if (has_duration) {
             linear_many(w.host("joiner.duration_linear.weight"), w.host("joiner.duration_linear.bias"), inputs.data(),
-                        durations, n, k_durations, dim);
+                        durations, n, k_durations, dim, &pool);
         }
     };
     auto push = [&](DecoderState * const * states, const int32_t * tokens, int n) {

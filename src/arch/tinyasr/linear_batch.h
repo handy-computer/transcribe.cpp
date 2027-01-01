@@ -5,10 +5,20 @@
 // partial sums, then bias, partial sums and tail), so on a given build the
 // blocking changes speed, not values. Builds that contract multiply-add differently
 // for vector types (x86 with -march=native) may differ in the last bits.
+// Each output row is independent, so a RowPool can split the rows over threads
+// without changing any value.
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <vector>
 
 namespace transcribe::tinyasr {
 namespace kernel {
@@ -85,49 +95,157 @@ void block(const float * matrix, const float * bias, const float * const * x, fl
 }
 
 template <int R, int V>
-void all_rows(const float *         matrix,
-              const float *         bias,
-              const float * const * x,
-              float * const *       y,
-              int                   rows,
-              int                   cols) {
-    int i = 0;
-    for (; i + R <= rows; i += R) {
+void row_range(const float *         matrix,
+               const float *         bias,
+               const float * const * x,
+               float * const *       y,
+               int                   first,
+               int                   last,
+               int                   cols) {
+    int i = first;
+    for (; i + R <= last; i += R) {
         block<R, V>(matrix, bias, x, y, i, cols);
     }
-    for (; i < rows; ++i) {
+    for (; i < last; ++i) {
         block<1, V>(matrix, bias, x, y, i, cols);
+    }
+}
+
+// Rows [first, last) against all n vectors. The block shapes keep the
+// accumulators in registers: 32 of them on AArch64, 16 assumed elsewhere.
+inline void vector_groups(const float *         matrix,
+                          const float *         bias,
+                          const float * const * x,
+                          float * const *       y,
+                          int                   n,
+                          int                   first,
+                          int                   last,
+                          int                   cols) {
+    int v = 0;
+#if defined(__aarch64__)
+    for (; v + 4 <= n; v += 4) {
+        row_range<2, 4>(matrix, bias, x + v, y + v, first, last, cols);
+    }
+    for (; v + 2 <= n; v += 2) {
+        row_range<4, 2>(matrix, bias, x + v, y + v, first, last, cols);
+    }
+#else
+    for (; v + 2 <= n; v += 2) {
+        row_range<2, 2>(matrix, bias, x + v, y + v, first, last, cols);
+    }
+#endif
+    for (; v < n; ++v) {
+        row_range<4, 1>(matrix, bias, x + v, y + v, first, last, cols);
     }
 }
 
 }  // namespace kernel
 
+// Worker threads that live for one beam decode. run() is a fork-join: the
+// products are tens of microseconds and follow each other closely, so a worker
+// yields for a while before it sleeps.
+class RowPool {
+  public:
+    // threads counts the calling thread. A failed launch leaves fewer workers.
+    explicit RowPool(int threads) {
+        for (int t = 1; t < threads; ++t) {
+            try {
+                workers_.emplace_back([this] { work(); });
+            } catch (const std::system_error &) {
+                break;
+            }
+        }
+    }
+
+    ~RowPool() {
+        stop_ = true;
+        start();
+        for (std::thread & worker : workers_) {
+            worker.join();
+        }
+    }
+
+    RowPool(const RowPool &)             = delete;
+    RowPool & operator=(const RowPool &) = delete;
+
+    int threads() const { return static_cast<int>(workers_.size()) + 1; }
+
+    // Calls task() on every thread and returns when all have. task must not throw.
+    template <class Task> void run(const Task & task) {
+        task_ = &task;
+        call_ = [](const void * t) {
+            (*static_cast<const Task *>(t))();
+        };
+        busy_.store(static_cast<int>(workers_.size()), std::memory_order_relaxed);
+        start();
+        task();
+        while (busy_.load(std::memory_order_acquire) != 0) {
+            std::this_thread::yield();
+        }
+    }
+
+  private:
+    static constexpr int k_yields = 2000;
+
+    void start() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            generation_.fetch_add(1, std::memory_order_release);
+        }
+        wake_.notify_all();
+    }
+
+    void work() {
+        for (uint64_t seen = 0;; ++seen) {
+            for (int i = 0; i < k_yields && generation_.load(std::memory_order_acquire) == seen; ++i) {
+                std::this_thread::yield();
+            }
+            if (generation_.load(std::memory_order_acquire) == seen) {
+                std::unique_lock<std::mutex> lock(mutex_);
+                wake_.wait(lock, [&] { return generation_.load(std::memory_order_acquire) != seen; });
+            }
+            if (stop_) {
+                return;
+            }
+            call_(task_);
+            busy_.fetch_sub(1, std::memory_order_release);
+        }
+    }
+
+    std::vector<std::thread> workers_;
+    std::mutex               mutex_;
+    std::condition_variable  wake_;
+    std::atomic<uint64_t>    generation_{ 0 };
+    std::atomic<int>         busy_{ 0 };
+    std::atomic<bool>        stop_{ false };
+    const void *             task_ = nullptr;
+    void (*call_)(const void *)    = nullptr;
+};
+
 // matrix is [rows, cols] row-major, x[v] has cols values, y[v] rows values and
-// bias rows values or is null. The block shapes keep the accumulators in
-// registers: 32 of them on AArch64, 16 assumed elsewhere.
+// bias rows values or is null.
 inline void linear_blocked(const float *         matrix,
                            const float *         bias,
                            const float * const * x,
                            float * const *       y,
                            int                   n,
                            int                   rows,
-                           int                   cols) {
-    int v = 0;
-#if defined(__aarch64__)
-    for (; v + 4 <= n; v += 4) {
-        kernel::all_rows<2, 4>(matrix, bias, x + v, y + v, rows, cols);
+                           int                   cols,
+                           RowPool *             pool = nullptr) {
+    // Below this many multiply-adds, waking the workers costs more than it saves.
+    constexpr size_t k_min_parallel = 100000;
+    if (!pool || pool->threads() == 1 || static_cast<size_t>(rows) * cols * n < k_min_parallel) {
+        kernel::vector_groups(matrix, bias, x, y, n, 0, rows, cols);
+        return;
     }
-    for (; v + 2 <= n; v += 2) {
-        kernel::all_rows<4, 2>(matrix, bias, x + v, y + v, rows, cols);
-    }
-#else
-    for (; v + 2 <= n; v += 2) {
-        kernel::all_rows<2, 2>(matrix, bias, x + v, y + v, rows, cols);
-    }
-#endif
-    for (; v < n; ++v) {
-        kernel::all_rows<4, 1>(matrix, bias, x + v, y + v, rows, cols);
-    }
+    // Threads take chunks as they finish them, so a slow or busy core does less.
+    const int        chunk = std::max(1, rows / (pool->threads() * 8) / 16) * 16;
+    std::atomic<int> next{ 0 };
+    pool->run([&] {
+        for (int first = next.fetch_add(chunk); first < rows; first = next.fetch_add(chunk)) {
+            kernel::vector_groups(matrix, bias, x, y, n, first, std::min(rows, first + chunk), cols);
+        }
+    });
 }
 
 }  // namespace transcribe::tinyasr

@@ -70,10 +70,9 @@ void dump_row(const char * name, const float * row, int width) {
     debug::dump_host_f32(name, row, width, shape, 2, "decoder");
 }
 
-using LinearFn = void (*)(const float *, const float *, const float *, float *, int, int);
-
 // Greedy search passes linear(); the beam search a faster kernel with the same sums.
-void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st, LinearFn apply = linear) {
+template <class Apply>
+void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st, const Apply & apply) {
     const int dim     = k_zap_decoder_dim;
     const int context = hw.context;
     const int k1      = hw.k1;
@@ -156,6 +155,10 @@ void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st, Li
         }
     }
     apply(hw.dec_proj_w, hw.dec_proj_b, st.dec_out, st.dec_proj, dim, dim);
+}
+
+void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
+    predictor_step(hw, lang, st, linear);
 }
 
 void push_token(const ZapHostWeights & hw, int lang, ZapDecodeState & st, int id) {
@@ -250,18 +253,16 @@ void linear_many(const float *         matrix,
                  float * const *       y,
                  int                   n,
                  int                   in_dim,
-                 int                   out_dim) {
+                 int                   out_dim,
+                 RowPool *             pool) {
 #if TRANSCRIBE_HAS_BLAS
     for (int v = 0; v < n; ++v) {
         linear(matrix, bias, x[v], y[v], in_dim, out_dim);
     }
+    (void) pool;
 #else
-    linear_blocked(matrix, bias, x, y, n, out_dim, in_dim);
+    linear_blocked(matrix, bias, x, y, n, out_dim, in_dim, pool);
 #endif
-}
-
-void linear_one(const float * matrix, const float * bias, const float * x, float * y, int in_dim, int out_dim) {
-    linear_many(matrix, bias, &x, &y, 1, in_dim, out_dim);
 }
 
 // EXPERIMENTAL: beam search over the frames of one full-context utterance.
@@ -289,9 +290,14 @@ transcribe_status zap_decode_beam(const ZapConfig &        cfg,
     };
     std::map<Window, std::array<float, k_zap_decoder_dim>> predicted;
 
+    RowPool pool(beam_threads(session));
+    auto    apply = [&](const float * matrix, const float * bias, const float * x, float * y, int in_dim, int out_dim) {
+        linear_many(matrix, bias, &x, &y, 1, in_dim, out_dim, &pool);
+    };
+
     ZapDecodeState initial;
     zap_decode_state_init(cfg, initial);
-    predictor_step(hw, lang, initial, linear_one);
+    predictor_step(hw, lang, initial, apply);
 
     // Project every encoder frame up front.
     std::vector<float> acoustic(static_cast<size_t>(std::max(frames, 0)) * dim);
@@ -303,7 +309,7 @@ transcribe_status zap_decode_beam(const ZapConfig &        cfg,
             x[v] = encoded + static_cast<size_t>(frame + v) * dim;
             y[v] = acoustic.data() + static_cast<size_t>(frame + v) * dim;
         }
-        linear_many(hw.enc_proj_w, hw.enc_proj_b, x, y, n, dim, dim);
+        linear_many(hw.enc_proj_w, hw.enc_proj_b, x, y, n, dim, dim, &pool);
     }
 
     // Joiner rows already computed for the current frame, by window.
@@ -361,13 +367,13 @@ transcribe_status zap_decode_beam(const ZapConfig &        cfg,
                 outputs[static_cast<size_t>(v)] = cache[first_new + v].tokens.data() + column;
             }
             linear_many(hw.out_w + static_cast<size_t>(begin) * dim, hw.out_b ? hw.out_b + begin : nullptr,
-                        inputs.data(), outputs.data(), fresh, dim, end - begin);
+                        inputs.data(), outputs.data(), fresh, dim, end - begin, &pool);
             column += static_cast<size_t>(end - begin);
         }
         for (int v = 0; v < fresh; ++v) {
             outputs[static_cast<size_t>(v)] = cache[first_new + v].spans;
         }
-        linear_many(hw.dur_w, hw.dur_b, inputs.data(), outputs.data(), fresh, dim, durations);
+        linear_many(hw.dur_w, hw.dur_b, inputs.data(), outputs.data(), fresh, dim, durations, &pool);
         for (int h = 0; h < n; ++h) {
             const Row & row = cache[row_of[static_cast<size_t>(h)]];
             std::copy(row.tokens.begin(), row.tokens.end(), tokens[h]);
@@ -383,7 +389,7 @@ transcribe_status zap_decode_beam(const ZapConfig &        cfg,
             st.window[hw.context - 1] = tokens[h];
             const auto [entry, added] = predicted.try_emplace(window_of(st));
             if (added) {
-                predictor_step(hw, lang, st, linear_one);
+                predictor_step(hw, lang, st, apply);
                 std::copy_n(st.dec_proj, k_zap_decoder_dim, entry->second.begin());
             } else {
                 std::copy(entry->second.begin(), entry->second.end(), st.dec_proj);

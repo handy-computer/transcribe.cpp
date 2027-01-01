@@ -372,13 +372,28 @@ beam ones and differ from the [Accuracy](#accuracy) table by up to 0.11 points:
 Other languages and packs, quantized files and other widths (apart from width 1,
 which gave the greedy text on these three splits) are not measured.
 
+**Speed.** Mean time per clip (mel, encoder and decode) over 50 clips of each
+split, three alternating rounds, F32, no BLAS, on a shared DGX Spark (load 3.5
+to 8.5):
+
+| Language | 8 threads: greedy | 8 threads: beam 4 | 4 threads: greedy | 4 threads: beam 4 |
+| --- | --- | --- | --- | --- |
+| `he` | 255 ms | 285 ms (1.12x) | 368 ms | 395 ms (1.07x) |
+| `ru` | 314 ms | 347 ms (1.11x) | 435 ms | 452 ms (1.04x) |
+| `en` | 219 ms | 228 ms (1.04x) | 315 ms | 328 ms (1.04x) |
+
+The decode step alone takes 1.1 to 2.2 times as long as greedy's, and the beam
+runs it on several threads, so the extra CPU time is larger than these ratios
+suggest (not measured).
+
 **Implementation.** The beam feeds each distinct token sequence to the predictor
-once and scores all hypotheses of a round in one pass over each matrix. The
-kernel sums in the same order as greedy's, so batching does not change the
-scores on a given build, except that an x86 build with `-march=native` may
-differ in the last bits. BLAS builds (which includes every Apple build, through
-Accelerate) make one BLAS call per vector. Beam search costs more time than
-greedy search.
+once, scores all hypotheses of a round in one pass over each matrix, and splits
+the rows of the larger products over the session's threads (at most 8); greedy
+search stays on one decode thread. The kernel sums in the same order as
+greedy's, so batching and threading do not change the scores on a given build,
+except that an x86 build with `-march=native` may differ in the last bits. BLAS
+builds (which includes every Apple build, through Accelerate) make one BLAS call
+per vector and start no beam threads; their speed is not measured.
 
 ## Notes
 

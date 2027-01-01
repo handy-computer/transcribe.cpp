@@ -1,10 +1,12 @@
 // TinyASR beam search (src/arch/tinyasr/beam.h) on hand-made probability
 // tables, no model.
 #include "arch/tinyasr/beam.h"
+#include "arch/tinyasr/linear_batch.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <set>
 #include <vector>
@@ -97,7 +99,38 @@ std::vector<float> split(int, const State & state) {
 
 }  // namespace
 
+// linear_blocked() with worker threads gives the bytes it gives without them.
+void check_row_pool() {
+    constexpr int      rows = 1000, cols = 301, n = 7;
+    std::vector<float> matrix(rows * cols), bias(rows), x(n * cols);
+    for (size_t i = 0; i < matrix.size(); ++i) {
+        matrix[i] = std::sin(static_cast<float>(i));
+    }
+    for (size_t i = 0; i < bias.size(); ++i) {
+        bias[i] = std::cos(static_cast<float>(i));
+    }
+    for (size_t i = 0; i < x.size(); ++i) {
+        x[i] = std::sin(0.7f * static_cast<float>(i));
+    }
+    std::vector<float> alone(n * rows), pooled(n * rows);
+    const float *      in[n];
+    float *            alone_out[n];
+    float *            pooled_out[n];
+    for (int v = 0; v < n; ++v) {
+        in[v]         = x.data() + v * cols;
+        alone_out[v]  = alone.data() + v * rows;
+        pooled_out[v] = pooled.data() + v * rows;
+    }
+    transcribe::tinyasr::RowPool pool(4);
+    for (int vectors = 1; vectors <= n; ++vectors) {
+        transcribe::tinyasr::linear_blocked(matrix.data(), bias.data(), in, alone_out, vectors, rows, cols);
+        transcribe::tinyasr::linear_blocked(matrix.data(), bias.data(), in, pooled_out, vectors, rows, cols, &pool);
+        CHECK(std::memcmp(alone.data(), pooled.data(), sizeof(float) * vectors * rows) == 0);
+    }
+}
+
 int main() {
+    check_row_pool();
     for (const int span : { 1, -1 }) {
         const Result narrow = search(2, 1, span, trap);
         CHECK(narrow.ids == std::vector<int32_t>({ 1 }));

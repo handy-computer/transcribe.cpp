@@ -7,6 +7,7 @@
 #pragma once
 
 #include "decoder.h"
+#include "transcribe-batch-util.h"
 #include "transcribe-session.h"
 #include "transcribe.h"
 
@@ -24,6 +25,19 @@ namespace transcribe::tinyasr {
 // first before it is moved on by one frame (TDT_MAX_SYM there). This
 // allows one token more per frame than greedy search, which caps at five.
 constexpr int k_beam_max_symbols = 5;
+
+// Threads for the beam's matrix products. Greedy search stays on one thread.
+inline int beam_threads(const transcribe_session * session) {
+#if TRANSCRIBE_HAS_BLAS
+    (void) session;
+    return 1;  // the products go to BLAS, which does its own threading
+#else
+    if (!session) {
+        return 1;
+    }
+    return std::min(session->n_threads > 0 ? session->n_threads : default_n_threads(), 8);
+#endif
+}
 
 struct BeamSpec {
     int                          frames    = 0;
