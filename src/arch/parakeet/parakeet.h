@@ -384,7 +384,7 @@ struct ParakeetSession final : public transcribe_session {
     int64_t buf_samples_left    = 0;  // L * encoder_frame2audio_samples
     int64_t buf_samples_chunk   = 0;
     int64_t buf_samples_right   = 0;
-    // Next sample index in stream_pcm_buffer to feed (= NeMo's
+    // Absolute index of the next audio sample to read (= NeMo's
     // `left_sample` at the start of the next step). 0 at stream_begin;
     // advances by num_new_samples after each emit.
     int64_t buf_next_audio_read = 0;
