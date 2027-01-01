@@ -8,7 +8,7 @@
       "kind": "hf_file",
       "path": "checkpoints/manifest.json",
       "status": "found",
-      "detail": "en-km.tzf.gz arch=zipformer origin=original bytes=247021960 sha256=a2ed8a40177a6221be50f57ca7ed16aa54b084d0e6c0374b74aeabc94cda1e54"
+      "detail": "en-km.tzf.gz arch=zipformer weight_origin=original runtime_sha256=3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590; float32 checkpoint checkpoints/float32/en-km/model.safetensors bytes=247021960 sha256=a2ed8a40177a6221be50f57ca7ed16aa54b084d0e6c0374b74aeabc94cda1e54"
     },
     "config": {
       "kind": "hf_file",
@@ -49,7 +49,7 @@
       "kind": "hf_file",
       "path": "models/en-km.tzf.gz",
       "status": "found",
-      "detail": "en-km.tzf.gz format=TZF3 bytes=3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590 expanded via train/dequantize.py --training-layout semantics; tensor_count=786 dropped_unsupported=[] transforms=['restored scalar parameter shapes']"
+      "detail": "en-km.tzf.gz format=TZF3 bytes=30127841 sha256=3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590 expanded via train/dequantize.py --training-layout semantics; tensor_count=786 dropped_unsupported=[] transforms=['restored scalar parameter shapes']"
     }
   },
   "variants": [
@@ -190,13 +190,12 @@
     "evidence": "Weights expanded from the released INT4 runtime file models/en-km.tzf.gz (TZF3, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=original) was not the source. Expanded tensors are float32 (count=786; transforms=['restored scalar parameter shapes']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
-        "F32": 790
+        "F32": 786
       },
       "weight_origin": "int4_tzf_dequantized",
-      "sha256": "a2ed8a40177a6221be50f57ca7ed16aa54b084d0e6c0374b74aeabc94cda1e54",
-      "bytes": 247021960,
       "weight_source_file": "en-km.tzf.gz",
       "weight_source_format": "TZF3",
+      "weight_source_bytes": 30127841,
       "weight_source_sha256": "3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590",
       "checkpoint_vocab_rows": 2080,
       "trimmed_vocab_rows": 0,
@@ -261,11 +260,10 @@
     "Full-context and cached streaming passes use distinct attention masks, convolution caches and finalization padding; verify both independently.",
     "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
     "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
-    "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
     "This checkpoint has NO joiner.duration_linear weights: the pinned reference greedy search is standard RNN-T (blank advances one frame), not TDT.",
     "Token vocabulary is block-structured; alias packs can pad dead <unused> blocks or trim them in weights. Shared punctuation [0:32) and the language block are allowed (English block additionally where present).",
     "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. This pack has no duration head, so each token lasts one frame. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
-    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "Full-context attention grows quadratically with utterance length; the runtime runs one full-context pass up to 35 s and splits longer offline audio at pauses into pieces of at most 30 s.",
     "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [

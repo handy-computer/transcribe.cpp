@@ -8,7 +8,7 @@
       "kind": "hf_file",
       "path": "checkpoints/manifest.json",
       "status": "found",
-      "detail": "bn.tzf.gz arch=zapformer origin=original bytes=257791772 sha256=0bc3b27c2f12d1b26f531ca44088178f670cf1c9633b68bd3c06b2628a11d454"
+      "detail": "bn.tzf.gz arch=zapformer weight_origin=original runtime_sha256=acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791; float32 checkpoint checkpoints/float32/bn/model.safetensors bytes=257791772 sha256=0bc3b27c2f12d1b26f531ca44088178f670cf1c9633b68bd3c06b2628a11d454"
     },
     "config": {
       "kind": "hf_file",
@@ -49,7 +49,7 @@
       "kind": "hf_file",
       "path": "models/bn.tzf.gz",
       "status": "found",
-      "detail": "bn.tzf.gz format=TZF7 bytes=acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791 expanded via train/dequantize.py --training-layout semantics; tensor_count=570 dropped_unsupported=[] transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']"
+      "detail": "bn.tzf.gz format=TZF7 bytes=35834382 sha256=acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791 expanded via train/dequantize.py --training-layout semantics; tensor_count=570 dropped_unsupported=[] transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']"
     }
   },
   "variants": [
@@ -168,13 +168,12 @@
     "evidence": "Weights expanded from the released INT4 runtime file models/bn.tzf.gz (TZF7, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=original) was not the source. Expanded tensors are float32 (count=570; transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
-        "F32": 574
+        "F32": 570
       },
       "weight_origin": "int4_tzf_dequantized",
-      "sha256": "0bc3b27c2f12d1b26f531ca44088178f670cf1c9633b68bd3c06b2628a11d454",
-      "bytes": 257791772,
       "weight_source_file": "bn.tzf.gz",
       "weight_source_format": "TZF7",
+      "weight_source_bytes": 35834382,
       "weight_source_sha256": "acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791",
       "checkpoint_vocab_rows": 1056,
       "trimmed_vocab_rows": 0,
@@ -239,9 +238,9 @@
     "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
     "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
     "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
-    "Checkpoint includes lang_dec.weight (per-language decoder vector, TZF4); add its row to decoder output before the joiner.",
+    "Checkpoint includes lang_dec.weight (per-language decoder vector); add its row to decoder output before the joiner.",
     "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
-    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "Full-context attention grows quadratically with utterance length; the runtime runs one full-context pass up to 35 s and splits longer offline audio at pauses into pieces of at most 30 s.",
     "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [

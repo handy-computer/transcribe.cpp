@@ -273,14 +273,13 @@ transcribe_status zap_prepare_decoder(const Weights &   w,
     return TRANSCRIBE_OK;
 }
 
-void zap_decode_state_init(const ZapConfig & cfg, int lang, ZapDecodeState & st) {
+void zap_decode_state_init(const ZapConfig & cfg, ZapDecodeState & st) {
     st = ZapDecodeState{};
     // Reference greedy starts from a window of `context` blank tokens
     // (matches scripts/lib/tinyasr_reference.py).
     for (int i = 0; i < k_zap_max_context; ++i) {
         st.window[i] = cfg.blank;
     }
-    (void) lang;
 }
 
 transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
@@ -406,7 +405,7 @@ transcribe_status zap_decode(const ZapConfig &        cfg,
     ids.clear();
     times.clear();
     ZapDecodeState st;
-    zap_decode_state_init(cfg, lang, st);
+    zap_decode_state_init(cfg, st);
     st.time_ms = offset_ms;
     return zap_decode_chunk(cfg, hw, encoded, frames, lang, session, st, ids, times);
 }

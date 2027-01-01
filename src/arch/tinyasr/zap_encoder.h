@@ -109,7 +109,6 @@ struct ZapStreamGraph {
     int                  n_stacks = 0;
     int                  chunk    = 0;
     int                  T_mel    = 0;
-    bool                 first    = false;
 };
 
 void zap_stream_state_init(const Weights & w, const ZapConfig & cfg, ZapStreamState & st);
@@ -117,7 +116,6 @@ void zap_stream_state_init(const Weights & w, const ZapConfig & cfg, ZapStreamSt
 transcribe_status zap_build_stream_graph(ggml_context *    ctx,
                                          const Weights &   w,
                                          const ZapConfig & cfg,
-                                         bool              first_chunk,
                                          ZapStreamGraph &  g);
 
 void zap_fill_stream_inputs(const ZapStreamGraph & g,

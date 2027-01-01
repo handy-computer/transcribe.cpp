@@ -66,7 +66,7 @@ transcribe_status zap_prepare_decoder(const Weights &   w,
                                       const Tokenizer & tok,
                                       ZapHostWeights &  hw);
 
-void zap_decode_state_init(const ZapConfig & cfg, int lang, ZapDecodeState & st);
+void zap_decode_state_init(const ZapConfig & cfg, ZapDecodeState & st);
 
 transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
                                    const ZapHostWeights &   hw,

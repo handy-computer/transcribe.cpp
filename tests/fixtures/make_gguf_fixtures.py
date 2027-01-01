@@ -2490,8 +2490,9 @@ def _cohere_v2_gguf() -> bytes:
 # absent, and both architectures use the metadata arrays/derived keys
 # emitted by the converter. The zipformer slice was adapted from PR #350
 # by vitarg (credit), extended to the generalized contract and with a
-# Zapformer v10 fixture added here. Files are sparse: only the header,
-# KV section and tensor directory are written; tensor data is zero.
+# Zapformer v10 fixture added here. Files are sparse: apart from the header,
+# KV section, tensor directory and a few constants, tensor data is a hole
+# that reads as zeros.
 # ---------------------------------------------------------------------------
 
 _TINYASR_STACK_KEYS = (
@@ -2897,22 +2898,64 @@ def _pack_tensor_info_raw(
     return body
 
 
+def _mark_sparse(out) -> None:
+    # NTFS allocates a file's whole extent unless it is flagged sparse first.
+    # Elsewhere, seeking past the end already leaves a hole.
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import msvcrt
+
+    returned = ctypes.c_ulong()
+    ctypes.windll.kernel32.DeviceIoControl(
+        ctypes.c_void_p(msvcrt.get_osfhandle(out.fileno())),
+        0x000900C4,  # FSCTL_SET_SPARSE
+        None, 0, None, 0, ctypes.byref(returned), None,
+    )
+
+
+def _tinyasr_emitting_values(
+    descriptors: list[tuple[str, list[int]]]
+) -> dict[str, list[float]]:
+    # Keeps the otherwise all-zero model finite and makes it emit token 4 with
+    # a one-frame duration, so streaming produces text.
+    values = {
+        "joiner.output_linear.bias": [0.0, 0.0, 0.0, 0.0, 1.0],
+        "joiner.duration_linear.bias": [0.0, 1.0],
+    }
+    for name, ne in descriptors:
+        if name.endswith((".eps", ".ballast_rms", ".ballast_frames", "norm.bias")):
+            values[name] = [1.0] * math.prod(ne)
+    return values
+
+
 def _write_tinyasr_sparse(
-    path: Path, kv_blobs: list[bytes], descriptors: list[tuple[str, list[int]]]
+    path: Path,
+    kv_blobs: list[bytes],
+    descriptors: list[tuple[str, list[int]]],
+    values: dict[str, list[float]] | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     directory = bytearray()
+    offsets = {}
     offset = 0
     for name, ne in descriptors:
         directory += _pack_tensor_info_raw(name, ne, GGML_TYPE_F32, offset)
+        offsets[name] = offset
         offset += _ggml_pad(4 * math.prod(ne))
     with path.open("wb") as out:
+        _mark_sparse(out)
         out.write(struct.pack("<4sIQQ", GGUF_MAGIC, GGUF_VERSION, len(descriptors), len(kv_blobs)))
         out.write(b"".join(kv_blobs))
         out.write(directory)
         out.write(b"\x00" * ((-out.tell()) % GGUF_DEFAULT_ALIGNMENT))
         data_start = out.tell()
-        out.truncate(data_start + offset)
+        # Not truncate(): on Windows it writes the zeros out.
+        out.seek(data_start + offset - 1)
+        out.write(b"\x00")
+        for name, data in (values or {}).items():
+            out.seek(data_start + offsets[name])
+            out.write(struct.pack(f"<{len(data)}f", *data))
 
 
 def _emit_tinyasr_fixtures(out_dir: Path) -> None:
@@ -2920,7 +2963,9 @@ def _emit_tinyasr_fixtures(out_dir: Path) -> None:
     zip_own = ["", "ёЁ", "єЄ"]  # sample per-row own.json values (en absent)
     zip_kvs = _tinyasr_kvs("zipformer", "tinyasr-en-ru-uk", zip_langs, _TINYASR_ZIP_HP, own_rows=zip_own)
     zip_desc = _tinyasr_zipformer_descriptors()
-    _write_tinyasr_sparse(out_dir / "arch_tinyasr.gguf", zip_kvs, zip_desc)
+    _write_tinyasr_sparse(
+        out_dir / "arch_tinyasr.gguf", zip_kvs, zip_desc, _tinyasr_emitting_values(zip_desc)
+    )
 
     # Variant with a wrong duration-head shape: metadata-only load succeeds,
     # full weight load must reject the shape.
@@ -2953,21 +2998,26 @@ def _emit_tinyasr_fixtures(out_dir: Path) -> None:
     zap_hp = dict(_TINYASR_ZAP_HP)
     zap_hp["n_langs"] = 1
     zap_kvs = _tinyasr_kvs("zapformer", "tinyasr-am", ["am"], zap_hp, own_rows=["ሀሁ"])
+    zap_desc = _tinyasr_zapformer_descriptors()
     _write_tinyasr_sparse(
         out_dir / "arch_tinyasr_zapformer.gguf",
         zap_kvs,
-        _tinyasr_zapformer_descriptors(),
+        zap_desc,
+        _tinyasr_emitting_values(zap_desc),
     )
 
-    # Header-only Zapformer geometry the runtime's fixed buffers cannot hold.
-    for suffix, key, value in (
-        ("context", "context", 17),
-        ("downsampling", "output_downsampling_factor", 3),
-        ("decoder_dim", "decoder_dim", 1024),
-        ("langs", "n_langs", 17),
+    # Header-only Zapformer geometry the runtime cannot run.
+    for suffix, overrides in (
+        ("context", {"context": 17}),
+        ("downsampling", {"output_downsampling_factor": 3}),
+        ("decoder_dim", {"decoder_dim": 1024}),
+        ("langs", {"n_langs": 17}),
+        ("freqs", {"num_freqs": 32}),
+        ("encoder_dim", {"encoder_dim": [128, 384, 512, 384]}),
+        ("odd_factor", {"downsampling_factor": [1, 1, 1, 1]}),
+        ("uneven_factor", {"downsampling_factor": [1, 4, 6, 2], "chunk": 24, "left_context": 120}),
     ):
-        hp = dict(zap_hp)
-        hp[key] = value
+        hp = dict(zap_hp, **overrides)
         kvs = _tinyasr_kvs("zapformer", "tinyasr-am", ["am"], hp, own_rows=["ሀሁ"])
         _write(out_dir / f"arch_tinyasr_bad_zap_{suffix}.gguf", _build_header(GGUF_MAGIC, kvs))
 

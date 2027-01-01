@@ -8,7 +8,7 @@
       "kind": "hf_file",
       "path": "checkpoints/manifest.json",
       "status": "found",
-      "detail": "fr-de.tzf.gz arch=zipformer origin=dequantized bytes=247950160 sha256=19893e6e4377780f2636779680c6eedee512498f2fb7038c7a78d9e093e5c70b"
+      "detail": "fr-de.tzf.gz arch=zipformer weight_origin=dequantized runtime_sha256=bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226; float32 checkpoint checkpoints/float32/fr-de/model.dequantized.safetensors bytes=247950160 sha256=19893e6e4377780f2636779680c6eedee512498f2fb7038c7a78d9e093e5c70b"
     },
     "config": {
       "kind": "hf_file",
@@ -49,7 +49,7 @@
       "kind": "hf_file",
       "path": "models/fr-de.tzf.gz",
       "status": "found",
-      "detail": "fr-de.tzf.gz format=TZF5 bytes=bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226 expanded via train/dequantize.py --training-layout semantics; tensor_count=794 dropped_unsupported=[] transforms=['restored scalar parameter shapes']"
+      "detail": "fr-de.tzf.gz format=TZF5 bytes=32274593 sha256=bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226 expanded via train/dequantize.py --training-layout semantics; tensor_count=794 dropped_unsupported=[] transforms=['restored scalar parameter shapes']"
     }
   },
   "variants": [
@@ -193,10 +193,9 @@
         "F32": 794
       },
       "weight_origin": "int4_tzf_dequantized",
-      "sha256": "19893e6e4377780f2636779680c6eedee512498f2fb7038c7a78d9e093e5c70b",
-      "bytes": 247950160,
       "weight_source_file": "fr-de.tzf.gz",
       "weight_source_format": "TZF5",
+      "weight_source_bytes": 32274593,
       "weight_source_sha256": "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
       "checkpoint_vocab_rows": 2080,
       "trimmed_vocab_rows": 0,
@@ -264,7 +263,7 @@
     "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
     "Token vocabulary is block-structured; alias packs can pad dead <unused> blocks or trim them in weights. Shared punctuation [0:32) and the language block are allowed (English block additionally where present).",
     "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
-    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "Full-context attention grows quadratically with utterance length; the runtime runs one full-context pass up to 35 s and splits longer offline audio at pauses into pieces of at most 30 s.",
     "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [

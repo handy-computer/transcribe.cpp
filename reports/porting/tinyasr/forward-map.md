@@ -24,11 +24,11 @@ graph.
 
 ## Variant notes (all 12 packs)
 
-> Weight source (int4-weights branch): all packs are dequantized from the released
-> INT4 runtime model `models/<pack>.tzf.gz` (runtime_sha256 verified) expanded to
-> training-layout float32; `eou_head.*` tensors are dropped for en-ru-uk/en-es-it-pt.
-> The checkpoint-origin column below describes the pinned float32 checkpoints and is
-> not the GGUF source any more.
+> Weight source: every pack is dequantized from the released INT4 runtime model
+> `models/<pack>.tzf.gz` (`runtime_sha256` verified) and expanded to
+> training-layout float32 (`scripts/lib/tinyasr_tzf.py`); `eou_head.*` tensors
+> are dropped for `en-ru-uk` and `en-es-it-pt`. The float32 checkpoints are not
+> the GGUF source.
 
 Shared encoder geometry:
 
@@ -47,20 +47,20 @@ Shared encoder geometry:
 
 Per-pack differences:
 
-| Variant | Checkpoint | `chunk` | `lang_size` / `n_langs` | active / runtime vocab | `lang_dec` | Head |
-|---|---|---:|---|---|---|---|
-| `tinyasr-ar` | dequantized | 32 | 1024 / 12 | 1056 / 12320 (`active_lang_blocks=1`) | yes | TDT + LSTM |
-| `tinyasr-en-es-it-pt` | original | 16 | 1024 / 4 | 4128 / 4128 | no | RNN-T (no LSTM/duration) |
-| `tinyasr-en-fa` | original | 16 | 1024 / 2 | 2080 / 2080 | no | RNN-T (no LSTM/duration) |
-| `tinyasr-en-km` | original | 16 | 1024 / 2 | 2080 / 2080 | no | RNN-T (no LSTM/duration) |
-| `tinyasr-en-ru-uk` | original | 16 | 1024 / 3 | 3104 / 3104 | no | TDT + LSTM |
-| `tinyasr-fr-de` | dequantized | 32 | 1024 / 2 | 2080 / 2080 | no | TDT + LSTM |
-| `tinyasr-hi-mr-ur` | dequantized | 32 | 1536 / 5 | 1568 / 7712 (`active_lang_blocks=1`) | yes | TDT + LSTM |
-| `tinyasr-id-ms` | original | 32 | 1024 / 2 | 1056 / 2080 (`active_lang_blocks=1`) | yes | TDT + LSTM |
-| `tinyasr-pl-cs-sk` | original | 32 | 1536 / 3 | 1568 / 4640 (`active_lang_blocks=1`) | yes | TDT + LSTM |
-| `tinyasr-tr-az` | dequantized | 32 | 1024 / 2 | 1056 / 2080 (`active_lang_blocks=1`) | yes | TDT + LSTM |
-| `tinyasr-uz` | original | 16 | 1024 / 4 | 4128 / 4128 (raw weights 5152 rows; block 1 `ru` dropped/remapped) | no | TDT + LSTM |
-| `tinyasr-zh` | dequantized | 32 | 7168 / 2 | 7200 / 14368 (`active_lang_blocks=1`) | yes | TDT + LSTM |
+| Variant | `chunk` | `lang_size` / `n_langs` | active / runtime vocab | `lang_dec` | Head |
+|---|---:|---|---|---|---|
+| `tinyasr-ar` | 32 | 1024 / 12 | 1056 / 12320 (`active_lang_blocks=1`) | yes | TDT + LSTM |
+| `tinyasr-en-es-it-pt` | 16 | 1024 / 4 | 4128 / 4128 | no | RNN-T (no LSTM/duration) |
+| `tinyasr-en-fa` | 16 | 1024 / 2 | 2080 / 2080 | no | RNN-T (no LSTM/duration) |
+| `tinyasr-en-km` | 16 | 1024 / 2 | 2080 / 2080 | no | RNN-T (no LSTM/duration) |
+| `tinyasr-en-ru-uk` | 16 | 1024 / 3 | 3104 / 3104 | no | TDT + LSTM |
+| `tinyasr-fr-de` | 32 | 1024 / 2 | 2080 / 2080 | no | TDT + LSTM |
+| `tinyasr-hi-mr-ur` | 32 | 1536 / 5 | 1568 / 7712 (`active_lang_blocks=1`) | yes | TDT + LSTM |
+| `tinyasr-id-ms` | 32 | 1024 / 2 | 1056 / 2080 (`active_lang_blocks=1`) | yes | TDT + LSTM |
+| `tinyasr-pl-cs-sk` | 32 | 1536 / 3 | 1568 / 4640 (`active_lang_blocks=1`) | yes | TDT + LSTM |
+| `tinyasr-tr-az` | 32 | 1024 / 2 | 1056 / 2080 (`active_lang_blocks=1`) | yes | TDT + LSTM |
+| `tinyasr-uz` | 16 | 1024 / 4 | 4128 / 4128 | no | TDT + LSTM |
+| `tinyasr-zh` | 32 | 7168 / 2 | 7200 / 14368 (`active_lang_blocks=1`) | yes | TDT + LSTM |
 
 `tokens.json` is the merged full vocab. Shared ids `[0:32)` contain
 `0 <blk>`, `1 <sos/eos>`, `2 <unk>`, `3 ▁`, punctuation and symbols; id 12 is
@@ -69,10 +69,10 @@ the EOU marker (fed to the predictor, hidden from text). For normal packs row
 plus the English block when present. Alias packs have one populated block
 (`active_lang_blocks=1`), so every active token is allowed and all language
 rows share the block while `lang_embed`/`lang_dec` still select row `k`.
-Dead `<unused>` blocks are trimmed from the tokenizer/weights; the `uz`
-checkpoint's extra low-energy `ru` block is dropped before conversion and its
-`lang_embed` rows are shifted (`[0,2,3,4] -> 0..3`). `own.json` characters are
-emitted as `stt.tinyasr.own.<i>` metadata but not applied to Zipformer.
+Dead `<unused>` blocks are trimmed from the tokenizer/weights. The released
+`uz.tzf.gz` already has 4128 vocabulary rows (the float32 checkpoint has 5152),
+so no row remap is applied. `own.json` characters are emitted as
+`stt.tinyasr.own.<i>` metadata but not applied to Zipformer.
 
 ## 1. Features, subsampling and language embedding
 
@@ -213,13 +213,14 @@ optional `decoder.lstm.weight_ih_l0`, `weight_hh_l0`, `bias_ih_l0`,
   upsample and BypassModule interpolation; debug tensor marks are placed on
   stack 0, `n_stacks/2=3`, and `n_stacks-1=5` so probes generalize to all
   packs.
-- Predictor/joiner runs on host F32 weights (`Weights::prepare_decoder`
-  upcasts non-F32 decoder/joiner/lang_dec tensors once); therefore the loader
-  requires a CPU primary backend and rejects GPU primaries with
-  `TRANSCRIBE_ERR_BACKEND`. Offline full-context is bounded at 35 s
-  (`max_audio_ms=35000`, 1750 subsampled frames) to bound quadratic attention
-  scratch. Capabilities: streaming=true, token/word/segment timestamps from the
-  emission frames, cancellation supported.
+- The encoder can run on a GPU when one is requested; `AUTO` selects the CPU.
+  The predictor/joiner stay on the CPU and read host F32 copies of the decoder,
+  joiner and `lang_dec` tensors (`Weights::prepare_host`).
+- Offline audio up to 35 s (`k_full_context_max_ms`) takes one full-context
+  pass; longer audio is split at pauses into pieces of at most 30 s
+  (`max_audio_ms=0`, `TRANSCRIBE_FEATURE_LONG_FORM`).
+- Capabilities: streaming, token/word/segment timestamps from the emission
+  frames, cancellation.
 - Quant policy (`tools/transcribe-quantize/policy.cpp`,
   `scripts/lib/gguf_common.py::reference_dtype_for`,
   `scripts/lib/test_quant_policy_sync.py`): actual conv kernels
@@ -229,8 +230,9 @@ optional `decoder.lstm.weight_ih_l0`, `weight_hh_l0`, `bias_ih_l0`,
   scalars/biases/norm quantities, `bypass_scale`s, `*.wmean.weights` and the
   Zapformer `enc.*.proj.weight` / `.sa.rel_pos.weight` stay F32; Zipformer
   LSTM matrices named `decoder.lstm.weight_*` are treated as Linear (the
-  non-`.weight` F32 rule exempts them). The F32 GGUF is the only validated
-  artifact; no quantized parity is claimed in this stage.
+  non-`.weight` F32 rule exempts them). Tensor tolerances are validated on the
+  F32 GGUF; quantized files have WER/CER measurements only (see the
+  [family note](../../../docs/porting/families/tinyasr.md)).
 
 ## 7. Validation probes / evidence
 

@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <string>
 #include <vector>
 
@@ -91,14 +90,13 @@ struct AttnCtx {
 
     const ZapConfig & cfg;
     const Weights &   w;
-    int               stack       = 0;
-    int               layer       = 0;
-    int               S           = 0;  // query chunk length
-    int               KV          = 0;  // key length (equal S full-context)
-    ggml_tensor *     basis       = nullptr;
-    ggml_tensor *     mask        = nullptr;
-    ggml_tensor *     pos         = nullptr;
-    int               left_chunks = 0;
+    int               stack = 0;
+    int               layer = 0;
+    int               S     = 0;  // query chunk length
+    int               KV    = 0;  // key length (equal S full-context)
+    ggml_tensor *     basis = nullptr;
+    ggml_tensor *     mask  = nullptr;
+    ggml_tensor *     pos   = nullptr;
 };
 
 // Gated relative-position attention on layout [C,T].
@@ -129,14 +127,12 @@ ggml_tensor * build_attention(ggml_context * ctx, AttnCtx & ac, ggml_tensor * x_
     ggml_tensor * scores = ggml_mul_mat(ctx, k2, q2);                          // [Tkv, S, H]
 
     // Relative-position scores: Wrel [128,P,H] @ basis^T [128,Trows].
-    ggml_tensor * rw    = ac.w.get(lp + "sa.rel_pos.weight");                 // [128,P,H]
-    ggml_tensor * rw2   = ggml_reshape_2d(ctx, rw, 128, pd * H);
-    ggml_tensor * rx    = ggml_mul_mat(ctx, rw2, ac.basis);                   // [P*H, Trows] rows p + P*h
-    rx                  = ggml_reshape_3d(ctx, rx, pd, H, rx->ne[1]);         // [P,H,Trows]
-    rx                  = ggml_cont(ctx, ggml_permute(ctx, rx, 0, 2, 1, 3));  // [P,Trows,H]
-    ggml_tensor * rel   = ggml_mul_mat(ctx, rx, p2);                          // [Trows, S, H]
-    const int64_t Trows = ac.basis->ne[1];
-    (void) Trows;
+    ggml_tensor * rw       = ac.w.get(lp + "sa.rel_pos.weight");                 // [128,P,H]
+    ggml_tensor * rw2      = ggml_reshape_2d(ctx, rw, 128, pd * H);
+    ggml_tensor * rx       = ggml_mul_mat(ctx, rw2, ac.basis);                   // [P*H, Trows] rows p + P*h
+    rx                     = ggml_reshape_3d(ctx, rx, pd, H, rx->ne[1]);         // [P,H,Trows]
+    rx                     = ggml_cont(ctx, ggml_permute(ctx, rx, 0, 2, 1, 3));  // [P,Trows,H]
+    ggml_tensor * rel      = ggml_mul_mat(ctx, rx, p2);                          // [Trows, S, H]
     ggml_tensor * rel_view = ggml_view_3d(ctx, rel, ac.KV, ac.S, H, rel->nb[1] - rel->nb[0], rel->nb[2],
                                           static_cast<size_t>(ac.S - 1) * rel->nb[0]);
     scores                 = ggml_add(ctx, scores, rel_view);
@@ -239,21 +235,18 @@ void zap_make_angular_basis(int seq_len, int left_context, std::vector<float> & 
     const int     Trows = 2 * seq_len + left_context - 1;
     out.assign(static_cast<size_t>(Trows) * (2 * F), 0.0f);
 
-    double freqs[F];
-    {
-        uint32_t     fbuf[F];
-        const double lo = std::log(0.001);
-        const double hi = std::log(1.001);
-        for (int i = 0; i < F; ++i) {
-            const double lf = lo + (hi - lo) * (static_cast<double>(i) / (F - 1));
-            const float  fr = static_cast<float>(std::exp(lf) - 0.001);
-            float        v  = static_cast<float>(3.14159265358979323846 * static_cast<double>(fr));
-            if (i == 0) {
-                v = 0.0f;
-            }
-            std::memcpy(&fbuf[i], &v, sizeof(v));
-            freqs[i] = static_cast<double>(v);
+    // Frequencies are rounded to float, as in the reference.
+    double       freqs[F];
+    const double lo = std::log(0.001);
+    const double hi = std::log(1.001);
+    for (int i = 0; i < F; ++i) {
+        const double lf = lo + (hi - lo) * (static_cast<double>(i) / (F - 1));
+        const float  fr = static_cast<float>(std::exp(lf) - 0.001);
+        float        v  = static_cast<float>(3.14159265358979323846 * static_cast<double>(fr));
+        if (i == 0) {
+            v = 0.0f;
         }
+        freqs[i] = static_cast<double>(v);
     }
     double W[F - 1], Wl[F], Wr[F], scale[F];
     for (int i = 0; i < F - 1; ++i) {
@@ -264,8 +257,6 @@ void zap_make_angular_basis(int seq_len, int left_context, std::vector<float> & 
         Wr[i]    = i == F - 1 ? W[F - 2] : W[i];
         scale[i] = 0.5 * (Wr[i] + Wl[i]);
     }
-    const double pi = 3.14159265358979323846;
-    (void) pi;
     for (int r = 0; r < Trows; ++r) {
         const double t   = static_cast<double>(r - (seq_len + left_context - 1));
         float *      row = out.data() + static_cast<size_t>(r) * (2 * F);
@@ -384,8 +375,7 @@ transcribe_status zap_build_full_graph(ggml_context *    ctx,
         x                  = ggml_concat(ctx, x, rep, /*dim=*/1);
     }
 
-    ggml_tensor * cur         = x;
-    const int     left_chunks = cfg.left_context / cfg.chunk;
+    ggml_tensor * cur = x;
     for (int s = 0; s < cfg.n_stacks; ++s) {
         const auto & st  = cfg.stacks[static_cast<size_t>(s)];
         const int    ds  = st.ds;
@@ -427,16 +417,15 @@ transcribe_status zap_build_full_graph(ggml_context *    ctx,
 
         for (int l = 0; l < st.layers; ++l) {
             AttnCtx ac(cfg, w);
-            ac.stack       = s;
-            ac.layer       = l;
-            ac.S           = T_s;
-            ac.KV          = T_s;
-            ac.basis       = si.basis;
-            ac.mask        = nullptr;  // canonical full-context has no chunk mask
-            ac.pos         = si.pos;
-            ac.left_chunks = left_chunks;
-            src            = build_layer(ctx, ac, src);
-            bypass         = ggml_add(ctx, bypass, ggml_scale(ctx, src, rscales[static_cast<size_t>(l + 1)]));
+            ac.stack = s;
+            ac.layer = l;
+            ac.S     = T_s;
+            ac.KV    = T_s;
+            ac.basis = si.basis;
+            ac.mask  = nullptr;  // canonical full-context has no chunk mask
+            ac.pos   = si.pos;
+            src      = build_layer(ctx, ac, src);
+            bypass   = ggml_add(ctx, bypass, ggml_scale(ctx, src, rscales[static_cast<size_t>(l + 1)]));
         }
 
         ggml_tensor * pw_t      = ggml_cont(ctx, ggml_transpose(ctx, pw_eff));  // [dim,full]
@@ -735,13 +724,11 @@ void zap_stream_state_init(const Weights & w, const ZapConfig & cfg, ZapStreamSt
 transcribe_status zap_build_stream_graph(ggml_context *    ctx,
                                          const Weights &   w,
                                          const ZapConfig & cfg,
-                                         bool              first_chunk,
                                          ZapStreamGraph &  g) {
     g          = ZapStreamGraph{};
     g.n_stacks = cfg.n_stacks;
     g.chunk    = cfg.chunk;
     g.T_mel    = 2 * cfg.chunk + 19;
-    g.first    = first_chunk;
     if (!ctx) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -793,7 +780,6 @@ transcribe_status zap_build_stream_graph(ggml_context *    ctx,
     if (chunk + 3 > T_feat) {
         return TRANSCRIBE_ERR_GGUF;
     }
-    (void) first_chunk;
     ggml_tensor * sl0 = ggml_cont(ctx, ggml_view_2d(ctx, x, 256, chunk, x->nb[1], 0));
     ggml_tensor * sl1 = ggml_cont(ctx, ggml_view_2d(ctx, x, 256, chunk, x->nb[1], static_cast<size_t>(3) * x->nb[1]));
     g.sel_first       = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);

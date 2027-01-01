@@ -8,7 +8,7 @@
       "kind": "hf_file",
       "path": "checkpoints/manifest.json",
       "status": "found",
-      "detail": "he.tzf.gz arch=zapformer origin=dequantized bytes=261854572 sha256=cff7bc1226ea1a7933cde763b28be326ec75fb14437373ba8e59d62fa5c8bf9a"
+      "detail": "he.tzf.gz arch=zapformer weight_origin=dequantized runtime_sha256=dcda824d137c690816796803af6dfccaab82beb3a1d9387e446803b12aa2d365; float32 checkpoint checkpoints/float32/he/model.dequantized.safetensors bytes=261854572 sha256=cff7bc1226ea1a7933cde763b28be326ec75fb14437373ba8e59d62fa5c8bf9a"
     },
     "config": {
       "kind": "hf_file",
@@ -49,7 +49,7 @@
       "kind": "hf_file",
       "path": "models/he.tzf.gz",
       "status": "found",
-      "detail": "he.tzf.gz format=TZF7 bytes=dcda824d137c690816796803af6dfccaab82beb3a1d9387e446803b12aa2d365 expanded via train/dequantize.py --training-layout semantics; tensor_count=570 dropped_unsupported=[] transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']"
+      "detail": "he.tzf.gz format=TZF7 bytes=37799563 sha256=dcda824d137c690816796803af6dfccaab82beb3a1d9387e446803b12aa2d365 expanded via train/dequantize.py --training-layout semantics; tensor_count=570 dropped_unsupported=[] transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']"
     }
   },
   "variants": [
@@ -171,10 +171,9 @@
         "F32": 570
       },
       "weight_origin": "int4_tzf_dequantized",
-      "sha256": "cff7bc1226ea1a7933cde763b28be326ec75fb14437373ba8e59d62fa5c8bf9a",
-      "bytes": 261854572,
       "weight_source_file": "he.tzf.gz",
       "weight_source_format": "TZF7",
+      "weight_source_bytes": 37799563,
       "weight_source_sha256": "dcda824d137c690816796803af6dfccaab82beb3a1d9387e446803b12aa2d365",
       "checkpoint_vocab_rows": 3104,
       "trimmed_vocab_rows": 0,
@@ -239,10 +238,10 @@
     "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
     "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
     "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
-    "Checkpoint includes lang_dec.weight (per-language decoder vector, TZF4); add its row to decoder output before the joiner.",
+    "Checkpoint includes lang_dec.weight (per-language decoder vector); add its row to decoder output before the joiner.",
     "Zapformer token masking uses tokenizer/own.json to forbid other languages' exclusive characters per row (in addition to block ranges).",
     "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
-    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "Full-context attention grows quadratically with utterance length; the runtime runs one full-context pass up to 35 s and splits longer offline audio at pauses into pieces of at most 30 s.",
     "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [

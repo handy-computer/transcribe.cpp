@@ -4,6 +4,7 @@
 #include "transcribe-log.h"
 #include "transcribe-meta.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace transcribe::tinyasr {
@@ -82,20 +83,7 @@ bool zap_is_arch(const gguf_context * gguf) {
         return false;
     }
     std::string arch;
-    if (read_string_kv(gguf, "stt.tinyasr.arch", arch) == KvResult::Ok) {
-        return arch == "zapformer";
-    }
-    // Fallback for GGUFs written before stt.tinyasr.arch existed: zapformer
-    // configs carry output_downsampling_factor/dec_conv2_k and a 4-stack
-    // geometry that zipformer does not.
-    uint32_t v = 0;
-    if (read_uint32_kv(gguf, "stt.tinyasr.output_downsampling_factor", v) == KvResult::Ok) {
-        return true;
-    }
-    if (read_uint32_kv(gguf, "stt.tinyasr.dec_conv2_k", v) == KvResult::Ok) {
-        return true;
-    }
-    return false;
+    return read_string_kv(gguf, "stt.tinyasr.arch", arch) == KvResult::Ok && arch == "zapformer";
 }
 
 transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
@@ -158,8 +146,9 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
     if (get_u32_or_i32(gguf, "stt.tinyasr.num_freqs", u)) {
         cfg.num_freqs = static_cast<int>(u);
     }
-    // The runtime has fixed-size decoder buffers, a 16-row language table and a
-    // 2x output downsampler; reject any other geometry before it is used.
+    // The runtime has fixed-size decoder buffers, a 16-row language table, a 2x
+    // output downsampler and a 64-frequency position basis; reject any other
+    // geometry before it is used.
     if (cfg.n_langs < 1 || cfg.n_langs > 16) {
         return bad_key("stt.tinyasr.n_langs");
     }
@@ -181,11 +170,11 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
     if (cfg.blank != 0) {
         return bad_key("stt.tinyasr.blank");
     }
-    if (cfg.num_freqs < 1) {
+    if (cfg.num_freqs != 64) {
         return bad_key("stt.tinyasr.num_freqs");
     }
     // Optional per-language exclusive-character sets (own.json). Absent keys
-    // preserve the old behaviour (no own-character token masking).
+    // mean no own-character token masking.
     {
         std::vector<std::string> own(static_cast<size_t>(cfg.n_langs));
         bool                     any = false;
@@ -223,6 +212,7 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
     std::vector<int> ff;
     const bool       have_ff = read_stack_field(gguf, "stt.tinyasr.feedforward_dim", cfg.n_stacks, ff);
     cfg.stacks.resize(static_cast<size_t>(cfg.n_stacks));
+    int max_ds = 1;
     for (int i = 0; i < cfg.n_stacks; ++i) {
         auto & s = cfg.stacks[static_cast<size_t>(i)];
         s.dim    = vals[0][static_cast<size_t>(i)];
@@ -240,6 +230,22 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
         }
         if (cfg.left_context % cfg.chunk != 0 || cfg.chunk % s.ds != 0) {
             return bad_key("stt.tinyasr chunk geometry");
+        }
+        max_ds = std::max(max_ds, s.ds);
+    }
+    // The frontend and language table are 256 wide, and stack 0 sets the width
+    // every other stack downsamples from.
+    if (cfg.stacks[0].dim != 256) {
+        return bad_key("stt.tinyasr.encoder_dim");
+    }
+    // Offline input is padded to a multiple of the largest factor, which must
+    // divide evenly by every factor and by the 2x output downsampler.
+    if (max_ds % cfg.out_ds != 0) {
+        return bad_key("stt.tinyasr.downsampling_factor");
+    }
+    for (const auto & s : cfg.stacks) {
+        if (max_ds % s.ds != 0) {
+            return bad_key("stt.tinyasr.downsampling_factor");
         }
     }
     return TRANSCRIBE_OK;

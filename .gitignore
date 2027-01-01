@@ -45,6 +45,10 @@ __pycache__/
 *.onnx
 *.onnx.data
 
+# FLEURS clips downloaded by scripts/fetch_tinyasr_samples.py. The tracked
+# samples/fleurs-*.wav files are unaffected.
+/samples/fleurs-*.wav
+
 # Local model artifacts (converter output, etc).
 /models/
 

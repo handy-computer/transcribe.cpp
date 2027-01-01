@@ -420,7 +420,7 @@ transcribe_status build_graph(transcribe_session &          s,
     g.is_zap = m.is_zap;
     if (m.is_zap) {
         if (streaming) {
-            if (auto st = zap_build_stream_graph(ctx, m.weights, m.zap_cfg, false, g.zap_stream); st != TRANSCRIBE_OK) {
+            if (auto st = zap_build_stream_graph(ctx, m.weights, m.zap_cfg, g.zap_stream); st != TRANSCRIBE_OK) {
                 return st;
             }
             g.graph    = g.zap_stream.graph;

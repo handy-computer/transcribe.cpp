@@ -80,8 +80,8 @@ bool read_int_array(const gguf_context * gguf, const char * key, int n, std::vec
     return true;
 }
 
-// Per-stack head dimensions are written as int32 arrays by the converter;
-// older single-value metadata uses a scalar for the same value in every stack.
+// Per-stack head dimensions are int32 arrays; a scalar sets the same value for
+// every stack.
 bool read_dim_array(const gguf_context * gguf, const char * key, int n, std::vector<int> & out) {
     std::vector<int32_t> values;
     const auto           result = read_int32_array_kv(gguf, key, values);

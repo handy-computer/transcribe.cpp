@@ -8,7 +8,7 @@
       "kind": "hf_file",
       "path": "checkpoints/manifest.json",
       "status": "found",
-      "detail": "zh.tzf.gz arch=zipformer origin=dequantized bytes=268975040 sha256=f875fb6aae8cde09a5df1f503e88560db878f52d5c324ba59590c3938f0bdb15"
+      "detail": "zh.tzf.gz arch=zipformer weight_origin=dequantized runtime_sha256=533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59; float32 checkpoint checkpoints/float32/zh/model.dequantized.safetensors bytes=268975040 sha256=f875fb6aae8cde09a5df1f503e88560db878f52d5c324ba59590c3938f0bdb15"
     },
     "config": {
       "kind": "hf_file",
@@ -49,7 +49,7 @@
       "kind": "hf_file",
       "path": "models/zh.tzf.gz",
       "status": "found",
-      "detail": "zh.tzf.gz format=TZF6 bytes=533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59 expanded via train/dequantize.py --training-layout semantics; tensor_count=795 dropped_unsupported=[] transforms=['restored scalar parameter shapes', 'removed exporter-only unused vocabulary blocks']"
+      "detail": "zh.tzf.gz format=TZF6 bytes=37248428 sha256=533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59 expanded via train/dequantize.py --training-layout semantics; tensor_count=795 dropped_unsupported=[] transforms=['restored scalar parameter shapes', 'removed exporter-only unused vocabulary blocks']"
     }
   },
   "variants": [
@@ -193,10 +193,9 @@
         "F32": 795
       },
       "weight_origin": "int4_tzf_dequantized",
-      "sha256": "f875fb6aae8cde09a5df1f503e88560db878f52d5c324ba59590c3938f0bdb15",
-      "bytes": 268975040,
       "weight_source_file": "zh.tzf.gz",
       "weight_source_format": "TZF6",
+      "weight_source_bytes": 37248428,
       "weight_source_sha256": "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59",
       "checkpoint_vocab_rows": 7200,
       "trimmed_vocab_rows": 0,
@@ -262,11 +261,11 @@
     "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
     "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
     "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
-    "Checkpoint includes lang_dec.weight (per-language decoder vector, TZF4); add its row to decoder output before the joiner.",
+    "Checkpoint includes lang_dec.weight (per-language decoder vector); add its row to decoder output before the joiner.",
     "Active model vocab=7200, padded tokens.json runtime vocab=14368 (dead_vocab=7168), raw checkpoint embedding rows=7200 (trimmed_vocab_rows=0, dropped_vocab_blocks=0, active_lang_blocks=1). GGUF tokenizer arrays use ACTIVE vocab; padded tokens.json count is recorded in sources.tokenizer.detail / key_fields.runtime_vocab.",
     "Token vocabulary is block-structured; alias packs can pad dead <unused> blocks or trim them in weights. Shared punctuation [0:32) and the language block are allowed (English block additionally where present).",
     "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
-    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "Full-context attention grows quadratically with utterance length; the runtime runs one full-context pass up to 35 s and splits longer offline audio at pauses into pieces of at most 30 s.",
     "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [

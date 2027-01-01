@@ -53,7 +53,11 @@
     ],
     "language_detection": false,
     "translation": false,
-    "timestamps": [],
+    "timestamps": [
+      "segment",
+      "word",
+      "token"
+    ],
     "streaming": true,
     "speaker_diarization": false
   },

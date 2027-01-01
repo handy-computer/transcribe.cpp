@@ -110,6 +110,33 @@ bool detector_scan(SegmentDetector & det, int64_t seg_block, const float * pcm, 
     return false;
 }
 
+// A feed can span several chunks. After an abort, keep the first `completed`
+// ids readable without advancing the last successful commit.
+void publish_completed(TinyASRSession & s, size_t completed) {
+    auto & m     = *static_cast<TinyASRModel *>(s.model);
+    auto & state = *s.stream;
+    state.ids.resize(completed);
+    state.times.resize(completed);
+    if (completed == s.tokens.size()) {
+        return;
+    }
+    const int     chunk  = m.is_zap ? m.zap_cfg.chunk : m.config.chunk;
+    const int64_t stride = static_cast<int64_t>(2) * chunk * hop;
+    const int64_t end    = std::min<int64_t>(state.received, state.committed_base + state.chunks * stride);
+    clamp_times(state.times, (state.received + 8) / 16);
+    populate(s, m.tok, state.ids, state.times, end, state.timestamps);
+    ++s.stream_revision;
+}
+
+// The dispatcher skips the text views when a call fails, so an aborted call
+// exposes the completed chunks as tentative text itself.
+transcribe_status expose_if_aborted(TinyASRSession & s, transcribe_status status) {
+    if (status == TRANSCRIBE_ERR_ABORTED) {
+        s.stream_tentative_text = s.full_text.substr(s.stream_raw_tentative_start_bytes);
+    }
+    return status;
+}
+
 transcribe_status step(TinyASRSession & s) {
     auto &         m      = *static_cast<TinyASRModel *>(s.model);
     auto &         state  = *s.stream;
@@ -271,8 +298,12 @@ transcribe_status process_zap_segment(TinyASRSession &           s,
         state.zap_final = true;
     }
     while (true) {
-        bool ran = false;
+        const auto completed = state.ids.size();
+        bool       ran       = false;
         if (auto st = zap_step_if_ready(s, final, ran); st != TRANSCRIBE_OK) {
+            if (st == TRANSCRIBE_ERR_ABORTED) {
+                publish_completed(s, completed);
+            }
             return st;
         }
         if (!ran) {
@@ -303,10 +334,7 @@ transcribe_status process_zap_segment(TinyASRSession &           s,
     return TRANSCRIBE_OK;
 }
 
-// One segment's Zipformer streaming state, without the long-form detector.
-// A session that never reaches the pause detector's minimum length calls
-// stream_feed for the whole input, so this path is also the byte-exact
-// pre-long-form implementation.
+// Zipformer streaming within one segment.
 transcribe_status process_zip_segment(TinyASRSession &           s,
                                       const float *              pcm,
                                       int                        count,
@@ -341,15 +369,8 @@ transcribe_status process_zip_segment(TinyASRSession &           s,
         if (take == needed || (final && needed - take <= 200)) {
             const auto completed = state.ids.size();
             if (auto st = step(s); st != TRANSCRIBE_OK) {
-                if (st == TRANSCRIBE_ERR_ABORTED && completed > before) {
-                    // A feed can span multiple chunks. Keep completed chunks
-                    // readable, without advancing the last successful commit.
-                    state.ids.resize(completed);
-                    state.times.resize(completed);
-                    clamp_times(state.times, (state.received + 8) / 16);
-                    const auto end = std::min(state.received, state.committed_base + state.chunks * stride);
-                    populate(s, m.tok, state.ids, state.times, end, state.timestamps);
-                    s.stream_tentative_text = s.full_text.substr(s.stream_raw_tentative_start_bytes);
+                if (st == TRANSCRIBE_ERR_ABORTED) {
+                    publish_completed(s, completed);
                 }
                 return st;
             }
@@ -412,7 +433,7 @@ void reset_segment(TinyASRSession & s) {
     // 10 s floor and 2 s peak context as within a segment.
     if (m.is_zap) {
         zap_stream_state_init(m.weights, m.zap_cfg, state.zap);
-        zap_decode_state_init(m.zap_cfg, state.language, state.zap_decoder);
+        zap_decode_state_init(m.zap_cfg, state.zap_decoder);
         state.zap_decoder.time_ms      = state.committed_base / 16;
         state.zap_decoder.dumped_probe = true;
         return;
@@ -485,7 +506,7 @@ transcribe_status stream_begin(transcribe_session *          session,
     state.timestamps = resolve_timestamps(params);
     if (m.is_zap) {
         zap_stream_state_init(m.weights, m.zap_cfg, state.zap);
-        zap_decode_state_init(m.zap_cfg, state.language, state.zap_decoder);
+        zap_decode_state_init(m.zap_cfg, state.zap_decoder);
         return build_graph(s, state.graph, 0, state.language, m.plan.scheduler_list, true);
     }
     return build_graph(s, state.graph, chunk_mels(m.config.chunk), state.language, m.plan.scheduler_list, true);
@@ -495,7 +516,8 @@ transcribe_status stream_feed(transcribe_session *       session,
                               const float *              pcm,
                               int                        count,
                               transcribe_stream_update * update) {
-    return process(*static_cast<TinyASRSession *>(session), pcm, count, false, update);
+    auto & s = *static_cast<TinyASRSession *>(session);
+    return expose_if_aborted(s, process(s, pcm, count, false, update));
 }
 
 transcribe_status stream_finalize(transcribe_session * session, transcribe_stream_update * update) {
@@ -504,11 +526,11 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
     if (m.is_zap) {
         auto st = process_zap_segment(s, nullptr, 0, true, update);
         s.release_scratch();
-        return st;
+        return expose_if_aborted(s, st);
     }
     auto st = process(s, nullptr, s.stream->received ? 16000 : 0, true, update);
     s.release_scratch();
-    return st;
+    return expose_if_aborted(s, st);
 }
 
 void stream_reset(transcribe_session * session) {

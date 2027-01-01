@@ -271,15 +271,6 @@ class TinyASRModel(nn.Module):
         self.weight_origin = "int4_tzf_dequantized"
         self.weight_rel = weight_rel
         self.weight_source_format = weight_meta["tzf"]["format"]
-        self.vocab_remap = None
-        if self.pack == "uz":
-            self.vocab_remap = {
-                "weight_vocab": 5152,
-                "token_vocab": len(self.pieces),
-                "dropped_blocks": [1],
-                "block_joiner_rms": [],
-                "note": "training-layout expansion removed the exporter-only ru block (block 1)",
-            }
         self.dropped_unsupported = weight_meta["tzf"]["dropped_unsupported"]
         self.weight_transforms = weight_meta["tzf"]["transforms"]
         weights = weight_meta["weights"]
@@ -749,6 +740,4 @@ class TinyASRModel(nn.Module):
             "weight_source_format": self.weight_source_format,
             "weight_transforms": self.weight_transforms,
             "dropped_unsupported": self.dropped_unsupported,
-            "prompt_credit": "zipformer assembly/search adapted from transcribe.cpp PR #350 with credit",
-            **({"vocab_remap": self.vocab_remap} if self.vocab_remap else {}),
         }

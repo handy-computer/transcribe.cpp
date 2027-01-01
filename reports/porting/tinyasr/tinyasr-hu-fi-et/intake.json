@@ -8,7 +8,7 @@
       "kind": "hf_file",
       "path": "checkpoints/manifest.json",
       "status": "found",
-      "detail": "hu-fi-et.tzf.gz arch=zapformer origin=original bytes=274593604 sha256=02e06d422f58c919ada89601880df889d7f2e1ce449152edd7ecebd83d379290"
+      "detail": "hu-fi-et.tzf.gz arch=zapformer weight_origin=original runtime_sha256=1a9748a89206e1dd0d34111d36e9c26e6ce81118da9258287601adcaaebca353; float32 checkpoint checkpoints/float32/hu-fi-et/model.safetensors bytes=274593604 sha256=02e06d422f58c919ada89601880df889d7f2e1ce449152edd7ecebd83d379290"
     },
     "config": {
       "kind": "hf_file",
@@ -49,7 +49,7 @@
       "kind": "hf_file",
       "path": "models/hu-fi-et.tzf.gz",
       "status": "found",
-      "detail": "hu-fi-et.tzf.gz format=TZF7 bytes=1a9748a89206e1dd0d34111d36e9c26e6ce81118da9258287601adcaaebca353 expanded via train/dequantize.py --training-layout semantics; tensor_count=570 dropped_unsupported=[] transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']"
+      "detail": "hu-fi-et.tzf.gz format=TZF7 bytes=37774766 sha256=1a9748a89206e1dd0d34111d36e9c26e6ce81118da9258287601adcaaebca353 expanded via train/dequantize.py --training-layout semantics; tensor_count=570 dropped_unsupported=[] transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']"
     }
   },
   "variants": [
@@ -168,13 +168,12 @@
     "evidence": "Weights expanded from the released INT4 runtime file models/hu-fi-et.tzf.gz (TZF7, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=original) was not the source. Expanded tensors are float32 (count=570; transforms=['unfolded Zapformer stack projection scales', 'restored scalar parameter shapes']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
-        "F32": 574
+        "F32": 570
       },
       "weight_origin": "int4_tzf_dequantized",
-      "sha256": "02e06d422f58c919ada89601880df889d7f2e1ce449152edd7ecebd83d379290",
-      "bytes": 274593604,
       "weight_source_file": "hu-fi-et.tzf.gz",
       "weight_source_format": "TZF7",
+      "weight_source_bytes": 37774766,
       "weight_source_sha256": "1a9748a89206e1dd0d34111d36e9c26e6ce81118da9258287601adcaaebca353",
       "checkpoint_vocab_rows": 3104,
       "trimmed_vocab_rows": 0,
@@ -241,10 +240,10 @@
     "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
     "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
     "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
-    "Checkpoint includes lang_dec.weight (per-language decoder vector, TZF4); add its row to decoder output before the joiner.",
+    "Checkpoint includes lang_dec.weight (per-language decoder vector); add its row to decoder output before the joiner.",
     "Zapformer token masking uses tokenizer/own.json to forbid other languages' exclusive characters per row (in addition to block ranges).",
     "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
-    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "Full-context attention grows quadratically with utterance length; the runtime runs one full-context pass up to 35 s and splits longer offline audio at pauses into pieces of at most 30 s.",
     "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [

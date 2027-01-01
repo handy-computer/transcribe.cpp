@@ -8,7 +8,7 @@
       "kind": "hf_file",
       "path": "checkpoints/manifest.json",
       "status": "found",
-      "detail": "id-ms.tzf.gz arch=zipformer origin=original bytes=248118664 sha256=1ecc8777e7994e86496a8d706bcf420d9f6d4e0b5668244e7e71eca356005257"
+      "detail": "id-ms.tzf.gz arch=zipformer weight_origin=original runtime_sha256=5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac; float32 checkpoint checkpoints/float32/id-ms/model.safetensors bytes=248118664 sha256=1ecc8777e7994e86496a8d706bcf420d9f6d4e0b5668244e7e71eca356005257"
     },
     "config": {
       "kind": "hf_file",
@@ -49,7 +49,7 @@
       "kind": "hf_file",
       "path": "models/id-ms.tzf.gz",
       "status": "found",
-      "detail": "id-ms.tzf.gz format=TZF4 bytes=5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac expanded via train/dequantize.py --training-layout semantics; tensor_count=795 dropped_unsupported=[] transforms=['restored scalar parameter shapes', 'removed exporter-only unused vocabulary blocks']"
+      "detail": "id-ms.tzf.gz format=TZF4 bytes=31307736 sha256=5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac expanded via train/dequantize.py --training-layout semantics; tensor_count=795 dropped_unsupported=[] transforms=['restored scalar parameter shapes', 'removed exporter-only unused vocabulary blocks']"
     }
   },
   "variants": [
@@ -190,13 +190,12 @@
     "evidence": "Weights expanded from the released INT4 runtime file models/id-ms.tzf.gz (TZF4, runtime_sha256 verified, weight_origin=int4_tzf_dequantized); the pinned float32 checkpoint (manifest weight_origin=original) was not the source. Expanded tensors are float32 (count=795; transforms=['restored scalar parameter shapes', 'removed exporter-only unused vocabulary blocks']; dropped_unsupported=[]).",
     "details": {
       "header_distribution": {
-        "F32": 799
+        "F32": 795
       },
       "weight_origin": "int4_tzf_dequantized",
-      "sha256": "1ecc8777e7994e86496a8d706bcf420d9f6d4e0b5668244e7e71eca356005257",
-      "bytes": 248118664,
       "weight_source_file": "id-ms.tzf.gz",
       "weight_source_format": "TZF4",
+      "weight_source_bytes": 31307736,
       "weight_source_sha256": "5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac",
       "checkpoint_vocab_rows": 1056,
       "trimmed_vocab_rows": 0,
@@ -262,11 +261,11 @@
     "Language hint selects encoder lang_embed row (and lang_dec row when present); no hint selects row 0. Automatic language detection is not part of the ASR packs.",
     "Token id 12 is the EOU control and is suppressed in rendered text; token 0 blank, 1 sos/eos, 2 unk; shared-only packs have a merged token table.",
     "TDT duration head uses durations 0..4; blank advances 1..4 frames, nonblank advances 0..4 with repeat/spill handling.",
-    "Checkpoint includes lang_dec.weight (per-language decoder vector, TZF4); add its row to decoder output before the joiner.",
+    "Checkpoint includes lang_dec.weight (per-language decoder vector); add its row to decoder output before the joiner.",
     "Active model vocab=1056, padded tokens.json runtime vocab=2080 (dead_vocab=1024), raw checkpoint embedding rows=1056 (trimmed_vocab_rows=0, dropped_vocab_blocks=0, active_lang_blocks=1). GGUF tokenizer arrays use ACTIVE vocab; padded tokens.json count is recorded in sources.tokenizer.detail / key_fields.runtime_vocab.",
     "Token vocabulary is block-structured; alias packs can pad dead <unused> blocks or trim them in weights. Shared punctuation [0:32) and the language block are allowed (English block additionally where present).",
     "Segment, word and token timestamps are greedy emission frames (40 ms), not forced alignment; they have not been compared with an aligner. EOU head output (en-ru-uk/en-es-it-pt), tinylid (LANGID) and tinypar (paragraph model) are deferred in v1.",
-    "Full-context attention grows quadratically with utterance length; stream or cap long audio around 35 seconds in the runtime.",
+    "Full-context attention grows quadratically with utterance length; the runtime runs one full-context pass up to 35 s and splits longer offline audio at pauses into pieces of at most 30 s.",
     "The dkaraush/tinyasr runtime (Apache-2.0 since 2026-12-29, GPL-3.0 before) is NOT used as a code reference and no code is copied from it; only the Apache-2.0 HF train/ tree is authoritative. Zipformer adapter/search extends transcribe.cpp PR #350 with credit."
   ],
   "intake_gaps": [

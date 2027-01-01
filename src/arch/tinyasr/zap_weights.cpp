@@ -75,8 +75,8 @@ transcribe_status zap_bind_weights(ggml_context * ctx, Weights & weights, ZapCon
         auto &            st   = cfg.stacks[static_cast<size_t>(s)];
         const std::string sp   = stack_prefix(s);
         const int         full = st.ds * input_dim;
-        // B's quant policy pins enc.<s>.proj.weight F32-only (the runtime
-        // applies the OrthogonalLinear factor and transposes it).
+        // F32 only: the runtime applies the OrthogonalLinear factor to
+        // proj.weight and transposes it.
         GET_ZAP_F32(sp + "proj.weight", full, st.dim);
         GET_ZAP_F32(sp + "residual_scales", st.layers + 1);
         GET_ZAP_F32(sp + "input_scale", 1);

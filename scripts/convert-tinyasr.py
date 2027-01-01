@@ -560,8 +560,6 @@ def validate_pack(
     trimmed_vocab_rows = 0
     keep_rows: list[int] | None = None
     dropped_blocks: list[int] = []
-    block_joiner_rms: list[float] = []
-    vocab_remap: dict | None = None
     if raw_vocab_rows != active_vocab:
         # Training-layout expansion (upstream dequantize.py) already removed
         # exporter-only <unused> token blocks from the embedding/output rows.
@@ -694,7 +692,6 @@ def validate_pack(
         "trimmed_vocab_rows": trimmed_vocab_rows,
         "keep_rows": keep_rows,
         "dropped_blocks": dropped_blocks,
-        "vocab_remap": vocab_remap,
         "decoder_dim": decoder_dim,
         "joiner_dim": joiner_dim,
         "num_freqs": num_freqs,
@@ -993,7 +990,6 @@ def convert_pack(
         "active_lang_blocks": plan["active_lang_blocks"],
         "checkpoint_vocab_rows": plan["checkpoint_vocab_rows"],
         "trimmed_vocab_rows": plan["trimmed_vocab_rows"],
-        "vocab_remap": plan["vocab_remap"],
         "flags": plan["flags"],
         "metadata_scalars": plan["scalars"],
         "metadata_arrays": plan["arrays"],

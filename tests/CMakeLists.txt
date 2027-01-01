@@ -641,6 +641,10 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_downsampling.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_decoder_dim.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_langs.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_freqs.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_encoder_dim.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_odd_factor.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_uneven_factor.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_duplicate.gguf

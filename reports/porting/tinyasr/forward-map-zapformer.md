@@ -15,11 +15,10 @@ and weight values differ.
 
 ## Variant notes (all 26 packs)
 
-> Weight source (int4-weights branch): all packs are dequantized from the released
-> INT4 runtime model `models/<pack>.tzf.gz` (runtime_sha256 verified) expanded to
-> training-layout float32; `eou_head.*` tensors are dropped for en-ru-uk/en-es-it-pt.
-> The checkpoint-origin column below describes the pinned float32 checkpoints and is
-> not the GGUF source any more.
+> Weight source: every pack is dequantized from the released INT4 runtime model
+> `models/<pack>.tzf.gz` (`runtime_sha256` verified) and expanded to
+> training-layout float32 (`scripts/lib/tinyasr_tzf.py`). The float32
+> checkpoints are not the GGUF source.
 
 | Field | Value |
 |---|---|
@@ -222,11 +221,8 @@ After all stacks: `x = downsample_by(x, 2)` (concat consecutive frames ->
 RmsNorm `x*scale/sqrt(mean_c(x^2)+eps^2)` with `encoder.out_norm.{scale,eps}`
 -> `[T_out,1,512]`. Model transposes to `[1,T_out,512]`. `encoder_out_lens =
 ceil(T0/2)` (upstream passes `x_lens` through separate formula: `(sub_lens+1)//2`).
-Streaming produces chunked output frames at 25 Hz (chunk_top=16 -> 8 frames per
-chunk at top rate before stack downsample/upsample, then od=2 -> 8 frames per
-chunk? In streaming, Zapformer.streaming_forward receives chunk_top frames at
-50Hz, stacks preserve T0 after downsample/upsample, then downsample_by 2 and
-truncate ceil(orig_seq_len/2) => 8 frames per 16-frame chunk).
+In streaming, each 16-frame chunk at 50 Hz keeps its length through the stack
+down/upsampling and yields 8 output frames after the final downsample by 2.
 
 ## 4. Streaming cache/state layout (`Zapformer.get_init_caches`)
 
@@ -365,32 +361,34 @@ ff1.*,ff2.*,conv.in_proj.*,conv.dw.weight,conv.wmean.weights,conv.out_proj.*}`
 fold the OrthogonalLinear factor, so the runtime scales `enc.s.proj.weight`
 by `(ds_s*256)^-0.5 / 0.3` (raw F32 weight; `proj_raw` default is on).
 
-## 8. ggml implementation notes / special ops
+## 8. ggml implementation notes
 
-- Swash: `0.25*softplus(4x-1) - 0.08x - 0.07831542175`; use `ggml_softplus`
-  or stable manual softplus.
-- Angular frequency basis: computed on host in float64 -> float32 once per
-  graph (depends only on S,L); feed as F32 input `[128,Trows]`. `Wrel @ basis`
-  via `ggml_mul_mat(weight[128,4,H], basis[128,Trows])` -> `[4,Trows,H]`;
-  `p @ x` via `ggml_mul_mat` -> `[Trows,S,H]`; diagonal window via
-  `ggml_view_3d(Trows? -> KV,S,H, nb1 = rel->nb[1]-rel->nb[0], nb2=rel->nb[2],
-  offset=(S-1)*rel->nb[0])` exactly as upstream as_strided (PR #350
-  attention pattern).
-- Causal depthwise Conv1d: full context use left pad `[D, k-1]` zero concat;
-  streaming input concat cache `[D,k-1]` before current, output read last
-  `k-1` frames for next cache. Use existing conformer depthwise conv helper
-  or im2col/dw direct.
-- Conv2d frontend: reuse GigaAM Zapformer frontend ops (Swash, 4 convs,
-  convnext) with shapes above; direct conv2d on CPU is F32.
-- Chunk mask for full context is additive F32 `0/-1000` `[T_stack,T_stack]`
-  (or `[T,T]` per stack) built host-side; streaming uses key cache padding
-  mask `0/-1000` for unfilled slots; softmax after mask.
-- CausalSequenceNorm / WeightedMean streaming caches hold host floats and
-  are fed as graph inputs / read back after compute; counters can be kept
-  host-side (fixed chunk sizes) or passed as scalar inputs.
-- Quantization policy: conv/linear weights can be quantized; norms,
-  `rel_pos.weight`, scalars, cached buffers and basis must stay F32.
-- C++ integration: `src/arch/tinyasr/zap_*.{h,cpp}` owns Zapformer metadata,
-  weights, encoder graph (full + streaming), decoder/joiner math and token
-  masking. `model.cpp` dispatches on `stt.tinyasr.arch=="zapformer"` to the
-  zap paths; Zipformer encoder files remain separate.
+Code: `src/arch/tinyasr/zap_meta.*` (metadata), `zap_weights.cpp` (tensor
+binding), `zap_encoder.*` (full-context and streaming graphs) and
+`zap_decoder.*` (host predictor, joiner, token masks, TDT search).
+`model.cpp` and `stream.cpp` dispatch on `stt.tinyasr.arch=="zapformer"`; the
+Zipformer encoder is separate.
+
+- Swash is built from `ggml_softplus`.
+- Frontend: `ggml_conv_2d_direct` for the stem and pointwise convs and
+  `ggml_conv_2d_dw_direct` for the ConvNeXt depthwise conv (symmetric padding
+  unless `stt.tinyasr.zap_embed_causal` is set).
+- Stack projection: `enc.<s>.proj.weight` is scaled in the graph by
+  `(ds_s*256)^-0.5 / 0.3`, and its transpose is reused for the stack output.
+- The angular frequency basis is computed on the host
+  (`zap_make_angular_basis`) and fed as an F32 input `[128,Trows]`.
+  `rel_pos.weight` times the basis, then times `p`, gives the position scores;
+  a `ggml_view_3d` view selects the diagonal window.
+- Weighted means and the causal sequence norm use `ggml_cumsum` over time.
+- Conv module: the causal depthwise conv is a zero or cache prefix of `k-1`
+  frames followed by `ggml_conv_2d_dw_direct`.
+- Full context uses no attention mask. Streaming adds a `0/-1000` mask over
+  unfilled key-cache slots. Caches (key, value, conv, norm statistics,
+  weighted-mean sums) are host vectors fed as graph inputs and read back after
+  each chunk.
+- Scalar parameters are read at graph-build time from host copies
+  (`Weights::prepare_host`), which also holds the predictor/joiner tensors.
+- Quantization: conv and linear weights are quantized. `lang_embed.weight`,
+  `lang_dec.weight`, `enc.<s>.proj.weight`, `sa.rel_pos.weight`, the
+  weighted-mean weights, biases, norm scalars and gates (`residual_scales`,
+  `input_scale`, `decoder.conv2_gate.g`) stay F32.

@@ -36,6 +36,44 @@ transcribe_model * load(const char * file, bool metadata_only, transcribe_status
     return model;
 }
 
+// An aborted feed keeps the chunks it completed readable. The fixtures emit one
+// token per frame, and 9000 samples hold exactly one chunk.
+void check_stream_abort(transcribe_session * session) {
+    const std::vector<float> audio(48000);
+    int                      polls = 0;
+    transcribe_set_abort_callback(
+        session,
+        [](void * p) {
+            ++*static_cast<int *>(p);
+            return false;
+        },
+        &polls);
+    CHECK(transcribe_stream_begin(session, nullptr, nullptr) == TRANSCRIBE_OK);
+    CHECK(transcribe_stream_feed(session, audio.data(), 9000, nullptr) == TRANSCRIBE_OK);
+    const std::string prefix = transcribe_full_text(session);
+    CHECK(!prefix.empty());
+    transcribe_stream_reset(session);
+
+    // Abort at the first poll after chunk one, then two polls later, when the
+    // next chunk has already decoded tokens.
+    for (int extra : { 0, 2 }) {
+        int remaining = polls + extra;
+        transcribe_set_abort_callback(session, [](void * p) { return (*static_cast<int *>(p))-- == 0; }, &remaining);
+        CHECK(transcribe_stream_begin(session, nullptr, nullptr) == TRANSCRIBE_OK);
+        CHECK(transcribe_stream_feed(session, audio.data(), static_cast<int>(audio.size()), nullptr) ==
+              TRANSCRIBE_ERR_ABORTED);
+        CHECK(transcribe_was_aborted(session));
+        CHECK(prefix == transcribe_full_text(session));
+        CHECK(transcribe_stream_revision(session) == 1);
+        transcribe_stream_text text;
+        transcribe_stream_text_init(&text);
+        CHECK(transcribe_stream_get_text(session, &text) == TRANSCRIBE_OK);
+        CHECK(text.tentative_text && prefix == text.tentative_text);
+        transcribe_stream_reset(session);
+    }
+    transcribe_set_abort_callback(session, nullptr, nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -97,8 +135,7 @@ int main() {
         for (int i = 0; i < 3; ++i) {
             CHECK(transcribe_batch_status(session, i) == TRANSCRIBE_OK);
         }
-        CHECK(transcribe_stream_begin(session, nullptr, nullptr) == TRANSCRIBE_OK);
-        transcribe_stream_reset(session);
+        check_stream_abort(session);
         transcribe_session_free(session);
     }
     transcribe_model_free(model);
@@ -119,8 +156,7 @@ int main() {
         transcribe_session * zsession = nullptr;
         CHECK(transcribe_session_init(zap, nullptr, &zsession) == TRANSCRIBE_OK);
         if (zsession) {
-            CHECK(transcribe_stream_begin(zsession, nullptr, nullptr) == TRANSCRIBE_OK);
-            transcribe_stream_reset(zsession);
+            check_stream_abort(zsession);
             transcribe_session_free(zsession);
         }
     }
@@ -131,7 +167,9 @@ int main() {
     transcribe_model_free(load("arch_tinyasr_bad_shape.gguf", true, TRANSCRIBE_OK));
     transcribe_model_free(load("arch_tinyasr_bad_shape.gguf", false, TRANSCRIBE_ERR_GGUF));
     for (const char * file : { "arch_tinyasr_bad_zap_context.gguf", "arch_tinyasr_bad_zap_downsampling.gguf",
-                               "arch_tinyasr_bad_zap_decoder_dim.gguf", "arch_tinyasr_bad_zap_langs.gguf" }) {
+                               "arch_tinyasr_bad_zap_decoder_dim.gguf", "arch_tinyasr_bad_zap_langs.gguf",
+                               "arch_tinyasr_bad_zap_freqs.gguf", "arch_tinyasr_bad_zap_encoder_dim.gguf",
+                               "arch_tinyasr_bad_zap_odd_factor.gguf", "arch_tinyasr_bad_zap_uneven_factor.gguf" }) {
         transcribe_model_free(load(file, true, TRANSCRIBE_ERR_GGUF));
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
