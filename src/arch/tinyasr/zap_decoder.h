@@ -86,7 +86,8 @@ transcribe_status zap_decode(const ZapConfig &        cfg,
                              transcribe_session *     session,
                              int64_t                  offset_ms,
                              std::vector<int32_t> &   ids,
-                             std::vector<TokenTime> & times);
+                             std::vector<TokenTime> & times,
+                             int                      beam_width = 0);
 
 std::string zap_render(const Tokenizer & tokenizer, const std::vector<int32_t> & ids);
 

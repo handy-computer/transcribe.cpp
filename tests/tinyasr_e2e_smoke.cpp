@@ -210,6 +210,58 @@ void check_sample(transcribe_session * session, const Sample & sample, const flo
     CHECK(timings.load_ms > 0 && timings.mel_ms > 0 && timings.encode_ms > 0 && timings.decode_ms > 0);
 }
 
+// EXPERIMENTAL offline beam search, selected by an environment variable.
+void set_beam(const char * width) {
+#ifdef _WIN32
+    _putenv_s("TRANSCRIBE_TINYASR_BEAM", width);  // empty removes it
+#else
+    if (*width) {
+        setenv("TRANSCRIBE_TINYASR_BEAM", width, 1);
+    } else {
+        unsetenv("TRANSCRIBE_TINYASR_BEAM");
+    }
+#endif
+}
+
+// Width 1 reproduces greedy search on these clips, times included; width 4
+// keeps the times ordered and inside the audio, and batch equals serial.
+void check_beam(transcribe_session * session, const std::vector<float> (&audio)[4]) {
+    transcribe_run_params params;
+    transcribe_run_params_init(&params);
+    for (int i = 0; i < 4; ++i) {
+        const int n     = static_cast<int>(audio[i].size());
+        params.language = samples[i].language;
+        CHECK(transcribe_run(session, audio[i].data(), n, &params) == TRANSCRIBE_OK);
+        const std::string       greedy = transcribe_full_text(session);
+        const std::vector<Span> words  = word_spans(session);
+        set_beam("1");
+        CHECK(transcribe_run(session, audio[i].data(), n, &params) == TRANSCRIBE_OK);
+        CHECK(greedy == transcribe_full_text(session));
+        CHECK(transcribe_n_tokens(session) == samples[i].tokens);
+        CHECK(same_spans(words, word_spans(session)));
+        set_beam("4");
+        CHECK(transcribe_run(session, audio[i].data(), n, &params) == TRANSCRIBE_OK);
+        std::fprintf(stderr, "%s (beam 4): %s\n", samples[i].file, transcribe_full_text(session));
+        check_times(session, n);
+        set_beam("");
+    }
+
+    params.language     = "en";
+    const float * pcm[] = { audio[0].data(), audio[1].data() };
+    const int     n[]   = { static_cast<int>(audio[0].size()), static_cast<int>(audio[1].size()) };
+    set_beam("4");
+    std::string serial[2];
+    for (int i = 0; i < 2; ++i) {
+        CHECK(transcribe_run(session, pcm[i], n[i], &params) == TRANSCRIBE_OK);
+        serial[i] = transcribe_full_text(session);
+    }
+    CHECK(transcribe_run_batch(session, pcm, n, 2, &params) == TRANSCRIBE_OK);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(serial[i] == transcribe_batch_full_text(session, i));
+    }
+    set_beam("");
+}
+
 void check_stream(transcribe_session * session, const std::vector<float> & audio, int packet) {
     transcribe_run_params params;
     transcribe_run_params_init(&params);
@@ -463,6 +515,7 @@ int main() {
         }
     }
 
+    check_beam(session, audio);
     check_granularities(session, audio[0].data(), static_cast<int>(audio[0].size()));
     check_sample(session, samples[3], audio[3].data(), static_cast<int>(audio[3].size()));
 

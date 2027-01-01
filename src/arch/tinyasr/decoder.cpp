@@ -1,5 +1,7 @@
 #include "decoder.h"
 
+#include "beam.h"
+#include "linear_batch.h"
 #include "transcribe-debug.h"
 #include "transcribe-session.h"
 #include "transcribe-tokenizer.h"
@@ -18,6 +20,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace transcribe::tinyasr {
@@ -61,35 +65,29 @@ void dump_row(const char * name, const float * row, int width) {
     debug::dump_host_f32(name, row, width, shape, 2, "decoder");
 }
 
-void advance(const Weights & w, DecoderState & state, int token, int language, bool dump) {
+// LSTM cell update from the summed gates.
+void lstm_cell(DecoderState & state, int dim) {
+    // PyTorch LSTM gate order is input, forget, candidate, output.
+    for (int i = 0; i < dim; ++i) {
+        const float gi                       = sigmoid(state.gates[static_cast<size_t>(i)]);
+        const float gf                       = sigmoid(state.gates[static_cast<size_t>(dim + i)]);
+        const float gg                       = std::tanh(state.gates[static_cast<size_t>(2 * dim + i)]);
+        const float go                       = sigmoid(state.gates[static_cast<size_t>(3 * dim + i)]);
+        state.cell[static_cast<size_t>(i)]   = gf * state.cell[static_cast<size_t>(i)] + gi * gg;
+        state.hidden[static_cast<size_t>(i)] = go * std::tanh(state.cell[static_cast<size_t>(i)]);
+    }
+}
+
+// Add the context convolution and the language vector to the LSTM output that
+// state.prediction holds (ignored without an LSTM).
+void mix_context(const Weights & w, DecoderState & state, int token, int language) {
     const Config & cfg        = w.config;
     const int      dim        = cfg.decoder_dim;
     const int      context    = cfg.context;
     const int      group_sz   = 4;
-    const int      joiner_dim = cfg.joiner_dim;
     const float *  embeddings = w.host("decoder.embedding.weight");
-    const float *  current    = embeddings + static_cast<size_t>(token) * dim;
     const bool     has_lstm   = w.has("decoder.lstm.weight_ih_l0");
 
-    if (has_lstm) {
-        linear(w.host("decoder.lstm.weight_ih_l0"), w.host("decoder.lstm.bias_ih_l0"), current, state.gates.data(),
-               4 * dim, dim);
-        linear(w.host("decoder.lstm.weight_hh_l0"), w.host("decoder.lstm.bias_hh_l0"), state.hidden.data(),
-               state.recurrent.data(), 4 * dim, dim);
-        for (int i = 0; i < 4 * dim; ++i) {
-            state.gates[static_cast<size_t>(i)] += state.recurrent[static_cast<size_t>(i)];
-        }
-        // PyTorch LSTM gate order is input, forget, candidate, output.
-        for (int i = 0; i < dim; ++i) {
-            const float gi                       = sigmoid(state.gates[static_cast<size_t>(i)]);
-            const float gf                       = sigmoid(state.gates[static_cast<size_t>(dim + i)]);
-            const float gg                       = std::tanh(state.gates[static_cast<size_t>(2 * dim + i)]);
-            const float go                       = sigmoid(state.gates[static_cast<size_t>(3 * dim + i)]);
-            state.cell[static_cast<size_t>(i)]   = gf * state.cell[static_cast<size_t>(i)] + gi * gg;
-            state.hidden[static_cast<size_t>(i)] = go * std::tanh(state.cell[static_cast<size_t>(i)]);
-        }
-        linear(w.host("decoder.lstm_proj.weight"), nullptr, state.hidden.data(), state.prediction.data(), dim, dim);
-    }
     const float   gate   = has_lstm ? *w.host("decoder.lstm_gate_m.g") : 0.0f;
     const float * kernel = w.host("decoder.conv.weight");
     // Grouped convolution [out, 4, context] over the last context embeddings.
@@ -113,12 +111,9 @@ void advance(const Weights & w, DecoderState & state, int token, int language, b
             state.prediction[static_cast<size_t>(i)] += lang_row[i];
         }
     }
-    if (dump) {
-        dump_row("dec.token_emb", current, dim);
-        dump_row("dec.out_before_head", state.prediction.data(), dim);
-    }
-    linear(w.host("joiner.decoder_proj.weight"), w.host("joiner.decoder_proj.bias"), state.prediction.data(),
-           state.projected.data(), joiner_dim, dim);
+}
+
+void remember_token(DecoderState & state, int token) {
     if (state.history.size() > 1) {
         for (size_t i = 0; i + 1 < state.history.size(); ++i) {
             state.history[i] = state.history[i + 1];
@@ -130,36 +125,53 @@ void advance(const Weights & w, DecoderState & state, int token, int language, b
     state.last_token = token;
 }
 
-int best_token(const Weights & w, const float * joint, int language, bool dump, float * logits) {
-    // Every language admits shared punctuation, the base block (English for
-    // the v5tok packs that include it) and its own block. For the first step
-    // compute the full raw logit row and dump it before applying the mask.
-    const Config & cfg    = w.config;
-    const float *  matrix = w.host("joiner.output_linear.weight");
-    const float *  bias   = w.host("joiner.output_linear.bias");
-    const int      dim    = cfg.joiner_dim;
-    const int      vocab  = cfg.vocab;
-    if (cfg.lang_size <= 0 || cfg.active_lang_blocks <= 1) {
-        // Shared-only or alias/single-block packs: every active token is allowed;
-        // the language row still selects the language embedding.
-        linear(matrix, bias, joint, logits, vocab, dim);
-        if (dump) {
-            dump_row("dec.logits_raw", logits, vocab);
-        }
-        return static_cast<int>(std::max_element(logits, logits + vocab) - logits);
-    }
+void advance(const Weights & w, DecoderState & state, int token, int language, bool dump) {
+    const Config & cfg        = w.config;
+    const int      dim        = cfg.decoder_dim;
+    const int      joiner_dim = cfg.joiner_dim;
+    const float *  embeddings = w.host("decoder.embedding.weight");
+    const float *  current    = embeddings + static_cast<size_t>(token) * dim;
+    const bool     has_lstm   = w.has("decoder.lstm.weight_ih_l0");
 
+    if (has_lstm) {
+        linear(w.host("decoder.lstm.weight_ih_l0"), w.host("decoder.lstm.bias_ih_l0"), current, state.gates.data(),
+               4 * dim, dim);
+        linear(w.host("decoder.lstm.weight_hh_l0"), w.host("decoder.lstm.bias_hh_l0"), state.hidden.data(),
+               state.recurrent.data(), 4 * dim, dim);
+        for (int i = 0; i < 4 * dim; ++i) {
+            state.gates[static_cast<size_t>(i)] += state.recurrent[static_cast<size_t>(i)];
+        }
+        lstm_cell(state, dim);
+        linear(w.host("decoder.lstm_proj.weight"), nullptr, state.hidden.data(), state.prediction.data(), dim, dim);
+    }
+    mix_context(w, state, token, language);
+    if (dump) {
+        dump_row("dec.token_emb", current, dim);
+        dump_row("dec.out_before_head", state.prediction.data(), dim);
+    }
+    linear(w.host("joiner.decoder_proj.weight"), w.host("joiner.decoder_proj.bias"), state.prediction.data(),
+           state.projected.data(), joiner_dim, dim);
+    remember_token(state, token);
+}
+
+struct Interval {
+    int start;
+    int end;
+};
+
+bool all_tokens_allowed(const Config & cfg) {
+    return cfg.lang_size <= 0 || cfg.active_lang_blocks <= 1;
+}
+
+// Token ranges of a block-structured pack that the language may emit.
+int language_intervals(const Config & cfg, int language, Interval (&merged)[3]) {
+    const int vocab = cfg.vocab;
     // Shared ids plus the language's own token block; when the pack has an
     // English base block (row 0), English pieces stay available in every language.
-    struct Interval {
-        int start;
-        int end;
-    };
-
-    Interval raw[3];
-    int      n_intervals = 0;
-    raw[n_intervals++]   = { 0, cfg.shared };
-    raw[n_intervals++]   = { cfg.shared + language * cfg.lang_size, cfg.shared + (language + 1) * cfg.lang_size };
+    Interval  raw[3];
+    int       n_intervals = 0;
+    raw[n_intervals++]    = { 0, cfg.shared };
+    raw[n_intervals++]    = { cfg.shared + language * cfg.lang_size, cfg.shared + (language + 1) * cfg.lang_size };
     if (cfg.en_row >= 0 && cfg.en_row != language) {
         raw[n_intervals++] = { cfg.shared + cfg.en_row * cfg.lang_size, cfg.shared + (cfg.en_row + 1) * cfg.lang_size };
     }
@@ -173,8 +185,7 @@ int best_token(const Weights & w, const float * joint, int language, bool dump, 
         }
         raw[j + 1] = key;
     }
-    Interval merged[3];
-    int      n_merged = 0;
+    int n_merged = 0;
     for (int i = 0; i < n_intervals; ++i) {
         if (n_merged > 0 && raw[i].start <= merged[n_merged - 1].end) {
             merged[n_merged - 1].end = std::max(merged[n_merged - 1].end, raw[i].end);
@@ -189,6 +200,30 @@ int best_token(const Weights & w, const float * joint, int language, bool dump, 
     for (int i = 0; i < n_merged; ++i) {
         clamp_interval(merged[i]);
     }
+    return n_merged;
+}
+
+int best_token(const Weights & w, const float * joint, int language, bool dump, float * logits) {
+    // Every language admits shared punctuation, the base block (English for
+    // the v5tok packs that include it) and its own block. For the first step
+    // compute the full raw logit row and dump it before applying the mask.
+    const Config & cfg    = w.config;
+    const float *  matrix = w.host("joiner.output_linear.weight");
+    const float *  bias   = w.host("joiner.output_linear.bias");
+    const int      dim    = cfg.joiner_dim;
+    const int      vocab  = cfg.vocab;
+    if (all_tokens_allowed(cfg)) {
+        // Shared-only or alias/single-block packs: every active token is allowed;
+        // the language row still selects the language embedding.
+        linear(matrix, bias, joint, logits, vocab, dim);
+        if (dump) {
+            dump_row("dec.logits_raw", logits, vocab);
+        }
+        return static_cast<int>(std::max_element(logits, logits + vocab) - logits);
+    }
+
+    Interval  merged[3];
+    const int n_merged = language_intervals(cfg, language, merged);
     if (dump) {
         linear(matrix, bias, joint, logits, vocab, dim);
         dump_row("dec.logits_raw", logits, vocab);
@@ -230,6 +265,192 @@ void init_state(const Config & cfg, DecoderState & state) {
     state.history.assign(static_cast<size_t>(cfg.context > 0 ? cfg.context - 1 : 0), 0);
 }
 
+// linear() over several vectors. A BLAS build keeps BLAS.
+void linear_many(const float *         matrix,
+                 const float *         bias,
+                 const float * const * x,
+                 float * const *       y,
+                 int                   n,
+                 int                   rows,
+                 int                   cols) {
+#if TRANSCRIBE_HAS_BLAS
+    for (int v = 0; v < n; ++v) {
+        linear(matrix, bias, x[v], y[v], rows, cols);
+    }
+#else
+    linear_blocked(matrix, bias, x, y, n, rows, cols);
+#endif
+}
+
+// advance() for several states at once: one pass over each predictor matrix,
+// and the LSTM's input product computed once per token.
+class BatchPredictor {
+  public:
+    BatchPredictor(const Weights & w, int language) : w_(w), language_(language) {}
+
+    void advance(DecoderState * const * states, const int32_t * tokens, int n) {
+        const Config & cfg      = w_.config;
+        const int      dim      = cfg.decoder_dim;
+        const bool     has_lstm = w_.has("decoder.lstm.weight_ih_l0");
+        x_.resize(static_cast<size_t>(n));
+        y_.resize(static_cast<size_t>(n));
+        auto apply = [&](const char * weight, const char * bias, auto && input, auto && output, int rows) {
+            for (int v = 0; v < n; ++v) {
+                x_[static_cast<size_t>(v)] = input(*states[v]).data();
+                y_[static_cast<size_t>(v)] = output(*states[v]).data();
+            }
+            linear_many(w_.host(weight), bias ? w_.host(bias) : nullptr, x_.data(), y_.data(), n, rows, dim);
+        };
+        if (has_lstm) {
+            apply(
+                "decoder.lstm.weight_hh_l0", "decoder.lstm.bias_hh_l0",
+                [](DecoderState & s) -> auto & { return s.hidden; },
+                [](DecoderState & s) -> auto & { return s.recurrent; }, 4 * dim);
+            for (int v = 0; v < n; ++v) {
+                DecoderState &             state = *states[v];
+                const std::vector<float> & input = input_gates(tokens[v]);
+                for (int i = 0; i < 4 * dim; ++i) {
+                    state.gates[static_cast<size_t>(i)] =
+                        input[static_cast<size_t>(i)] + state.recurrent[static_cast<size_t>(i)];
+                }
+                lstm_cell(state, dim);
+            }
+            apply(
+                "decoder.lstm_proj.weight", nullptr, [](DecoderState & s) -> auto & { return s.hidden; },
+                [](DecoderState & s) -> auto & { return s.prediction; }, dim);
+        }
+        for (int v = 0; v < n; ++v) {
+            mix_context(w_, *states[v], tokens[v], language_);
+        }
+        apply(
+            "joiner.decoder_proj.weight", "joiner.decoder_proj.bias",
+            [](DecoderState & s) -> auto & { return s.prediction; },
+            [](DecoderState & s) -> auto & { return s.projected; }, cfg.joiner_dim);
+        for (int v = 0; v < n; ++v) {
+            remember_token(*states[v], tokens[v]);
+        }
+    }
+
+  private:
+    const std::vector<float> & input_gates(int token) {
+        const auto [entry, added] = inputs_.try_emplace(token);
+        if (added) {
+            const int     dim = w_.config.decoder_dim;
+            const float * x   = w_.host("decoder.embedding.weight") + static_cast<size_t>(token) * dim;
+            entry->second.resize(static_cast<size_t>(4 * dim));
+            float * y = entry->second.data();
+            linear_many(w_.host("decoder.lstm.weight_ih_l0"), w_.host("decoder.lstm.bias_ih_l0"), &x, &y, 1, 4 * dim,
+                        dim);
+        }
+        return entry->second;
+    }
+
+    const Weights &                   w_;
+    const int                         language_;
+    std::map<int, std::vector<float>> inputs_;
+    std::vector<const float *>        x_;
+    std::vector<float *>              y_;
+};
+
+// EXPERIMENTAL: beam search over the frames of one full-context utterance.
+transcribe_status decode_beam(const Weights &          w,
+                              const float *            encoded,
+                              int                      frames,
+                              int                      language,
+                              transcribe_session *     session,
+                              int64_t                  offset_ms,
+                              int                      width,
+                              std::vector<int32_t> &   ids,
+                              std::vector<TokenTime> & times) {
+    const Config & cfg = w.config;
+    if (language < 0 || language >= cfg.n_langs) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    const int  dim          = cfg.joiner_dim;
+    const bool has_duration = w.has("joiner.duration_linear.weight");
+
+    // The same tokens greedy search may emit.
+    Interval intervals[3];
+    int      n_intervals = 1;
+    intervals[0]         = { 0, cfg.vocab };
+    if (!all_tokens_allowed(cfg)) {
+        n_intervals = language_intervals(cfg, language, intervals);
+    }
+    std::vector<int32_t> allowed;
+    for (int i = 0; i < n_intervals; ++i) {
+        for (int id = intervals[i].start; id < intervals[i].end; ++id) {
+            allowed.push_back(id);
+        }
+    }
+
+    // The predictor starts from [blank, blank] and has fed the LSTM once.
+    DecoderState initial;
+    init_state(cfg, initial);
+    advance(w, initial, 0, language, false);
+    BatchPredictor predictor(w, language);
+
+    // Project every encoder frame up front.
+    std::vector<float> acoustic(static_cast<size_t>(std::max(frames, 0)) * dim);
+    for (int frame = 0; frame < frames; frame += 4) {
+        const float * x[4];
+        float *       y[4];
+        const int     n = std::min(4, frames - frame);
+        for (int v = 0; v < n; ++v) {
+            x[v] = encoded + static_cast<size_t>(frame + v) * cfg.encoder_width;
+            y[v] = acoustic.data() + static_cast<size_t>(frame + v) * dim;
+        }
+        linear_many(w.host("joiner.encoder_proj.weight"), w.host("joiner.encoder_proj.bias"), x, y, n, dim,
+                    cfg.encoder_width);
+    }
+
+    std::vector<float>         joint;
+    std::vector<const float *> inputs;
+    std::vector<float *>       outputs;
+    auto score = [&](int frame, const DecoderState * const * states, int n, float * const * tokens,
+                     float * const * durations) {
+        joint.resize(static_cast<size_t>(n) * dim);
+        inputs.resize(static_cast<size_t>(n));
+        outputs.assign(tokens, tokens + n);
+        const float * a = acoustic.data() + static_cast<size_t>(frame) * dim;
+        for (int h = 0; h < n; ++h) {
+            float * out = joint.data() + static_cast<size_t>(h) * dim;
+            for (int i = 0; i < dim; ++i) {
+                out[i] = std::tanh(a[i] + states[h]->projected[static_cast<size_t>(i)]);
+            }
+            inputs[static_cast<size_t>(h)] = out;
+        }
+        const float * matrix = w.host("joiner.output_linear.weight");
+        const float * bias   = w.host("joiner.output_linear.bias");
+        for (int i = 0; i < n_intervals; ++i) {
+            const int rows = intervals[i].end - intervals[i].start;
+            if (rows > 0) {
+                linear_many(matrix + static_cast<size_t>(intervals[i].start) * dim, bias + intervals[i].start,
+                            inputs.data(), outputs.data(), n, rows, dim);
+                for (float *& out : outputs) {
+                    out += rows;
+                }
+            }
+        }
+        if (has_duration) {
+            linear_many(w.host("joiner.duration_linear.weight"), w.host("joiner.duration_linear.bias"), inputs.data(),
+                        durations, n, k_durations, dim);
+        }
+    };
+    auto push = [&](DecoderState * const * states, const int32_t * tokens, int n) {
+        predictor.advance(states, tokens, n);
+    };
+
+    BeamSpec spec;
+    spec.frames    = frames;
+    spec.width     = width;
+    spec.durations = has_duration ? k_durations : 0;
+    spec.blank     = 0;
+    spec.offset_ms = offset_ms;
+    spec.allowed   = &allowed;
+    spec.session   = session;
+    return beam_search(spec, std::move(initial), score, push, ids, times);
+}
+
 }  // namespace
 
 transcribe_status decode(const Weights &          w,
@@ -239,9 +460,13 @@ transcribe_status decode(const Weights &          w,
                          transcribe_session *     session,
                          int64_t                  offset_ms,
                          std::vector<int32_t> &   ids,
-                         std::vector<TokenTime> & times) {
+                         std::vector<TokenTime> & times,
+                         int                      beam_width) {
     ids.clear();
     times.clear();
+    if (beam_width > 0) {
+        return decode_beam(w, encoded, frames, language, session, offset_ms, beam_width, ids, times);
+    }
     DecoderState state;
     state.time_ms = offset_ms;
     return decode_chunk(w, encoded, frames, language, session, state, ids, times);

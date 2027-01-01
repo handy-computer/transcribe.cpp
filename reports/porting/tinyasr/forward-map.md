@@ -10,7 +10,8 @@ and `train/support/v5tok.py`; the inference-only probe adapter is
 `src/arch/tinyasr/{frontend,encoder,decoder,weights,stream,model}.cpp`.
 The Zipformer assembly, greedy search and probe names extend
 [transcribe.cpp PR #350](https://github.com/handy-computer/transcribe.cpp/pull/350)
-by `vitarg` with credit; no `dkaraush/tinyasr` code was used. For the
+by `vitarg` with credit; no `dkaraush/tinyasr` code was used for the model or
+greedy search (an experimental beam search was ported from it later). For the
 26 Zapformer packs see [`forward-map-zapformer.md`](forward-map-zapformer.md).
 
 Notation: PyTorch tensors are `[T, B, C]` in the encoder and `[B, T]` in the

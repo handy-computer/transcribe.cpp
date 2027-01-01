@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -469,6 +470,20 @@ transcribe_status build_graph(transcribe_session &          s,
 
 namespace {
 
+// EXPERIMENTAL and temporary, not a public interface: TRANSCRIBE_TINYASR_BEAM=<n>
+// decodes offline and batch audio with a beam search of width n (beam.h).
+// Unset, empty or not a number from 1 to 64 keeps greedy search. Streaming is
+// always greedy.
+int experimental_beam_width() {
+    const char * env = std::getenv("TRANSCRIBE_TINYASR_BEAM");
+    if (!env || !*env) {
+        return 0;
+    }
+    char *     end   = nullptr;
+    const long width = std::strtol(env, &end, 10);
+    return *end == '\0' && width >= 1 && width <= 64 ? static_cast<int>(width) : 0;
+}
+
 // Decode one full-context utterance into ids without touching the session
 // result. run_one() and the long-form segment loop share this step.
 transcribe_status decode_full_context(transcribe_session &          s,
@@ -547,12 +562,13 @@ transcribe_status decode_full_context(transcribe_session &          s,
     std::vector<TokenTime> piece_times;
     auto *                 callback_session = batch_index < 0 || s.abort_cb ? &s : nullptr;
     transcribe_status      st;
+    const int              beam = experimental_beam_width();
     if (g.is_zap) {
         st = zap_decode(m.zap_cfg, m.zap_host, encoded, static_cast<int>(output->ne[1]), lang, callback_session,
-                        offset_ms, piece, piece_times);
+                        offset_ms, piece, piece_times, beam);
     } else {
         st = decode(m.weights, encoded, static_cast<int>(output->ne[1]), lang, callback_session, offset_ms, piece,
-                    piece_times);
+                    piece_times, beam);
     }
     if (st != TRANSCRIBE_OK) {
         return st;

@@ -33,6 +33,12 @@ F32. The Apache-2.0 license text is
 [`scripts/lib/phonon-LICENSE-Apache-2.0.txt`](scripts/lib/phonon-LICENSE-Apache-2.0.txt).
 Model-weight attribution is separate.
 
+The experimental TinyASR beam search (`src/arch/tinyasr/beam.h`) is ported from
+`src/model.rs` of the Apache-2.0 `dkaraush/tinyasr` runtime at
+`caecfc07cc1ebc5cc13337642ae7641c56455a6d`. It is a C++ reimplementation without
+that runtime's context biasing. The upstream repository has no NOTICE file, and
+the Apache-2.0 license text is the same file as above.
+
 ---
 
 ## ggml

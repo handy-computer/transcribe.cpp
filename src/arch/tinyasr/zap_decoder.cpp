@@ -1,5 +1,7 @@
 #include "zap_decoder.h"
 
+#include "beam.h"
+#include "linear_batch.h"
 #include "transcribe-debug.h"
 #include "transcribe-session.h"
 #include "transcribe-tokenizer.h"
@@ -17,8 +19,10 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <unordered_set>
 #include <utility>
 
@@ -66,7 +70,10 @@ void dump_row(const char * name, const float * row, int width) {
     debug::dump_host_f32(name, row, width, shape, 2, "decoder");
 }
 
-void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
+using LinearFn = void (*)(const float *, const float *, const float *, float *, int, int);
+
+// Greedy search passes linear(); the beam search a faster kernel with the same sums.
+void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st, LinearFn apply = linear) {
     const int dim     = k_zap_decoder_dim;
     const int context = hw.context;
     const int k1      = hw.k1;
@@ -118,7 +125,7 @@ void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
                 }
             }
             float in_out[512];
-            linear(hw.conv2_in_w, hw.conv2_in_b, c2.data(), in_out, dim, dim);
+            apply(hw.conv2_in_w, hw.conv2_in_b, c2.data(), in_out, dim, dim);
             float v[256], g[256];
             std::copy_n(in_out, 256, v);
             std::copy_n(in_out + 256, 256, g);
@@ -127,7 +134,7 @@ void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
                 act[i] = v[i] * (g[i] * sigmoid(g[i]));
             }
             float out2[512];
-            linear(hw.conv2_out_w, nullptr, act, out2, dim / 2, dim);
+            apply(hw.conv2_out_w, nullptr, act, out2, dim / 2, dim);
             const float * aligned = h1.data() + static_cast<size_t>(align_t) * dim;
             for (int i = 0; i < dim; ++i) {
                 dec[i] = aligned[i] + hw.conv2_gate * out2[i];
@@ -148,7 +155,15 @@ void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
             st.dec_out[i] += ld[i];
         }
     }
-    linear(hw.dec_proj_w, hw.dec_proj_b, st.dec_out, st.dec_proj, dim, dim);
+    apply(hw.dec_proj_w, hw.dec_proj_b, st.dec_out, st.dec_proj, dim, dim);
+}
+
+void push_token(const ZapHostWeights & hw, int lang, ZapDecodeState & st, int id) {
+    for (int i = 0; i + 1 < hw.context; ++i) {
+        st.window[i] = st.window[i + 1];
+    }
+    st.window[hw.context - 1] = id;
+    predictor_step(hw, lang, st);
 }
 
 bool token_allowed(const ZapConfig & cfg, int lang, int id) {
@@ -165,6 +180,38 @@ bool token_allowed(const ZapConfig & cfg, int lang, int id) {
     const int lo    = cfg.shared + block * cfg.lang_size;
     const int hi    = lo + cfg.lang_size;
     return id >= lo && id < hi;
+}
+
+std::vector<int32_t> allowed_ids(const ZapConfig & cfg, const ZapHostWeights & hw, int lang) {
+    std::vector<int32_t> allowed;
+    allowed.reserve(static_cast<size_t>(cfg.vocab));
+    if (!hw.allowed_masks.empty() && lang >= 0 && lang < static_cast<int>(hw.allowed_masks.size())) {
+        for (int id = 0; id < cfg.vocab; ++id) {
+            if (hw.allowed_masks[static_cast<size_t>(lang)][static_cast<size_t>(id)]) {
+                allowed.push_back(id);
+            }
+        }
+    } else {
+        for (int id = 0; id < cfg.vocab; ++id) {
+            if (token_allowed(cfg, lang, id)) {
+                allowed.push_back(id);
+            }
+        }
+    }
+    return allowed;
+}
+
+// Allowed ids form a few contiguous blocks: score each with one product.
+std::vector<std::pair<int, int>> contiguous_runs(const std::vector<int32_t> & allowed) {
+    std::vector<std::pair<int, int>> runs;
+    for (int id : allowed) {
+        if (!runs.empty() && runs.back().second == id) {
+            ++runs.back().second;
+        } else {
+            runs.emplace_back(id, id + 1);
+        }
+    }
+    return runs;
 }
 
 std::vector<uint32_t> utf8_codepoints(const std::string & s) {
@@ -194,6 +241,165 @@ std::vector<uint32_t> utf8_codepoints(const std::string & s) {
         i += n;
     }
     return out;
+}
+
+// linear() over several vectors. A BLAS build keeps BLAS.
+void linear_many(const float *         matrix,
+                 const float *         bias,
+                 const float * const * x,
+                 float * const *       y,
+                 int                   n,
+                 int                   in_dim,
+                 int                   out_dim) {
+#if TRANSCRIBE_HAS_BLAS
+    for (int v = 0; v < n; ++v) {
+        linear(matrix, bias, x[v], y[v], in_dim, out_dim);
+    }
+#else
+    linear_blocked(matrix, bias, x, y, n, out_dim, in_dim);
+#endif
+}
+
+void linear_one(const float * matrix, const float * bias, const float * x, float * y, int in_dim, int out_dim) {
+    linear_many(matrix, bias, &x, &y, 1, in_dim, out_dim);
+}
+
+// EXPERIMENTAL: beam search over the frames of one full-context utterance.
+transcribe_status zap_decode_beam(const ZapConfig &        cfg,
+                                  const ZapHostWeights &   hw,
+                                  const float *            encoded,
+                                  int                      frames,
+                                  int                      lang,
+                                  transcribe_session *     session,
+                                  int64_t                  offset_ms,
+                                  int                      width,
+                                  std::vector<int32_t> &   ids,
+                                  std::vector<TokenTime> & times) {
+    const int                              dim     = k_zap_decoder_dim;
+    const std::vector<int32_t>             allowed = allowed_ids(cfg, hw, lang);
+    const std::vector<std::pair<int, int>> runs    = contiguous_runs(allowed);
+
+    // The predictor output depends only on the token window (and the language),
+    // and the joiner on that output and the frame.
+    using Window   = std::array<int, k_zap_max_context>;
+    auto window_of = [](const ZapDecodeState & st) {
+        Window key;
+        std::copy_n(st.window, k_zap_max_context, key.begin());
+        return key;
+    };
+    std::map<Window, std::array<float, k_zap_decoder_dim>> predicted;
+
+    ZapDecodeState initial;
+    zap_decode_state_init(cfg, initial);
+    predictor_step(hw, lang, initial, linear_one);
+
+    // Project every encoder frame up front.
+    std::vector<float> acoustic(static_cast<size_t>(std::max(frames, 0)) * dim);
+    for (int frame = 0; frame < frames; frame += 4) {
+        const float * x[4];
+        float *       y[4];
+        const int     n = std::min(4, frames - frame);
+        for (int v = 0; v < n; ++v) {
+            x[v] = encoded + static_cast<size_t>(frame + v) * dim;
+            y[v] = acoustic.data() + static_cast<size_t>(frame + v) * dim;
+        }
+        linear_many(hw.enc_proj_w, hw.enc_proj_b, x, y, n, dim, dim);
+    }
+
+    // Joiner rows already computed for the current frame, by window.
+    struct Row {
+        Window             window;
+        std::vector<float> tokens;
+        float              spans[durations];
+    };
+
+    std::vector<Row>           cache;
+    size_t                     cached    = 0;
+    int                        row_frame = -1;
+    std::vector<size_t>        row_of;
+    std::vector<float>         joint;
+    std::vector<const float *> inputs;
+    std::vector<float *>       outputs;
+    auto score = [&](int frame, const ZapDecodeState * const * states, int n, float * const * tokens,
+                     float * const * spans) {
+        if (frame != row_frame) {
+            cached    = 0;
+            row_frame = frame;
+        }
+        const size_t first_new = cached;
+        row_of.resize(static_cast<size_t>(n));
+        joint.resize(static_cast<size_t>(n) * dim);
+        for (int h = 0; h < n; ++h) {
+            const Window key = window_of(*states[h]);
+            size_t       r   = 0;
+            while (r < cached && cache[r].window != key) {
+                ++r;
+            }
+            if (r == cached) {
+                if (cached == cache.size()) {
+                    cache.push_back({ key, std::vector<float>(allowed.size()), {} });
+                }
+                cache[r].window   = key;
+                float *       out = joint.data() + (r - first_new) * dim;
+                const float * a   = acoustic.data() + static_cast<size_t>(frame) * dim;
+                for (int i = 0; i < dim; ++i) {
+                    out[i] = std::tanh(a[i] + states[h]->dec_proj[i]);
+                }
+                ++cached;
+            }
+            row_of[static_cast<size_t>(h)] = r;
+        }
+        const int fresh = static_cast<int>(cached - first_new);
+        inputs.resize(static_cast<size_t>(fresh));
+        outputs.resize(static_cast<size_t>(fresh));
+        for (int v = 0; v < fresh; ++v) {
+            inputs[static_cast<size_t>(v)] = joint.data() + static_cast<size_t>(v) * dim;
+        }
+        size_t column = 0;
+        for (const auto & [begin, end] : runs) {
+            for (int v = 0; v < fresh; ++v) {
+                outputs[static_cast<size_t>(v)] = cache[first_new + v].tokens.data() + column;
+            }
+            linear_many(hw.out_w + static_cast<size_t>(begin) * dim, hw.out_b ? hw.out_b + begin : nullptr,
+                        inputs.data(), outputs.data(), fresh, dim, end - begin);
+            column += static_cast<size_t>(end - begin);
+        }
+        for (int v = 0; v < fresh; ++v) {
+            outputs[static_cast<size_t>(v)] = cache[first_new + v].spans;
+        }
+        linear_many(hw.dur_w, hw.dur_b, inputs.data(), outputs.data(), fresh, dim, durations);
+        for (int h = 0; h < n; ++h) {
+            const Row & row = cache[row_of[static_cast<size_t>(h)]];
+            std::copy(row.tokens.begin(), row.tokens.end(), tokens[h]);
+            std::copy_n(row.spans, durations, spans[h]);
+        }
+    };
+    auto push = [&](ZapDecodeState * const * states, const int32_t * tokens, int n) {
+        for (int h = 0; h < n; ++h) {
+            ZapDecodeState & st = *states[h];
+            for (int i = 0; i + 1 < hw.context; ++i) {
+                st.window[i] = st.window[i + 1];
+            }
+            st.window[hw.context - 1] = tokens[h];
+            const auto [entry, added] = predicted.try_emplace(window_of(st));
+            if (added) {
+                predictor_step(hw, lang, st, linear_one);
+                std::copy_n(st.dec_proj, k_zap_decoder_dim, entry->second.begin());
+            } else {
+                std::copy(entry->second.begin(), entry->second.end(), st.dec_proj);
+            }
+        }
+    };
+
+    BeamSpec spec;
+    spec.frames    = frames;
+    spec.width     = width;
+    spec.durations = durations;
+    spec.blank     = cfg.blank;
+    spec.offset_ms = offset_ms;
+    spec.allowed   = &allowed;
+    spec.session   = session;
+    return beam_search(spec, initial, score, push, ids, times);
 }
 
 }  // namespace
@@ -295,37 +501,15 @@ transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
         predictor_step(hw, lang, st);
         st.started = true;
     }
-    const int            dim = k_zap_decoder_dim;
-    float                acoustic[512];
-    float                joint[512];
-    float                duration[durations];
-    int                  repeats = 0;
-    int                  frame   = st.skip;
-    std::vector<int32_t> allowed;
-    allowed.reserve(static_cast<size_t>(cfg.vocab));
-    if (!hw.allowed_masks.empty() && lang >= 0 && lang < static_cast<int>(hw.allowed_masks.size())) {
-        for (int id = 0; id < cfg.vocab; ++id) {
-            if (hw.allowed_masks[static_cast<size_t>(lang)][static_cast<size_t>(id)]) {
-                allowed.push_back(id);
-            }
-        }
-    } else {
-        for (int id = 0; id < cfg.vocab; ++id) {
-            if (token_allowed(cfg, lang, id)) {
-                allowed.push_back(id);
-            }
-        }
-    }
-    // Allowed ids form a few contiguous blocks: score each with one product.
-    std::vector<std::pair<int, int>> runs;
-    for (int id : allowed) {
-        if (!runs.empty() && runs.back().second == id) {
-            ++runs.back().second;
-        } else {
-            runs.emplace_back(id, id + 1);
-        }
-    }
-    std::vector<float> scores(static_cast<size_t>(cfg.vocab));
+    const int                              dim = k_zap_decoder_dim;
+    float                                  acoustic[512];
+    float                                  joint[512];
+    float                                  duration[durations];
+    int                                    repeats = 0;
+    int                                    frame   = st.skip;
+    const std::vector<int32_t>             allowed = allowed_ids(cfg, hw, lang);
+    const std::vector<std::pair<int, int>> runs    = contiguous_runs(allowed);
+    std::vector<float>                     scores(static_cast<size_t>(cfg.vocab));
     while (frame < frames) {
         if (session && session->poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
@@ -374,11 +558,7 @@ transcribe_status zap_decode_chunk(const ZapConfig &        cfg,
             const int64_t t0 = st.time_ms + static_cast<int64_t>(frame) * k_frame_ms;
             times.push_back({ t0, t0 + static_cast<int64_t>(step) * k_frame_ms });
             ids.push_back(best_id);
-            for (int i = 0; i + 1 < hw.context; ++i) {
-                st.window[i] = st.window[i + 1];
-            }
-            st.window[hw.context - 1] = best_id;
-            predictor_step(hw, lang, st);
+            push_token(hw, lang, st, best_id);
         }
         if (step == 0 && ++repeats == 5) {
             step = 1;
@@ -401,9 +581,13 @@ transcribe_status zap_decode(const ZapConfig &        cfg,
                              transcribe_session *     session,
                              int64_t                  offset_ms,
                              std::vector<int32_t> &   ids,
-                             std::vector<TokenTime> & times) {
+                             std::vector<TokenTime> & times,
+                             int                      beam_width) {
     ids.clear();
     times.clear();
+    if (beam_width > 0) {
+        return zap_decode_beam(cfg, hw, encoded, frames, lang, session, offset_ms, beam_width, ids, times);
+    }
     ZapDecodeState st;
     zap_decode_state_init(cfg, st);
     st.time_ms = offset_ms;

@@ -71,7 +71,8 @@ transcribe_status decode_chunk(const Weights &          w,
 // Greedy TDT on [frames, encoder_width] host floats. IDs include the
 // end-of-utterance marker, which participates in prediction but is omitted
 // from display. Parallel batch workers pass a null session to skip abort
-// polling and dumps.
+// polling and dumps. beam_width > 0 selects the EXPERIMENTAL beam search of
+// beam.h instead (no dumps); 0 is greedy.
 transcribe_status decode(const Weights &          w,
                          const float *            encoded,
                          int                      frames,
@@ -79,7 +80,8 @@ transcribe_status decode(const Weights &          w,
                          transcribe_session *     session,
                          int64_t                  offset_ms,
                          std::vector<int32_t> &   ids,
-                         std::vector<TokenTime> & times);
+                         std::vector<TokenTime> & times,
+                         int                      beam_width = 0);
 
 std::string render(const Tokenizer & tokenizer, const std::vector<int32_t> & ids);
 

@@ -40,8 +40,9 @@ open, and human review and maintainer sign-off are pending.
     have a TDT duration head and `lang_dec`, no LSTM, and `chunk=16`.
 - License: HF repository (`train/` code + checkpoints/weights) is Apache-2.0.
   The separate [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) runtime
-  (Apache-2.0 since 2026-12-29, GPL-3.0 before) is **not** used as a code
-  reference and no code is copied from it. The porting work adapts the
+  (Apache-2.0 since 2026-12-29, GPL-3.0 before) is not a reference for the
+  model or greedy search. Only the experimental beam search is ported from it
+  ([below](#experimental-beam-search)). The porting work adapts the
   Apache-2.0 HF `train/` PyTorch modules and the in-repo PR #350 en-ru-uk
   Zipformer slice with credit (below).
 - **Weight origin:** every GGUF is dequantized from the released INT4 runtime
@@ -216,19 +217,19 @@ done
 Tests and hygiene:
 
 ```bash
-# default build: 73/73 (1 skipped)
+# default build: 74/74 (1 skipped)
 ctest --test-dir build --output-on-failure
 
-# real-model tests: 111 total, 0 failed (39 skipped without model variables)
+# real-model tests: 112 total, 0 failed (39 skipped without model variables)
 cmake -B build -DTRANSCRIBE_BUILD_REAL_MODEL_TESTS=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 
-# TinyASR only: 3/3
+# TinyASR only: 4/4
 TRANSCRIBE_TINYASR_GGUF=models/tinyasr-en-ru-uk/tinyasr-en-ru-uk-F32.gguf \
   ctest --test-dir build -R tinyasr --output-on-failure
 
-scripts/ci/clang-format.sh --check                # 439 files, clean
+scripts/ci/clang-format.sh --check                # 442 files, clean
 uv run scripts/lib/test_quant_policy_sync.py      # 6/6 over 149 tensor names
 ```
 
@@ -336,12 +337,55 @@ numbers above use the FLEURS test split.
 - **Streaming.** Words are rebuilt as tokens arrive and are reported committed
   only at finalize. Token times do not change once published.
 
+## Experimental beam search
+
+**Experimental.** Greedy search is the default and what every number elsewhere
+in this file measures. Setting `TRANSCRIBE_TINYASR_BEAM` to a width from 1 to 64
+makes offline and batch runs use a beam search instead; streaming stays greedy.
+The variable is a temporary switch, not a public interface.
+
+```bash
+TRANSCRIBE_TINYASR_BEAM=4 build/bin/transcribe-cli \
+  -m models/tinyasr-he/tinyasr-he-F32.gguf -l he audio.wav
+```
+
+**Source.** The search is ported from `beam_tdt` and `beam_rnnt` in
+`src/model.rs` of [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)
+(Apache-2.0, commit `caecfc07`), without context biasing: (token, duration)
+pairs with at most `width` survivors per frame (one token per frame for the
+three packs without a duration head), hypotheses with equal tokens merged by
+log-add, and no length normalisation. It keeps this port's language masks, which
+differ from that runtime's in places. A merged hypothesis keeps the times of its
+likeliest alignment, where that runtime keeps the first to arrive; this affects
+times only.
+
+**Accuracy.** Full FLEURS test splits, F32, CPU (DGX Spark, 8 threads), greedy
+and beam width 4 from the same build. The greedy figures were measured with the
+beam ones and differ from the [Accuracy](#accuracy) table by up to 0.11 points:
+
+| Language | Variant | N | Greedy WER / CER | Beam 4 WER / CER |
+| --- | --- | --- | --- | --- |
+| `he` | `tinyasr-he` | 792 | 22.32% / 10.62% | 21.21% / 10.37% |
+| `ru` | `tinyasr-en-ru-uk` | 775 | 6.76% / 2.01% | 6.48% / 1.88% |
+| `en` | `tinyasr-en-ru-uk` | 647 | 7.77% / 3.39% | 7.24% / 3.16% |
+
+Other languages and packs, quantized files and other widths (apart from width 1,
+which gave the greedy text on these three splits) are not measured.
+
+**Implementation.** The beam feeds each distinct token sequence to the predictor
+once and scores all hypotheses of a round in one pass over each matrix. The
+kernel sums in the same order as greedy's, so batching does not change the
+scores on a given build, except that an x86 build with `-march=native` may
+differ in the last bits. BLAS builds (which includes every Apple build, through
+Accelerate) make one BLAS call per vector. Beam search costs more time than
+greedy search.
+
 ## Notes
 
 - **Provenance / credit:** canonical semantics and weights come from
   Apache-2.0 `TelegramMessenger/TinyASR` @ `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`
-  (`train/` only; the `dkaraush/tinyasr` runtime was not read or
-  copied). This port builds on
+  (`train/` only; the one part ported from the `dkaraush/tinyasr` runtime is
+  the [experimental beam search](#experimental-beam-search)). This port builds on
   [PR #350](https://github.com/handy-computer/transcribe.cpp/pull/350) by
   `vitarg` (`Add TinyASR en-ru-uk support on CPU`, head
   `530b7e65b4c01c7473a102f1443cc8de65075206`), which brought TinyASR
