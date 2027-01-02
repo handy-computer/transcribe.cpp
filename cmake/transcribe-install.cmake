@@ -215,6 +215,11 @@ if(NOT TRANSCRIBE_BUILD_SHARED)
         list(REMOVE_DUPLICATES _system_libs)
     endif()
 endif()
+# CUDA backend dependencies are needed by consumers of either library posture.
+if(TRANSCRIBE_CUDA)
+    list(APPEND _system_libs cudart cublas cublasLt cuda)
+    list(REMOVE_DUPLICATES _system_libs)
+endif()
 # Shared: the consumer links libtranscribe alone; the ggml libraries are
 # runtime dependencies resolved through the rpaths set above.
 
@@ -280,6 +285,60 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/transcribe-link.json"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/transcribe-link.json"
     DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
+# --- pkg-config file (transcribe.pc) -----------------------------------------
+# Same link interface as transcribe-link.json, in pkg-config form, generated
+# at configure time into the build dir and installed to <libdir>/pkgconfig.
+# The prefix is derived from ${pcfiledir}, so the installed file stays valid
+# under `cmake --install --prefix <other>` and when the tree is relocated.
+# In the static posture there is no shared libtranscribe to fall back on, so
+# the full archive set + system deps go in Libs (not Libs.private): a plain
+# `pkg-config --libs transcribe` must produce a working link line.
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+    set(_pc_prefix "${CMAKE_INSTALL_PREFIX}")
+    set(_pc_libdir "${CMAKE_INSTALL_LIBDIR}")
+else()
+    file(RELATIVE_PATH _pc_up
+        "/_root/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/_root")
+    string(REGEX REPLACE "/$" "" _pc_up "${_pc_up}")
+    set(_pc_prefix "\${pcfiledir}/${_pc_up}")
+    set(_pc_libdir "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+endif()
+if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+    set(_pc_includedir "${CMAKE_INSTALL_INCLUDEDIR}")
+else()
+    set(_pc_includedir "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+endif()
+
+set(_pc_cflags "")
+if(NOT TRANSCRIBE_BUILD_SHARED)
+    # PUBLIC on the target (src/CMakeLists.txt): keeps TRANSCRIBE_API from
+    # resolving to dllimport for a static consumer.
+    string(APPEND _pc_cflags " -DTRANSCRIBE_STATIC")
+endif()
+
+set(_pc_libs "")
+foreach(_lib IN LISTS _libraries)
+    string(APPEND _pc_libs " -l${_lib}")
+endforeach()
+foreach(_path IN LISTS _library_paths)
+    string(APPEND _pc_libs " ${_path}")
+endforeach()
+foreach(_lib IN LISTS _system_libs)
+    string(APPEND _pc_libs " -l${_lib}")
+endforeach()
+foreach(_fw IN LISTS _frameworks)
+    string(APPEND _pc_libs " -framework ${_fw}")
+endforeach()
+foreach(_flag IN LISTS _link_flags)
+    string(APPEND _pc_libs " ${_flag}")
+endforeach()
+
+configure_file("${CMAKE_CURRENT_LIST_DIR}/transcribe.pc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/transcribe.pc" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/transcribe.pc"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
 message(STATUS
     "transcribe install: ${PROJECT_VERSION} shared=${TRANSCRIBE_BUILD_SHARED} "
-    "backends: ${_kinds} (link manifest: lib/transcribe-link.json)")
+    "backends: ${_kinds} (link manifest: lib/transcribe-link.json, "
+    "pkg-config: lib/pkgconfig/transcribe.pc)")
