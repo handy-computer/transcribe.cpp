@@ -279,6 +279,12 @@ int main(int argc, char ** argv) {
         std::fprintf(stderr, "%s: %s\n", wav, err.c_str());
         return EXIT_FAILURE;
     }
+    // Register backend modules first for dynamic-backend builds
+    // (TRANSCRIBE_GGML_BACKEND_DL=ON); no-op when compiled in (#167).
+    if (transcribe_init_backends_default() != TRANSCRIBE_OK) {
+        std::fprintf(stderr, "error: transcribe_init_backends_default failed\n");
+        return EXIT_FAILURE;
+    }
     transcribe_model * turn_model = load(turn_path);
     if (turn_model == nullptr) {
         return EXIT_FAILURE;
