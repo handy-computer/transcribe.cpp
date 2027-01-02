@@ -914,18 +914,20 @@ ggml_tensor * rel_pos_mhsa(ggml_context *      ctx,
     if (flash) {
         if (!split_flash_mask) {
             matrix_bd = ggml_scale(ctx, matrix_bd, scale);
-            // Variable-length batch: a padded query whose band (Regular-local
-            // band padding, dense chunked mask) reaches no real key has every
-            // entry masked, and the F16 cast turns the -1e30 key-pad sentinel
-            // into -inf. This is the one place every such mask meets the F16
-            // cast, so one clamp here covers all of them.
+            // A padded query can have every entry masked: in a variable-length
+            // batch when its band (Regular-local band padding, dense chunked
+            // mask) reaches no real key, and in buffered streaming when the
+            // chunked mask pads the pre-encode overhang. The F16 cast also
+            // turns the -1e30 key-pad sentinel into -inf. This is the one
+            // place every such mask meets the F16 cast, so one clamp here
+            // covers all of them.
             // Flash kernels without a zero-rowsum guard (CUDA) emit 0/0 =
             // NaN for such rows; the NaN reaches real frames through the
             // conv (NaN * 0 mask) and the next layer's padded keys, so the
             // whole utterance decodes empty. Clamping to a finite floor keeps
             // those rows finite (the graph drops them) and is exact for rows
             // with a real key: exp(-3e4 - max) underflows to 0 like -inf.
-            if (params.attn_pad_mask != nullptr) {
+            if (params.attn_pad_mask != nullptr || is_chunked) {
                 matrix_bd = ggml_clamp(ctx, matrix_bd, -30000.0f, INFINITY);
             }
             matrix_bd = ggml_cast(ctx, matrix_bd, GGML_TYPE_F16);
