@@ -50,6 +50,32 @@ int main() {
         { "lang.fusion.1.weight",     2048 },
     };
 
+    const Table tinyasr_f32[] = {
+        { "lang_embed.weight",                     192  },
+        { "encoder_embed.out_norm.log_scale",      1    },
+        { "enc.0.0.bypass.bypass_scale",           192  },
+        { "enc.0.0.conv1.dw.chunkwise_conv_scale", 31   },
+        { "enc.0.0.conv1.in_proj.bias",            384  },
+        { "decoder.lstm_gate_m.g",                 1    },
+        { "decoder.lstm.bias_ih_l0",               2048 },
+    };
+    const Table tinyasr_conv[] = {
+        { "encoder_embed.conv.4.weight",                   3  },
+        { "encoder_embed.convnext.pointwise_conv1.weight", 1  },
+        { "enc.0.0.conv1.dw.causal_conv.weight",           16 },
+        { "enc.0.0.conv2.dw.chunkwise_conv.weight",        31 },
+        { "decoder.conv.weight",                           2  },
+    };
+    const Table tinyasr_linear[] = {
+        { "encoder_embed.out.weight",      2432 },
+        { "enc.0.0.attn.in_proj.weight",   192  },
+        { "enc.3.0.conv1.out_proj.weight", 512  },
+        { "decoder.embedding.weight",      512  },
+        { "decoder.lstm.weight_ih_l0",     512  },
+        { "decoder.lstm.weight_hh_l0",     512  },
+        { "joiner.output_linear.weight",   512  },
+    };
+
     size_t       n       = 0;
     const auto * presets = preset_table(n);
     for (size_t i = 0; i < n; ++i) {
@@ -61,6 +87,21 @@ int main() {
             const ggml_type type = resolve_target_type(p, t.name, t.ne0);
             expect(t.ne0 % ggml_blck_size(type) == 0, p.name, t.name, "block size does not divide ne0");
         }
+        for (const auto & t : tinyasr_f32) {
+            expect(resolve_target_type(p, t.name, t.ne0, "tinyasr") == GGML_TYPE_F32, p.name, t.name, "expected F32");
+        }
+        for (const auto & t : tinyasr_conv) {
+            expect(resolve_target_type(p, t.name, t.ne0, "tinyasr") == p.conv, p.name, t.name, "expected conv policy");
+        }
+        for (const auto & t : tinyasr_linear) {
+            const auto target = t.ne0 % ggml_blck_size(p.linear_main) == 0 ? p.linear_main : p.linear_fallback;
+            expect(resolve_target_type(p, t.name, t.ne0, "tinyasr") == target, p.name, t.name,
+                   "expected linear policy");
+        }
+        const char * pos = "enc.0.0.attn.linear_pos.weight";
+        expect(resolve_target_type(p, pos, 48, "tinyasr") == GGML_TYPE_F16, p.name, pos, "expected F16 floor");
+        expect(resolve_target_type(p, "lang_embed.weight", 512, "other") == p.linear_main, p.name, "lang_embed.weight",
+               "TinyASR override leaked to another family");
     }
 
     if (g_failures != 0) {

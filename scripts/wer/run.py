@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["gguf"]
+# dependencies = ["gguf>=0.17.1"]
 # ///
 """
 run.py — transcribe-cli driver for WER evaluation.
@@ -63,8 +63,8 @@ Usage:
 Output JSONL:
     - First line (batch header):
         {"type": "batch_header", "load_ms": ...}
-      Captured once from transcribe-cli's --batch-jsonl header line. score.py
-      and compare.py ignore this line.
+      Augmented with the language and decode recipe. score.py preserves
+      the recipe, including GGUF metadata and the streaming chunk size.
     - Remaining lines (one per utterance):
         {"id": "...", "ref_text": "...", "hyp_text": "...", "mel_ms": ...,
          "encode_ms": ..., "decode_ms": ...}
@@ -193,14 +193,13 @@ def resolve_dataset(repo: Path, spec: str) -> tuple[Path, str | None]:
 ITN_ON_VARIANTS = {"fun-asr-mlt-nano-2512"}
 
 
-def gguf_variant(model: Path) -> str | None:
-    """The GGUF's stt.variant, or None when the file does not carry one."""
+def gguf_metadata(model: Path) -> dict:
+    """Identify the input independently of the model and report filenames."""
     from gguf import GGUFReader
 
-    field = GGUFReader(model).fields.get("stt.variant")
-    if field is None:
-        return None
-    return bytes(field.parts[field.data[0]]).decode()
+    fields = GGUFReader(model).fields
+    keys = ("general.architecture", "stt.variant", "general.file_type")
+    return {key: fields[key].contents() for key in keys if key in fields}
 
 
 def engine_sha() -> str | None:
@@ -334,8 +333,9 @@ def main() -> int:
             print(f"error: {path} does not exist", file=sys.stderr)
             return 2
 
+    gguf = gguf_metadata(args.model)
     if args.itn is None:
-        args.itn = "on" if gguf_variant(args.model) in ITN_ON_VARIANTS else "off"
+        args.itn = "on" if gguf.get("stt.variant") in ITN_ON_VARIANTS else "off"
 
     out_path = args.out or derive_out_path(
         repo, args.model, args.manifest, args.timestamps, args.diarize
@@ -525,6 +525,8 @@ def main() -> int:
                 if score_language:
                     result["language"] = score_language
                 result["recipe"] = {
+                    "gguf": gguf,
+                    "stream_chunk_ms": max(0, args.stream_chunk_ms),
                     "timestamps": args.timestamps,
                     "diarize": args.diarize,
                     "itn": args.itn,
