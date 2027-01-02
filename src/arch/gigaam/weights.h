@@ -93,6 +93,16 @@ struct GigaamHParams {
     int32_t                  language_dim = 0;
     std::vector<int32_t>     film_layers;
 
+    // Streaming (Zapformer only). Empty when the checkpoint carries no
+    // streaming config; the family then stays offline. The graph attends with
+    // a fixed band: query frame q sees keys in [q - left_context, q + chunk),
+    // where chunk = future_context_ms / stream_frame_ms.
+    int32_t              stream_frame_ms = 40;
+    std::vector<int32_t> stream_future_context_ms;
+    std::vector<int32_t> stream_left_context;
+
+    bool has_streaming() const { return !stream_future_context_ms.empty(); }
+
     // RNN-T predictor + joint (HeadKind::RNNT only).
     int32_t     pred_hidden     = 0;
     int32_t     pred_n_layers   = 0;

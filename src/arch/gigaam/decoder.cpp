@@ -340,21 +340,31 @@ static void joint_argmax_span(const HostDecoderWeights & h,
 //
 // Returns the emitted token sequence (excluding blanks) and the
 // per-token encoder frame indices.
-transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
-                                     const GigaamHParams &      hp,
-                                     const float *              encoded,
-                                     int                        T_enc,
-                                     int                        max_symbols_per_step,
-                                     std::vector<int> &         out_tokens,
-                                     std::vector<int> &         out_frames) {
-    out_tokens.clear();
-    out_frames.clear();
+static transcribe_status decode_rnnt_run(const HostDecoderWeights & host,
+                                         const GigaamHParams &      hp,
+                                         const float *              encoded,
+                                         int                        T_enc,
+                                         int                        max_symbols_per_step,
+                                         RnntDecodeState &          state,
+                                         std::vector<int> &         out_tokens,
+                                         std::vector<int> &         out_frames) {
+    const int H       = hp.pred_hidden;
+    const int enc_d   = hp.enc_d_model;
+    const int joint_h = hp.joint_hidden;
+    const int n_class = hp.joint_n_classes;
 
-    const int H        = hp.pred_hidden;
-    const int enc_d    = hp.enc_d_model;
-    const int joint_h  = hp.joint_hidden;
-    const int n_class  = hp.joint_n_classes;
+    if (encoded == nullptr || T_enc <= 0 || H <= 0 || enc_d <= 0 || joint_h <= 0 || n_class <= 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam decoder (rnnt): invalid shapes or input");
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
     const int blank_id = n_class - 1;
+    // A carried token indexes the predictor embedding: an out-of-range value
+    // would read past `pred_embed`, so refuse it before the loop.
+    if (!state.fresh && (state.prev_token < 0 || state.prev_token >= static_cast<int>(host.pred_embed.size()) / H)) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam decoder (rnnt): carried token %d is outside the predictor vocab",
+                state.prev_token);
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
 
     // Precompute encoder projection for every frame in one BLAS sgemm
     // (or a fallback loop). The joint's enc_w @ f_t + enc_b is independent
@@ -378,20 +388,26 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
         }
     }
 
-    std::vector<float> h_cur(H, 0.0f);
-    std::vector<float> c_cur(H, 0.0f);
-    std::vector<float> h_next(H, 0.0f);
-    std::vector<float> c_next(H, 0.0f);
-    std::vector<float> gates(4 * H, 0.0f);
-    std::vector<float> pred_in(H, 0.0f);  // embed lookup output
-    std::vector<float> jh(joint_h, 0.0f);
-    std::vector<float> logits(n_class, 0.0f);
-    std::vector<float> span_pred_proj;
-    std::vector<float> span_join;
-    std::vector<float> span_logits;
-    std::vector<int>   span_tokens;
+    if (state.h.size() != static_cast<size_t>(H)) {
+        state.h.assign(static_cast<size_t>(H), 0.0f);
+    }
+    if (state.c.size() != static_cast<size_t>(H)) {
+        state.c.assign(static_cast<size_t>(H), 0.0f);
+    }
+    std::vector<float> & h_cur = state.h;
+    std::vector<float> & c_cur = state.c;
+    std::vector<float>   h_next(H, 0.0f);
+    std::vector<float>   c_next(H, 0.0f);
+    std::vector<float>   gates(4 * H, 0.0f);
+    std::vector<float>   pred_in(H, 0.0f);  // embed lookup output
+    std::vector<float>   jh(joint_h, 0.0f);
+    std::vector<float>   logits(n_class, 0.0f);
+    std::vector<float>   span_pred_proj;
+    std::vector<float>   span_join;
+    std::vector<float>   span_logits;
+    std::vector<int>     span_tokens;
 
-    bool fresh = true;  // first step uses zero input + zero state (reference predict(None, None))
+    bool & fresh = state.fresh;  // first step uses zero input + zero state (reference predict(None, None))
 
     // Predictor-dirty cache: on a blank emission `(prev_token, h_cur, c_cur)`
     // are unchanged, so the next LSTM step would deterministically produce
@@ -414,8 +430,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
             if (fresh) {
                 std::fill(pred_in.begin(), pred_in.end(), 0.0f);
             } else {
-                const int prev = out_tokens.back();
-                std::memcpy(pred_in.data(), host.pred_embed.data() + static_cast<size_t>(prev) * H, H * sizeof(float));
+                std::memcpy(pred_in.data(), host.pred_embed.data() + static_cast<size_t>(state.prev_token) * H,
+                            H * sizeof(float));
             }
             lstm_step(pred_in.data(), h_cur.data(), c_cur.data(), host.lstm_Wx[0].data(), host.lstm_Wh[0].data(),
                       host.lstm_b[0].data(), H, h_next.data(), c_next.data(), gates.data());
@@ -441,18 +457,19 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
         t += offset;
         int tok = span_tokens[offset];
         out_tokens.push_back(tok);
-        out_frames.push_back(t);
-        h_cur           = h_next;
-        c_cur           = c_next;
-        fresh           = false;
-        predictor_dirty = true;
+        out_frames.push_back(state.frame_offset + t);
+        state.prev_token = tok;
+        h_cur            = h_next;
+        c_cur            = c_next;
+        fresh            = false;
+        predictor_dirty  = true;
 
         // A frame may emit more than one token. Continue with scalar scoring
         // on this frame until blank or max_symbols_per_step advances time.
         int sym_count = 1;
         while (max_symbols_per_step <= 0 || sym_count < max_symbols_per_step) {
-            const int prev = out_tokens.back();
-            std::memcpy(pred_in.data(), host.pred_embed.data() + static_cast<size_t>(prev) * H, H * sizeof(float));
+            std::memcpy(pred_in.data(), host.pred_embed.data() + static_cast<size_t>(state.prev_token) * H,
+                        H * sizeof(float));
             lstm_step(pred_in.data(), h_cur.data(), c_cur.data(), host.lstm_Wx[0].data(), host.lstm_Wh[0].data(),
                       host.lstm_b[0].data(), H, h_next.data(), c_next.data(), gates.data());
             predictor_dirty     = false;
@@ -465,15 +482,55 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
             }
             // A token commits the candidate state and invalidates the cache.
             out_tokens.push_back(tok);
-            out_frames.push_back(t);
-            h_cur           = h_next;
-            c_cur           = c_next;
-            predictor_dirty = true;
+            out_frames.push_back(state.frame_offset + t);
+            state.prev_token = tok;
+            h_cur            = h_next;
+            c_cur            = c_next;
+            predictor_dirty  = true;
             ++sym_count;
         }
         ++t;
     }
 
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+                                     const GigaamHParams &      hp,
+                                     const float *              encoded,
+                                     int                        T_enc,
+                                     int                        max_symbols_per_step,
+                                     std::vector<int> &         out_tokens,
+                                     std::vector<int> &         out_frames) {
+    out_tokens.clear();
+    out_frames.clear();
+    RnntDecodeState state;
+    return decode_rnnt_run(host, hp, encoded, T_enc, max_symbols_per_step, state, out_tokens, out_frames);
+}
+
+transcribe_status decode_rnnt_stream(const HostDecoderWeights & host,
+                                     const GigaamHParams &      hp,
+                                     const float *              encoded,
+                                     int                        T_enc,
+                                     int                        max_symbols_per_step,
+                                     RnntDecodeState &          state,
+                                     std::vector<int> &         out_tokens,
+                                     std::vector<int> &         out_frames) {
+    const size_t            before_tokens = out_tokens.size();
+    const size_t            before_frames = out_frames.size();
+    const transcribe_status st =
+        decode_rnnt_run(host, hp, encoded, T_enc, max_symbols_per_step, state, out_tokens, out_frames);
+    if (st != TRANSCRIBE_OK) {
+        // The only failure today is entry validation, which runs before the
+        // state is touched. Trim a partial pair (if one is ever added) and
+        // leave the frame base where it was, so a retry keeps numbering.
+        out_tokens.resize(before_tokens);
+        out_frames.resize(before_frames);
+        return st;
+    }
+    // The caller advances the utterance-relative frame base by the frames it
+    // just decoded, so the next call keeps numbering from the same origin.
+    state.frame_offset += T_enc;
     return TRANSCRIBE_OK;
 }
 
