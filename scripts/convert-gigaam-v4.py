@@ -170,6 +170,148 @@ def check_supported_config(cfg: dict, repo_id: str = REPO_ID) -> None:
         raise ValueError("cfg.language_conditioning is unexpected for GigaAM-v4")
 
 
+# Mirrors kMaxStreamChunkFrames / kMaxStreamLeftFrames in
+# src/arch/gigaam/weights.cpp: a config the loader would refuse must not
+# convert.
+MAX_CHUNK_FRAMES = 256
+MAX_LEFT_FRAMES = 256
+
+
+def streaming_contexts(cfg: dict, enc_cfg: dict, pre_cfg: dict) -> tuple[int, list[int], list[int]]:
+    """Validate cfg.streaming.contexts against the encoder's chunk geometry.
+
+    Returns (frame_ms, future_context_ms, left_context), or (0, [], []) when
+    the checkpoint carries no streaming config. The streaming graph attends
+    with a fixed band: query frame q sees keys in [q - left_context, q + chunk).
+    The Zapformer config spells the same band twice, as chunk_size and
+    window_size, so refuse a config where the two disagree instead of porting
+    one and silently ignoring the other.
+    """
+    streaming = cfg.get("streaming")
+    if streaming is None:
+        streaming = {}
+    if not isinstance(streaming, dict):
+        raise ValueError("cfg.streaming must be a mapping")
+    contexts = streaming.get("contexts")
+    if contexts is None:
+        return 0, [], []
+    if not isinstance(contexts, list) or not all(isinstance(c, dict) for c in contexts):
+        raise ValueError("cfg.streaming.contexts must be a list of {future_context_ms, left_context}")
+
+    try:
+        sample_rate = int(pre_cfg["sample_rate"])
+        hop_length = int(pre_cfg["hop_length"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"cfg.preprocessor sample_rate/hop_length is missing or not an integer: {e}") from e
+    if sample_rate <= 0:
+        raise ValueError(f"cfg.preprocessor.sample_rate is {sample_rate}; it must be positive")
+    # Subsampling is fixed at 4 by the Zapformer frontend; the converter writes
+    # that value as stt.gigaam.encoder.subsampling_factor.
+    frame_ms = hop_length * 4 * 1000 // sample_rate
+    if frame_ms <= 0:
+        raise ValueError(f"preprocessor gives a non-positive frame_ms ({frame_ms})")
+
+    windows = enc_cfg.get("window_size", (-1, -1))
+    if not isinstance(windows, (list, tuple)):
+        raise ValueError(f"cfg.encoder.window_size is {windows!r}; expected a list of pairs")
+    if windows and not isinstance(windows[0], (list, tuple)):
+        windows = [windows]
+    if not all(isinstance(w, (list, tuple)) and len(w) == 2 for w in windows):
+        raise ValueError(f"cfg.encoder.window_size is {windows!r}; expected a list of [left, right] pairs")
+    streaming_windows = [list(w) for w in windows if list(w) != [-1, -1]]
+    if len(streaming_windows) != len(contexts):
+        raise ValueError(
+            f"cfg.streaming.contexts has {len(contexts)} entries but cfg.encoder.window_size "
+            f"describes {len(streaming_windows)} streaming bands")
+    chunk_size_raw = enc_cfg.get("chunk_size", -1)
+    if chunk_size_raw is None:
+        raise ValueError("cfg.encoder.chunk_size is null; expected an int or a list of ints")
+    chunk_sizes = parse_int_list(chunk_size_raw)
+
+    futures: list[int] = []
+    lefts: list[int] = []
+    for i, context in enumerate(contexts):
+        try:
+            future = int(context["future_context_ms"])
+            left = int(context["left_context"])
+        except KeyError as e:
+            raise ValueError(f"cfg.streaming.contexts[{i}] has no {e.args[0]}") from e
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"cfg.streaming.contexts[{i}] is not a pair of integers: {e}") from e
+        if future <= 0 or future % frame_ms:
+            raise ValueError(
+                f"cfg.streaming.contexts[{i}].future_context_ms is {future}; it must be a positive "
+                f"multiple of the {frame_ms} ms encoder frame")
+        if left < 0:
+            raise ValueError(f"cfg.streaming.contexts[{i}].left_context is {left}; it must be >= 0")
+        window = streaming_windows[i]
+        if window != [left, 0]:
+            raise ValueError(
+                f"cfg.streaming.contexts[{i}] says left_context={left}, but cfg.encoder.window_size "
+                f"is {window}; the graph implements [left, 0] only")
+        if future // frame_ms > MAX_CHUNK_FRAMES:
+            raise ValueError(
+                f"cfg.streaming.contexts[{i}] is {future // frame_ms} frames at {frame_ms} ms; "
+                f"the loader accepts at most {MAX_CHUNK_FRAMES}")
+        if left > MAX_LEFT_FRAMES:
+            raise ValueError(
+                f"cfg.streaming.contexts[{i}].left_context is {left} frames; "
+                f"the loader accepts at most {MAX_LEFT_FRAMES}")
+        futures.append(future)
+        lefts.append(left)
+    if chunk_sizes != [-1] + [f // frame_ms for f in futures]:
+        raise ValueError(
+            f"cfg.encoder.chunk_size is {chunk_sizes}, but the streaming contexts imply "
+            f"{[f // frame_ms for f in futures]}")
+    return frame_ms, futures, lefts
+
+
+# Multilingual-v2 streams through the same chunked Zapformer graph as v4 plus
+# swish activations, FiLM and late language fusion. The runtime implements
+# that graph in versions (kMl2StreamGraphVersion in
+# src/arch/gigaam/stream_caps.h); a file names the version it needs and the
+# runtime reports streaming only when it has it. Bump this when the graph
+# changes in a way older runtimes would run wrongly.
+ML2_STREAM_GRAPH_VERSION = 1
+# Default streaming preset for Multilingual-v2 when
+# TRANSCRIBE_GIGAAM_STREAM_CONTEXT_MS is unset: the most accurate one
+# (multilingual streaming WER 7.00 / 6.21 / 5.58 at 160 / 320 / 640 ms).
+ML2_STREAM_DEFAULT_CONTEXT_MS = 640
+
+
+def streaming_metadata(lang_cfg: dict | None, stream_frame_ms: int, stream_futures: list[int],
+                       stream_lefts: list[int]) -> tuple[bool, list[tuple[str, str, object]]]:
+    """Return (stt.capability.streaming, [(key, kind, value), ...]) for the
+    stt.gigaam.streaming.* KVs. kind is "u32" or "i32[]".
+
+    GigaAM-v4: the capability follows the streaming config, as before.
+    Multilingual-v2 (language-conditioned): the streaming config is written
+    together with the graph version the file needs and a default preset, but
+    stt.capability.streaming stays false. A runtime that knows the version
+    KV turns streaming on when its graph supports it; a runtime that does not
+    (whose streaming graph has no swish, FiLM or fusion) keeps the file
+    offline instead of returning wrong text.
+    """
+    if not stream_futures:
+        return False, []
+    kvs: list[tuple[str, str, object]] = [
+        ("stt.gigaam.streaming.frame_ms", "u32", stream_frame_ms),
+        ("stt.gigaam.streaming.future_context_ms", "i32[]", list(stream_futures)),
+        ("stt.gigaam.streaming.left_context", "i32[]", list(stream_lefts)),
+    ]
+    if not lang_cfg:
+        return True, kvs
+    if ML2_STREAM_DEFAULT_CONTEXT_MS not in stream_futures:
+        raise ValueError(
+            f"the Multilingual-v2 default streaming context {ML2_STREAM_DEFAULT_CONTEXT_MS} ms is not one of "
+            f"the checkpoint's presets {stream_futures}")
+    kvs += [
+        ("stt.gigaam.streaming.default_context_ms", "u32", ML2_STREAM_DEFAULT_CONTEXT_MS),
+        ("stt.gigaam.streaming.ml2_graph_version", "u32", ML2_STREAM_GRAPH_VERSION),
+    ]
+    return False, kvs
+
+
 def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     cfg_path = model_dir / "config.json"
     st_path = model_dir / "model.safetensors"
@@ -185,6 +327,8 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     lang_cfg = cfg.get("language_conditioning")
     if lang_cfg and head != "e2e":
         raise ValueError("only the Multilingual-v2 e2e head is supported")
+    stream_frame_ms, stream_futures, stream_lefts = streaming_contexts(cfg, enc_cfg, pre_cfg)
+    stream_capability, stream_kvs = streaming_metadata(lang_cfg, stream_frame_ms, stream_futures, stream_lefts)
 
     tok_path = model_dir / dec_cfg["model_path"]
     tok = extract_sp_tokenizer(tok_path)
@@ -292,7 +436,7 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_string("stt.variant", variant)
     writer.add_bool("stt.capability.translate", False)
     writer.add_bool("stt.capability.lang_detect", False)
-    writer.add_bool("stt.capability.streaming", False)
+    writer.add_bool("stt.capability.streaming", stream_capability)
     writer.add_string("stt.gigaam.head_kind", "rnnt")
 
     # Tokenizer
@@ -335,6 +479,13 @@ def convert(model_dir: Path, out_path: Path, head: str, repo_id: str) -> None:
     writer.add_float32("stt.gigaam.encoder.out_norm.scale", out_norm_scale)
     writer.add_float32("stt.gigaam.encoder.out_norm.eps", out_norm_eps)
     writer.add_float32("stt.gigaam.encoder.rope_base", 10000.0)
+    # The streaming graph reads these; see streaming_metadata for the
+    # capability flag above.
+    for key, kind, value in stream_kvs:
+        if kind == "u32":
+            writer.add_uint32(key, value)
+        else:
+            writer.add_array(key, value)
 
     # RNN-T predictor + joint
     writer.add_uint32("stt.gigaam.predictor.hidden", pred_hidden)

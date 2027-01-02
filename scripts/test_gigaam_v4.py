@@ -28,6 +28,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -218,6 +219,226 @@ class SupportedConfigTest(unittest.TestCase):
     def test_a_key_zapformer_encoder_does_not_take_is_refused(self):
         with self.assertRaisesRegex(ValueError, "does not take: lang_film"):
             self.check({"lang_film": True})
+
+
+class StreamingContextsTest(unittest.TestCase):
+    def cfg(self, contexts=None, **enc):
+        cfg = copy.deepcopy(_V4_CFG)
+        cfg["encoder"].update(enc)
+        if contexts is not None:
+            cfg["streaming"] = {"contexts": contexts}
+        cfg["preprocessor"] = {"sample_rate": 16000, "hop_length": 160}
+        return cfg
+
+    @staticmethod
+    def contexts():
+        return [
+            {"future_context_ms": 160, "left_context": 32},
+            {"future_context_ms": 320, "left_context": 32},
+            {"future_context_ms": 640, "left_context": 32},
+        ]
+
+    def parse(self, cfg):
+        return convert_v4.streaming_contexts(cfg, cfg["encoder"], cfg["preprocessor"])
+
+    def test_the_v4_streaming_contexts_are_accepted(self):
+        cfg = self.cfg(self.contexts())
+        self.assertEqual(self.parse(cfg), (40, [160, 320, 640], [32, 32, 32]))
+
+    def test_a_checkpoint_without_streaming_config_is_offline(self):
+        self.assertEqual(self.parse(self.cfg(None)), (0, [], []))
+
+    def test_a_future_context_that_is_not_a_frame_multiple_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["future_context_ms"] = 150
+        with self.assertRaisesRegex(ValueError, r"multiple of the 40 ms"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_negative_left_context_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["left_context"] = -1
+        with self.assertRaisesRegex(ValueError, r"left_context is -1"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_window_that_disagrees_with_left_context_is_refused(self):
+        cfg = self.cfg(self.contexts(), window_size=[[-1, -1], [16, 0], [32, 0], [32, 0]])
+        with self.assertRaisesRegex(ValueError, r"window_size is \[16, 0\]"):
+            self.parse(cfg)
+
+    def test_a_chunk_size_that_disagrees_with_the_contexts_is_refused(self):
+        cfg = self.cfg(self.contexts(), chunk_size=[-1, 4, 8, 32])
+        with self.assertRaisesRegex(ValueError, r"chunk_size is \[-1, 4, 8, 32\]"):
+            self.parse(cfg)
+
+    def test_a_malformed_streaming_block_is_refused_with_a_value_error(self):
+        # None (and a missing key) means "no streaming config"; a list or a
+        # scalar is a malformed block.
+        self.assertEqual(self.parse(self.cfg(None)), (0, [], []))
+        for bad in ([], "x", 3):
+            cfg = self.cfg(None)
+            cfg["streaming"] = bad
+            with self.assertRaisesRegex(ValueError, r"cfg\.streaming must be a mapping"):
+                self.parse(cfg)
+        cfg = self.cfg(None)
+        cfg["streaming"] = {"contexts": {"future_context_ms": 160}}
+        with self.assertRaisesRegex(ValueError, r"must be a list of"):
+            self.parse(cfg)
+
+    def test_a_context_without_left_context_is_refused(self):
+        contexts = self.contexts()
+        del contexts[0]["left_context"]
+        with self.assertRaisesRegex(ValueError, r"has no left_context"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_non_integer_context_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["future_context_ms"] = [160]
+        with self.assertRaisesRegex(ValueError, r"not a pair of integers"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_zero_sample_rate_is_refused(self):
+        cfg = self.cfg(self.contexts())
+        cfg["preprocessor"]["sample_rate"] = 0
+        with self.assertRaisesRegex(ValueError, r"sample_rate is 0"):
+            self.parse(cfg)
+
+    def test_a_chunk_size_without_a_positive_entry_is_refused(self):
+        with self.assertRaisesRegex(ValueError, r"chunk_size is \[-1\]"):
+            self.parse(self.cfg(self.contexts(), chunk_size=[-1]))
+
+    def test_a_falsy_non_list_contexts_is_refused(self):
+        for bad in (0, {}, "", False):
+            cfg = self.cfg(None)
+            cfg["streaming"] = {"contexts": bad}
+            with self.assertRaisesRegex(ValueError, r"must be a list of"):
+                self.parse(cfg)
+
+    def test_a_null_chunk_size_is_refused(self):
+        with self.assertRaisesRegex(ValueError, r"chunk_size is null"):
+            self.parse(self.cfg(self.contexts(), chunk_size=None))
+
+    def test_a_window_entry_that_is_not_a_pair_is_refused(self):
+        cfg = self.cfg(self.contexts(), window_size=[[-1, -1], 32, [32, 0], [32, 0]])
+        with self.assertRaisesRegex(ValueError, r"expected a list of \[left, right\] pairs"):
+            self.parse(cfg)
+
+    def test_a_missing_hop_length_is_refused(self):
+        cfg = self.cfg(self.contexts())
+        del cfg["preprocessor"]["hop_length"]
+        with self.assertRaisesRegex(ValueError, r"hop_length is missing or not an integer"):
+            self.parse(cfg)
+
+    def test_a_chunk_beyond_the_loader_bound_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["future_context_ms"] = 20000  # 500 frames at 40 ms
+        with self.assertRaisesRegex(ValueError, r"the loader accepts at most 256"):
+            self.parse(self.cfg(contexts))
+
+    def test_a_left_context_beyond_the_loader_bound_is_refused(self):
+        contexts = self.contexts()
+        contexts[0]["left_context"] = 512
+        cfg = self.cfg(contexts, window_size=[[-1, -1], [512, 0], [32, 0], [32, 0]])
+        with self.assertRaisesRegex(ValueError, r"left_context is 512 frames"):
+            self.parse(cfg)
+
+    def test_a_context_count_that_disagrees_with_the_windows_is_refused(self):
+        cfg = self.cfg(self.contexts()[:-1])
+        with self.assertRaisesRegex(ValueError, r"2 entries but .* describes 3"):
+            self.parse(cfg)
+
+
+
+# cfg of ai-sage/GigaAM-Multilingual-v2 config.json at the pin (c21483b5),
+# trimmed to what streaming_contexts and streaming_metadata read.
+_ML2_ENCODER = {
+    "_target_": "gigaam.encoder.ZapformerEncoder",
+    "causal_frontend": True,
+    "chunk_size": [-1, 4, 8, 16],
+    "conv_params": "5,3,5",
+    "downsampling_factor": "1,2,1",
+    "dual_mode": True,
+    "encoder_dim": "1024,1280,1024",
+    "feedforward_multiple": "4,3,4",
+    "frontend_channels": "16,64,128",
+    "in_channels": 64,
+    "num_encoder_layers": "7,12,6",
+    "num_heads": "16,20,16",
+    "query_head_dim": "64,64,64",
+    "value_head_dim": "64,64,64",
+    "window_size": [[-1, -1], [32, 0], [32, 0], [32, 0]],
+}
+
+
+class Multilingual2StreamingTest(unittest.TestCase):
+    """The streaming KVs and the runtime guard for Multilingual-v2."""
+
+    @staticmethod
+    def ml2_cfg():
+        return {
+            "encoder": copy.deepcopy(_ML2_ENCODER),
+            "preprocessor": {"sample_rate": 16000, "hop_length": 160},
+            "streaming": {"contexts": StreamingContextsTest.contexts()},
+            "language_conditioning": {"languages": ["ru", "en", "nl"], "embedding_dim": 128},
+        }
+
+    def metadata(self, cfg):
+        frame, futures, lefts = convert_v4.streaming_contexts(cfg, cfg["encoder"], cfg["preprocessor"])
+        return convert_v4.streaming_metadata(cfg.get("language_conditioning"), frame, futures, lefts)
+
+    def test_the_ml2_streaming_contexts_are_accepted(self):
+        cfg = self.ml2_cfg()
+        self.assertEqual(convert_v4.streaming_contexts(cfg, cfg["encoder"], cfg["preprocessor"]),
+                         (40, [160, 320, 640], [32, 32, 32]))
+
+    def test_ml2_writes_the_streaming_kvs_the_graph_version_and_the_default(self):
+        capability, kvs = self.metadata(self.ml2_cfg())
+        self.assertEqual(kvs, [
+            ("stt.gigaam.streaming.frame_ms", "u32", 40),
+            ("stt.gigaam.streaming.future_context_ms", "i32[]", [160, 320, 640]),
+            ("stt.gigaam.streaming.left_context", "i32[]", [32, 32, 32]),
+            ("stt.gigaam.streaming.default_context_ms", "u32", 640),
+            ("stt.gigaam.streaming.ml2_graph_version", "u32", 1),
+        ])
+        self.assertEqual(convert_v4.ML2_STREAM_GRAPH_VERSION, 1)
+        self.assertEqual(convert_v4.ML2_STREAM_DEFAULT_CONTEXT_MS, 640)
+
+    def test_ml2_keeps_the_capability_off_so_unguarded_runtimes_stay_offline(self):
+        # The PR #313 converter set stt.capability.streaming=true for ML-v2;
+        # a runtime without FiLM/fusion/swish in its streaming graph would
+        # then stream wrong text. Only the version KV may turn it on.
+        capability, _ = self.metadata(self.ml2_cfg())
+        self.assertIs(capability, False)
+
+    def test_v4_is_unchanged(self):
+        cfg = StreamingContextsTest().cfg(StreamingContextsTest.contexts())
+        capability, kvs = self.metadata(cfg)
+        self.assertIs(capability, True)
+        self.assertEqual([k for k, _, _ in kvs], [
+            "stt.gigaam.streaming.frame_ms",
+            "stt.gigaam.streaming.future_context_ms",
+            "stt.gigaam.streaming.left_context",
+        ])
+
+    def test_an_ml2_checkpoint_without_streaming_config_is_offline(self):
+        cfg = self.ml2_cfg()
+        del cfg["streaming"]
+        self.assertEqual(self.metadata(cfg), (False, []))
+
+    def test_an_ml2_checkpoint_without_the_default_preset_is_refused(self):
+        cfg = self.ml2_cfg()
+        cfg["streaming"]["contexts"] = StreamingContextsTest.contexts()[:2]
+        cfg["encoder"]["chunk_size"] = [-1, 4, 8]
+        cfg["encoder"]["window_size"] = [[-1, -1], [32, 0], [32, 0]]
+        with self.assertRaisesRegex(ValueError, r"default streaming context 640 ms is not one of .*\[160, 320\]"):
+            self.metadata(cfg)
+
+    def test_the_converter_version_matches_the_runtime_header(self):
+        # The runtime compares the file's version with kMl2StreamGraphVersion;
+        # the converter must not ask for a version the header does not know.
+        header = (_SCRIPTS.parent / "src" / "arch" / "gigaam" / "stream_caps.h").read_text(encoding="utf-8")
+        m = re.search(r"kMl2StreamGraphVersion\s*=\s*(\d+)", header)
+        self.assertIsNotNone(m)
+        self.assertIn(int(m.group(1)), (0, convert_v4.ML2_STREAM_GRAPH_VERSION))
 
 
 if __name__ == "__main__":

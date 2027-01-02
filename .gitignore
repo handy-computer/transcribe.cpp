@@ -90,3 +90,6 @@ WER_TESTING.md
 
 # Local working notes (plans, drafts) — never committed
 /notes/
+
+# Tiny random-weight GigaAM-Multilingual-v2 test model (397 KB, MIT, see its README)
+!/tests/fixtures/gigaam_ml2_tiny/*.gguf

@@ -211,6 +211,13 @@ transcribe_apply_warnings(transcribe_parakeet_chunked_limited_window_mask_unit)
 add_test(NAME transcribe_parakeet_chunked_limited_window_mask_unit
     COMMAND transcribe_parakeet_chunked_limited_window_mask_unit)
 
+# Streaming RNN-T decode must equal one shot over the same frames.
+add_executable(transcribe_gigaam_rnnt_stream_unit gigaam_rnnt_stream_unit.cpp)
+target_link_libraries(transcribe_gigaam_rnnt_stream_unit PRIVATE transcribe ggml)
+target_include_directories(transcribe_gigaam_rnnt_stream_unit PRIVATE ${CMAKE_SOURCE_DIR}/src)
+transcribe_apply_warnings(transcribe_gigaam_rnnt_stream_unit)
+add_test(NAME transcribe_gigaam_rnnt_stream_unit COMMAND transcribe_gigaam_rnnt_stream_unit)
+
 # Long-form pause segmenter vs kestrel-generated expected cut points.
 add_executable(transcribe_parakeet_longform_unit parakeet_longform_unit.cpp)
 target_link_libraries(transcribe_parakeet_longform_unit PRIVATE transcribe ggml)
@@ -643,6 +650,20 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_symmetric_frontend.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_short_stage_array.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_squeezeformer.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_frame_mismatch.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_frame_zero.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_future_not_multiple.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_future_out_of_bounds.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_left_out_of_bounds.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_too_many_contexts.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_frontend_hop_zero.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_frontend_win_gt_fft.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_pred_zero_layers.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_pred_two_layers.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_default_not_advertised.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_bad_stream_ml2_graph_version_zero.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_stream.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_default_ctx.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_qwen3_asr_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_ecapa_tdnn_q8_0.gguf
@@ -958,6 +979,32 @@ if(TRANSCRIBE_UV)
 endif()
 
 # -----------------------------------------------------------------------------
+# GigaAM streaming capability guard (Multilingual-v2 graph version) and the
+# GGUF default context preset
+# -----------------------------------------------------------------------------
+
+if(TRANSCRIBE_UV)
+    add_executable(transcribe_gigaam_stream_caps_unit
+        gigaam_stream_caps_unit.cpp)
+
+    target_link_libraries(transcribe_gigaam_stream_caps_unit PRIVATE transcribe ggml)
+
+    target_include_directories(transcribe_gigaam_stream_caps_unit PRIVATE
+        ${CMAKE_SOURCE_DIR}/src)
+
+    target_compile_definitions(transcribe_gigaam_stream_caps_unit PRIVATE
+        "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+
+    transcribe_apply_warnings(transcribe_gigaam_stream_caps_unit)
+    add_dependencies(transcribe_gigaam_stream_caps_unit fixtures)
+
+    add_test(NAME transcribe_gigaam_stream_caps_unit
+        COMMAND transcribe_gigaam_stream_caps_unit)
+    set_tests_properties(transcribe_gigaam_stream_caps_unit PROPERTIES
+        SKIP_RETURN_CODE 77)
+endif()
+
+# -----------------------------------------------------------------------------
 # ecapa_tdnn (LANGID role) fixture smoke
 # -----------------------------------------------------------------------------
 
@@ -1122,6 +1169,42 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     transcribe_apply_warnings(transcribe_gigaam_multilingual_v2_smoke)
     add_test(NAME transcribe_gigaam_multilingual_v2_smoke COMMAND transcribe_gigaam_multilingual_v2_smoke)
     set_tests_properties(transcribe_gigaam_multilingual_v2_smoke PROPERTIES SKIP_RETURN_CODE 77)
+
+    # Real-model GigaAM-v4 streaming parity with the reference at 160/320/640 ms.
+    add_executable(transcribe_gigaam_stream_real_smoke
+        gigaam_stream_real_smoke.cpp)
+
+    target_link_libraries(transcribe_gigaam_stream_real_smoke
+        PRIVATE transcribe transcribe-common-example)
+
+    target_compile_definitions(transcribe_gigaam_stream_real_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+
+    transcribe_apply_warnings(transcribe_gigaam_stream_real_smoke)
+
+    add_test(NAME transcribe_gigaam_stream_real_smoke
+        COMMAND transcribe_gigaam_stream_real_smoke)
+    set_tests_properties(transcribe_gigaam_stream_real_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
+    # Real-model GigaAM-Multilingual-v2 streaming parity (F32 GGUF).
+    add_executable(transcribe_gigaam_ml2_stream_real_smoke
+        gigaam_ml2_stream_real_smoke.cpp)
+
+    target_link_libraries(transcribe_gigaam_ml2_stream_real_smoke
+        PRIVATE transcribe transcribe-common-example)
+
+    target_compile_definitions(transcribe_gigaam_ml2_stream_real_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+
+    target_compile_options(transcribe_gigaam_ml2_stream_real_smoke PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+
+    transcribe_apply_warnings(transcribe_gigaam_ml2_stream_real_smoke)
+
+    add_test(NAME transcribe_gigaam_ml2_stream_real_smoke
+        COMMAND transcribe_gigaam_ml2_stream_real_smoke)
+    set_tests_properties(transcribe_gigaam_ml2_stream_real_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
 
     # Real-model GigaAM workspace-retention regression.
     add_executable(transcribe_gigaam_workspace_release_smoke
@@ -1827,6 +1910,94 @@ target_include_directories(transcribe_mel_unit PRIVATE
 transcribe_apply_warnings(transcribe_mel_unit)
 
 add_test(NAME transcribe_mel_unit COMMAND transcribe_mel_unit)
+
+# -----------------------------------------------------------------------------
+# GigaAM-v4 streaming geometry: feed arithmetic, band attention mask, cache roll
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_gigaam_stream_geometry_unit
+    gigaam_stream_geometry_unit.cpp)
+
+target_link_libraries(transcribe_gigaam_stream_geometry_unit PRIVATE transcribe)
+
+target_include_directories(transcribe_gigaam_stream_geometry_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_gigaam_stream_geometry_unit)
+
+add_test(NAME transcribe_gigaam_stream_geometry_unit COMMAND transcribe_gigaam_stream_geometry_unit)
+
+# -----------------------------------------------------------------------------
+# GigaAM-v4 streaming frontend: chunked feeds equal the offline causal frontend
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_gigaam_stream_frontend_unit
+    gigaam_stream_frontend_unit.cpp)
+
+target_link_libraries(transcribe_gigaam_stream_frontend_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_gigaam_stream_frontend_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_gigaam_stream_frontend_unit)
+
+add_test(NAME transcribe_gigaam_stream_frontend_unit COMMAND transcribe_gigaam_stream_frontend_unit)
+
+# -----------------------------------------------------------------------------
+# GigaAM-v4 streaming encoder: one chunk equals the offline graph
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_gigaam_stream_encoder_unit
+    gigaam_stream_encoder_unit.cpp)
+
+target_link_libraries(transcribe_gigaam_stream_encoder_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_gigaam_stream_encoder_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_gigaam_stream_encoder_unit)
+
+add_test(NAME transcribe_gigaam_stream_encoder_unit COMMAND transcribe_gigaam_stream_encoder_unit)
+
+# -----------------------------------------------------------------------------
+# GigaAM-Multilingual-v2 streaming encoder: swish, FiLM, late fusion and the
+# ds=2 middle stage conv, against the offline graph and a host reference
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_gigaam_stream_ml2_encoder_unit
+    gigaam_stream_ml2_encoder_unit.cpp)
+
+target_link_libraries(transcribe_gigaam_stream_ml2_encoder_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_gigaam_stream_ml2_encoder_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_gigaam_stream_ml2_encoder_unit)
+
+add_test(NAME transcribe_gigaam_stream_ml2_encoder_unit COMMAND transcribe_gigaam_stream_ml2_encoder_unit)
+
+# -----------------------------------------------------------------------------
+# GigaAM-Multilingual-v2 streaming end to end on a tiny random-weight model:
+# tokens, frames and per-packet text equal the reference GigaAMStreaming at
+# 160 / 320 / 640 ms (fixture: tests/fixtures/gigaam_ml2_tiny, see README.md)
+# -----------------------------------------------------------------------------
+
+if(TARGET transcribe-common-example)
+    add_executable(transcribe_gigaam_ml2_stream_tiny
+        gigaam_ml2_stream_tiny.cpp)
+
+    target_link_libraries(transcribe_gigaam_ml2_stream_tiny
+        PRIVATE transcribe transcribe-common-example)
+
+    target_compile_definitions(transcribe_gigaam_ml2_stream_tiny PRIVATE
+        "TRANSCRIBE_GIGAAM_ML2_TINY_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/gigaam_ml2_tiny\"")
+
+    target_compile_options(transcribe_gigaam_ml2_stream_tiny PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+
+    transcribe_apply_warnings(transcribe_gigaam_ml2_stream_tiny)
+
+    add_test(NAME transcribe_gigaam_ml2_stream_tiny COMMAND transcribe_gigaam_ml2_stream_tiny)
+endif()
 
 # -----------------------------------------------------------------------------
 # Tokenizer decode-only mode unit test

@@ -1,0 +1,32 @@
+[project]
+name = "transcribe-gigaam-ml2-env"
+version = "0.1.0"
+description = "Python env for the GigaAM-Multilingual-v2 streaming oracle (scripts/gigaam_ml2_stream_reference.py)"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    # gigaam.streaming.GigaAMStreaming and the Multilingual-v2 classes
+    # (GigaAMDualASR, Zapformer with FiLM / late fusion) at the commit the
+    # gigaam-swift fixtures were generated with (its tools/pyproject.toml).
+    "gigaam @ git+https://github.com/salute-developers/GigaAM@323ca6982c2238f9a7dd728e769dce09e1bcb908",
+    # CPU wheels only: the oracle runs fp32 on the CPU (see [tool.uv] below).
+    "torch==2.11.0",
+    "torchaudio==2.11.1",
+    "omegaconf>=2.3",
+    "sentencepiece>=0.2",
+    "safetensors>=0.4",
+    "soundfile>=0.12",
+    "numpy>=1.26,<3",
+    "huggingface-hub>=0.30",
+]
+
+[tool.uv]
+index-strategy = "unsafe-best-match"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }

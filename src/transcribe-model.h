@@ -178,6 +178,13 @@ struct transcribe_model {
     // it advertises.
     void set_language_aliases(std::vector<std::string> aliases);
 
+    // Optional family predicate for language hints that cannot be listed as
+    // aliases, e.g. GigaAM-Multilingual-v2's mixed hints ("ru-en"). Consulted
+    // by accepts_language after the advertised languages and aliases.
+    using language_predicate = bool (*)(const transcribe_model & model, const char * lang);
+
+    void set_language_predicate(language_predicate fn) { language_predicate_ = fn; }
+
     // The generic source-language gate: true when `lang` is advertised in
     // caps.languages or is one of the family's aliases, and always when
     // the model advertises no languages (the gate is inert then).
@@ -200,6 +207,8 @@ struct transcribe_model {
 
     // Accepted-but-unadvertised language hints (see set_language_aliases).
     std::vector<std::string> language_alias_storage_;
+
+    language_predicate language_predicate_ = nullptr;
 };
 
 namespace transcribe {
