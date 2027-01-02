@@ -1,0 +1,367 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "tinyasr",
+  "hf_repo": "TelegramMessenger/TinyASR",
+  "hf_revision": "688bb321efd4609a4ff1378647faba0a6ce4e48e",
+  "sources": {
+    "runtime_model": {
+      "kind": "hf_file",
+      "path": "models/en-ru-uk.tzf.gz",
+      "status": "found",
+      "detail": "reference weights: TZF3, INT4 g64 f16-scale encoder + lang_embed + eou_head; INT8 per-row f32-scale joiner / decoder / encoder_embed; norms, biases, LSTM biases, gate F32"
+    },
+    "config": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-ru-uk/config.json",
+      "status": "found",
+      "detail": "TZF3 runtime_config + text_config (same settings as inside the .tzf); no root config.json (pack-per-subdir layout)"
+    },
+    "preprocessor": {
+      "kind": "reference_code",
+      "path": "github.com/dkaraush/tinyasr@82df8aa5:src/fbank.rs",
+      "status": "manual",
+      "detail": "no preprocessor_config.json; Kaldi fbank constants hard-coded in the runtime"
+    },
+    "tokenizer": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-ru-uk/tokens.json + checkpoints/float32/en-ru-uk/tokenizer/{en,ru,uk}/tokenizer.model + train/support/v5tok.py",
+      "status": "found",
+      "detail": "3104 global ids: 32 shared + 3 x 1024 SentencePiece blocks; the .tzf carries the same piece table"
+    },
+    "master_checkpoint": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-ru-uk/model.safetensors",
+      "status": "found",
+      "detail": "798 F32 tensors, weight_origin=original (QAT float master); source of the F32 / Q8_0 master presets"
+    },
+    "eou_head": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-ru-uk/eou_head.dequantized.safetensors",
+      "status": "found",
+      "detail": "end-of-turn head, dequantized from the runtime pack (the .tzf copy is the reference)"
+    },
+    "inference_code": {
+      "kind": "reference_code",
+      "path": "github.com/dkaraush/tinyasr@82df8aa5:src/model.rs, fbank.rs, text.rs, file.rs, session.rs, kernels.rs",
+      "status": "found",
+      "detail": "canonical runtime; TINYASR_KERNEL=f32 selects the exact f32 path"
+    },
+    "model_code": {
+      "kind": "reference_code",
+      "path": "train/zipformer_v9a/ + train/zipformer_v9a/train.py (HF repo)",
+      "status": "found",
+      "detail": "training graph; lang_embed, LSTM branch and TDT head are patched in by train.py; needs k2/icefall/lhotse; no decoding script"
+    },
+    "model_card": {
+      "kind": "hf_file",
+      "path": "README.md",
+      "status": "found"
+    },
+    "languages": {
+      "kind": "hf_file",
+      "path": "models.json",
+      "status": "found",
+      "detail": "en-ru-uk.tzf.gz serves en (default, first), ru, uk; the only pack offered for en"
+    }
+  },
+  "variants": [
+    {
+      "name": "tinyasr-en-ru-uk",
+      "memory_gb": 0.15,
+      "files": [
+        "models/en-ru-uk.tzf.gz",
+        "checkpoints/float32/en-ru-uk/config.json",
+        "checkpoints/float32/en-ru-uk/tokens.json",
+        "checkpoints/float32/en-ru-uk/model.safetensors",
+        "checkpoints/float32/en-ru-uk/eou_head.dequantized.safetensors",
+        "checkpoints/float32/en-ru-uk/tokenizer/en/tokenizer.model",
+        "checkpoints/float32/en-ru-uk/tokenizer/ru/tokenizer.model",
+        "checkpoints/float32/en-ru-uk/tokenizer/uk/tokenizer.model",
+        "checkpoints/float32/en-ru-uk/tokenizer/own.json",
+        "checkpoints/manifest.json",
+        "models.json"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "format": "TZF3",
+      "architecture": "zipformer",
+      "encoder": "Zipformer2 (icefall, causal-trained, zipformer_v9a)",
+      "n_stacks": 6,
+      "num_encoder_layers": [
+        2,
+        2,
+        3,
+        3,
+        3,
+        2
+      ],
+      "downsampling_factor": [
+        1,
+        2,
+        4,
+        8,
+        4,
+        2
+      ],
+      "encoder_dim": [
+        192,
+        256,
+        384,
+        512,
+        384,
+        256
+      ],
+      "feedforward_dim": [
+        512,
+        768,
+        1024,
+        1536,
+        1024,
+        768
+      ],
+      "num_heads": [
+        4,
+        4,
+        4,
+        8,
+        4,
+        4
+      ],
+      "query_head_dim": 32,
+      "value_head_dim": 12,
+      "pos_head_dim": 4,
+      "pos_dim": 48,
+      "cnn_module_kernel": [
+        31,
+        31,
+        15,
+        15,
+        15,
+        31
+      ],
+      "encoder_embed": "Conv2dSubsampling (3x conv2d 8/32/128 ch + ConvNeXt 7x7) -> 50 Hz, 192-dim; encoder output 512-dim at 25 Hz (40 ms)",
+      "lang_embed": "[16, 192] added to the encoder_embed output; rows 0..2 = en, ru, uk",
+      "decoder": "stateless (embedding 3104x512, grouped conv, context 2) + gated LSTM branch (hidden 512, lstm_proj, scalar gate)",
+      "joiner": "tanh(encoder_proj(enc) + decoder_proj(dec)) -> output_linear (3104, masked per language) and duration_linear (5)",
+      "decoder_dim": 512,
+      "joiner_dim": 512,
+      "context_size": 2,
+      "tdt_durations": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "tdt_max_symbols_per_frame": 5,
+      "default_beam": 4,
+      "blank_id": 0,
+      "vocab": 3104,
+      "shared": 32,
+      "lang_size": 1024,
+      "n_langs": 3,
+      "streaming_chunk_50hz": 16,
+      "streaming_left_context_50hz": 128,
+      "eou_head": "end-of-turn head on the last 50 encoder frames + the decoder output after the last text token; P(turn ended), threshold 0.5",
+      "training_only_tensors": [
+        "simple_am_proj.*",
+        "simple_lm_proj.*"
+      ]
+    },
+    "varying_across_variants": [
+      "encoder architecture (zipformer vs zapformer)",
+      "n_langs / vocab / lang_size (zh 7168; Zapformer joint vocab: lang_size 0)",
+      "decoder shape (plain RNN-T; LSTM + TDT; + lang_dec; Zapformer conv2 predictor)",
+      "first_block_all",
+      "streaming chunk (16 or 32)",
+      "eou_head present (en-ru-uk, en-es-it-pt only)",
+      "weight_origin of the F32 checkpoint (original vs dequantized)"
+    ]
+  },
+  "dtype": {
+    "expected": "q4_0",
+    "source": "manual",
+    "evidence": "Owner decision: the reference is the shipped models/en-ru-uk.tzf.gz (TZF3). Parsed layout: 361 INT4 g64 tensors (symmetric codes -7..7, f16 scales) = 360 encoder + lang_embed, plus 5 INT4 eou_head tensors; 16 INT8 per-row f32-scale tensors (joiner x4, decoder embedding/conv/LSTM x2/lstm_proj, encoder_embed convs x6 + out); the rest F32. Default GGUF: INT4 rows whose length is a multiple of 32 -> Q4_0 bit-exact (two blocks per group, same scale); the 101 INT4 tensors with rows of 16, 31, 48 or 144 and all INT8 per-row tensors -> F32 dequantized (exact). Master presets F32 and Q8_0 come from checkpoints/float32/en-ru-uk/model.safetensors (798 F32 tensors, weight_origin=original).",
+    "details": {
+      "config_declared": null,
+      "header_distribution": {
+        "F32": 798
+      },
+      "runtime_pack": {
+        "i4_g64_f16": 366,
+        "i8_row_f32": 16,
+        "i4_rows_not_multiple_of_32": 101
+      }
+    },
+    "expected_f32_tensors": [
+      "*.bias",
+      "*norm*",
+      "*.log_scale",
+      "*bypass_scale*",
+      "decoder.lstm.bias_*",
+      "decoder.lstm_gate_m.g",
+      "encoder.downsample_output.bias",
+      "eou_head.pos",
+      "joiner.*",
+      "decoder.embedding.weight",
+      "decoder.conv.weight",
+      "decoder.lstm*.weight*",
+      "encoder_embed.*.weight",
+      "INT4 tensors whose flattened row is not a multiple of 32 (linear_pos, self_attn1/2.out_proj, nonlin_attention.out_proj, depthwise convs)"
+    ]
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": null,
+    "normalization": "none",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "center": null,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": "htk"
+  },
+  "tokenizer": {
+    "type": "sentencepiece",
+    "vocab_size": 3104,
+    "special_tokens": {
+      "blank": 0,
+      "sos_eos": 1,
+      "unk": 2,
+      "word_boundary": 3,
+      "eou": 12,
+      "quote_open": 13,
+      "quote_close": 14
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": "2c7ab4173ca7b0ccf54bcf300df9de226a5eb2ab5bb5571e82b32a0305a8d301"
+  },
+  "capabilities": {
+    "languages": [
+      "en",
+      "ru",
+      "uk"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [
+      "word"
+    ],
+    "streaming": true,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "LibriSpeech test-clean",
+      "language": "en",
+      "metric": "wer",
+      "score": null,
+      "source": "acceptance dataset (ours)",
+      "notes": "Not reported by the publisher. Acceptance is our own measurement: LibriSpeech test-clean (en) plus FLEURS per language (en, ru, uk)."
+    },
+    {
+      "dataset": "FLEURS en",
+      "language": "en",
+      "metric": "wer",
+      "score": 7.8,
+      "score_unit": "percent",
+      "source": "TelegramMessenger/TinyASR model card (README.md)",
+      "notes": "Publisher runtime (INT4 pack, beam 4, VAD pieces + pause compression). Context only; gates use our measured baseline."
+    },
+    {
+      "dataset": "FLEURS ru",
+      "language": "ru",
+      "metric": "wer",
+      "score": 5.1,
+      "score_unit": "percent",
+      "source": "TelegramMessenger/TinyASR model card (README.md)",
+      "notes": "Publisher runtime (INT4 pack, beam 4, VAD pieces + pause compression). Context only; gates use our measured baseline."
+    },
+    {
+      "dataset": "FLEURS uk",
+      "language": "uk",
+      "metric": "wer",
+      "score": 6.5,
+      "score_unit": "percent",
+      "source": "TelegramMessenger/TinyASR model card (README.md)",
+      "notes": "Publisher runtime (INT4 pack, beam 4, VAD pieces + pause compression). Context only; gates use our measured baseline."
+    },
+    {
+      "dataset": "Common Voice 17 en",
+      "language": "en",
+      "metric": "wer",
+      "score": 13.5,
+      "score_unit": "percent",
+      "source": "TelegramMessenger/TinyASR model card (README.md)",
+      "notes": "Publisher runtime (INT4 pack, beam 4, VAD pieces + pause compression). Context only; gates use our measured baseline."
+    },
+    {
+      "dataset": "Common Voice 17 ru",
+      "language": "ru",
+      "metric": "wer",
+      "score": 7.6,
+      "score_unit": "percent",
+      "source": "TelegramMessenger/TinyASR model card (README.md)",
+      "notes": "Publisher runtime (INT4 pack, beam 4, VAD pieces + pause compression). Context only; gates use our measured baseline."
+    },
+    {
+      "dataset": "Common Voice 17 uk",
+      "language": "uk",
+      "metric": "wer",
+      "score": 8.6,
+      "score_unit": "percent",
+      "source": "TelegramMessenger/TinyASR model card (README.md)",
+      "notes": "Publisher runtime (INT4 pack, beam 4, VAD pieces + pause compression). Context only; gates use our measured baseline."
+    },
+    {
+      "dataset": "LibriSpeech test-other (400-clip subset)",
+      "language": "en",
+      "metric": "wer",
+      "score": 8.3,
+      "score_unit": "percent",
+      "source": "github.com/dkaraush/tinyasr benchmark.html",
+      "notes": "Publisher runtime (INT4 pack, beam 4, VAD pieces + pause compression). Context only; gates use our measured baseline."
+    }
+  ],
+  "reference_framework": "author_repo_tinyasr",
+  "reference_rationale": "Owner decision (2027-01-02): the reference is what users run, the shipped INT4 runtime pack models/en-ru-uk.tzf.gz, executed by the author's Rust runtime (github.com/dkaraush/tinyasr, pinned 82df8aa5). That runtime is the only complete inference implementation (fbank, full-context and streaming encoder, TDT greedy and beam search, per-language output masks, detokenization, end-of-turn head) and is what the publisher benchmarks. Oracle runs use TINYASR_KERNEL=f32 (the runtime's exact path: integer weights widened to f32, f32 activations, platform-independent); the default integer kernels (int8 activations, CPU-dependent: i8mm / dotprod / AVX / wasm) are a WER cross-check only. Decoding parity is beam 4 with the runtime's greedy fallback (the default of both its file and live paths); greedy (beam 1) is the tensor-parity path. The HF train/ tree (icefall graph + k2) and the F32 master checkpoint are cross-checks and the source of the F32 / Q8_0 master presets, not the oracle. No Transformers or NeMo implementation exists.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "Reference is Rust, not Python: Stage 2 needs a cargo build of the pinned crate with a small driver (Model-level encode + search, Stream accept/finish, full_head) and a tensor dump hook, wrapped by a uv script in scripts/envs/tinyasr.",
+    "Default quant is a lossless import of the shipped pack: INT4 is symmetric (codes -7..7, code+8 nibbles, f16 scale per 64 weights along the flattened input), so each group is two Q4_0 blocks with the same scale. Tensors that cannot map exactly stay F32 (dequantized): see the variant-specific risk. The F32 and Q8_0 presets come from the F32 master checkpoint and are a different model (pre-quantization weights), not a higher-precision copy of the default.",
+    "Runtime numerics are platform-dependent in its default mode (int8 activations per row and group, kernel chosen per CPU); byte parity is only defined against TINYASR_KERNEL=f32. ggml CPU Q4_0 also quantizes activations (Q8_0 blocks of 32), so even the f32-path comparison needs tensor tolerances and transcript-level gates.",
+    "Beam search (beam_tdt, width 4) is the reference default, with a rule that keeps the greedy result when the beam loses most of the text (lost_text). Beam outcomes are more sensitive to small numeric differences than greedy; parity is text-equal on the golden set plus WER, with greedy as the tensor-parity path.",
+    "Frontend is a Kaldi fbank (kaldi-native-fbank defaults, shared by both encoders): 25 ms Povey window (Hann^0.85, no schema enum, intake window=null), per-frame DC removal, pre-emphasis 0.97, 512-point power spectrum over bins 0..255, 80 HTK-mel bins 20..7600 Hz, ln with FLT_EPSILON floor, snip_edges=false with mirrored edges, frame count (n+80)/160, float audio in [-1,1] with no int16 rescale. Check src/transcribe-kaldi-fbank.cpp against src/fbank.rs.",
+    "Language is not a token: a learned lang_embed row is added after encoder_embed and the joiner output is masked per language (shared ids + blocks the language may use, minus pieces with letters other languages own, from the TZF text settings). Both follow --language. The model has no language detection; no hint means the pack's first language (upstream picks with the separate tinylid model).",
+    "Full-context attention is quadratic: training used utterances up to 30.5 s and the upstream file pipeline cuts pieces at 20 s with Silero VAD, the end-of-turn head and pause compression. Owner decision: long-form is unsupported; inputs past the limit are rejected (INPUT_TOO_LONG) and segmentation is left to the caller.",
+    "Streaming and full-context share weights but differ: streaming is 16-frame chunks at 50 Hz (320 ms) with 128 frames of left context and carried caches; full context uses no mask and sees the whole segment in every depthwise conv. The reference streaming runner is the runtime's Stream (accept/finish, greedy), not the live Session, whose re-decode timing depends on wall-clock speed.",
+    "Detokenization: tokens.json has <dup:lang:piece> placeholders, id 12 is <eou> (listed as '\"') and is dropped, quotes/symbols are shared ids 13..22, and the runtime renders quotes per language (lang.K.quotes) and splits timed units (words / chars / Khmer syllables). Match src/text.rs for the transcript; sentence-closing marks added from the end-of-turn head are pipeline behaviour and are not applied.",
+    "Family scope: 38 packs over two encoders (12 Zipformer v9a, 26 Zapformer v10) and four decoder shapes (plain RNN-T; LSTM + TDT; LSTM + TDT + lang_dec; Zapformer conv2 predictor + TDT + lang_dec), two vocabulary layouts (per-language blocks, optionally without the English block for every language via first_block_all=0; one joint vocabulary with lang_size 0), streaming chunk 16 or 32. One converter and handler keyed on tensors and TZF settings; every pack is checked against the two reference variants' code paths.",
+    "Zipformer2 ops with no transcribe.cpp equivalent: multi-rate stacks (downsample 1,2,4,8,4,2, learned downsample weights, bypass scales), BiasNorm, SwooshL/SwooshR, NonlinAttention, two self-attention passes per layer sharing one attention-weight module, relative-position attention with pos_head_dim 4, and the ConvNeXt front end.",
+    "Decoder is TDT (durations 0..4; at most 5 zero-duration symbols per frame, then forced on one frame) over a stateless context-2 conv predictor plus a gated LSTM branch (h/c per hypothesis); beam_tdt searches tokens x durations and carries LSTM state per hypothesis.",
+    "Not everything in the pack maps to Q4_0: 101 INT4 tensors have rows of 16/31/48/144 (no Q4_0 block fits) and the INT8 parts have f32 per-row scales (Q8_0 would round them to f16). Both stay F32 in the default GGUF for exactness, so it is larger than the 31.9 MiB pack.",
+    "End-of-turn head (eou_head.*, in the pack): owner decision is to expose it through TRANSCRIBE_ROLE_TURN on the same model (roles ASR|TURN), clip-scored (frame_samples 0, max_audio_ms 30000, threshold 0.5). transcribe_turn_run runs encode + greedy decode internally and scores the head, matching Model::full_head; this re-encodes audio the ASR run already saw (caching is a later optimization).",
+    "Context biasing (owner: MUST PASS) maps run_params.vocabulary onto upstream ContextGraph::from_phrases (src/context.rs): shallow fusion inside beam search only (greedy ignores it), default score 1.3 per token with full refund of partial matches, each term added as-is / lowercase / title-case, kept if it encodes to 2..12 tokens with the runtime's own BPE over the language's allowed ids (not SentencePiece), at most 64 phrases. This differs from the shared greedy PhraseBoost (no bonus on the first token), so the family beam needs its own graph with upstream semantics. set_context (rare-word extraction from free text) is out of scope."
+  ],
+  "intake_gaps": [
+    {
+      "field": "frontend.window",
+      "reason": "Povey window (Hann^0.85) has no schema enum value; left null and named in known_risks."
+    },
+    {
+      "field": "frontend.center",
+      "reason": "Kaldi snip_edges=false framing (frame i centred on 160i+80, mirrored edges) does not map onto STFT center; left null and named in known_risks."
+    },
+    {
+      "field": "sources.preprocessor",
+      "reason": "No preprocessor_config.json; frontend facts come from src/fbank.rs. Preflight Gate A has no HF preprocessor or root config to compare against, so dtype and frontend checks warn until Gate B."
+    }
+  ]
+}

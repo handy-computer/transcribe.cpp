@@ -1,0 +1,12 @@
+{
+  "schema": "transcribe-golden-manifest-v1",
+  "family": "tinyasr",
+  "variant": "tinyasr-hu-fi-et",
+  "source_model": {
+    "hf_repo": "TelegramMessenger/TinyASR",
+    "hf_revision": "688bb321efd4609a4ff1378647faba0a6ce4e48e"
+  },
+  "expected_dtype": "q4_0",
+  "dtype_source": "manual",
+  "_skeleton": true
+}
