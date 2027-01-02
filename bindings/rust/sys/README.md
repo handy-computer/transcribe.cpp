@@ -108,6 +108,40 @@ design: they exist so a Cargo feature is never a hard ceiling on what you can
 configure. The link line is still reconstructed from the generated manifest, so
 whatever you turn on links correctly.
 
+## Persistent build cache & acceleration
+
+A source build is saved as an install tree under
+`%LOCALAPPDATA%\transcribe_cpp_cache\` (`$XDG_CACHE_HOME/transcribe_cpp_cache/`
+or `~/.cache/transcribe_cpp_cache/` elsewhere). A later build with the same key
+copies it instead of running CMake. The key covers:
+
+- the target and active Cargo features;
+- the CUDA architecture and `TRANSCRIBE_CMAKE_ARGS` / `CMAKE_ARGS`;
+- a fingerprint of the native sources (newest mtime, file count, total size).
+
+Cargo keeps one `OUT_DIR` for this crate across those changes, so the install
+tree in it (`bin`, `lib`, `lib64`, `include`, `share`) is cleared before a cache
+restore or a `cmake --install`, and the cache entry before a save: a CPU-only
+build after a CUDA one will not keep, load, stage or cache the CUDA build's
+`ggml-cuda.dll`. On Windows the DLLs staged beside cargo's artifacts are pruned
+the same way.
+
+On Windows/MSVC, `build.rs` also auto-bootstraps the MSVC environment
+(`vcvars64.bat`) and selects Ninja if available, enables `ccache`/`sccache`
+when installed (skipping `nvcc` wrapping under `sccache` on Windows), and
+probes the local GPU via `nvidia-smi` for dev (`debug` profile) CUDA builds so
+only the local architecture is compiled unless `--release` or an explicit
+architecture is requested.
+
+| Variable | Effect |
+|---|---|
+| `TRANSCRIBE_CACHE_DIR` | Use another cache root (e.g. one per build lane). |
+| `TRANSCRIBE_CACHE_KEEP` | Entries kept per root after a save, newest first (default 6). Only directories named like a cache key are ever removed. |
+| `TRANSCRIBE_FORCE_REBUILD` | Ignore the cache and build from source (the result is still saved). |
+| `TRANSCRIBE_NO_NINJA` / `TRANSCRIBE_NINJA_PATH` | Disable Ninja auto-selection or point to a specific `ninja` binary. |
+| `TRANSCRIBE_NO_CCACHE` / `TRANSCRIBE_CCACHE_PATH` | Disable compiler cache auto-detection or point to `ccache`/`sccache`. |
+| `TRANSCRIBE_CUDA_ARCHITECTURES` | Override CUDA architectures (`auto`, `default` for multi-arch, or explicit list such as `89-real`). |
+
 ## ABI drift
 
 The generated FFI is committed and CI-checked against `include/transcribe.abihash`
