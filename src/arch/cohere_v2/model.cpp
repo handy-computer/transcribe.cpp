@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -595,6 +596,25 @@ bool primary_is_cpu(const CohereV2Model * m) {
     return m->plan.primary_kind == transcribe::BackendKind::Cpu;
 }
 
+// Greedy steps chained per decode graph compute (DecodeOptions::unroll).
+// Metal only: each compute there has a fixed submit / wait cost, while the
+// steps run past eos are wasted. Measured on an M5 Pro (10 min of audio,
+// decode time): 4 steps cut Nano by 12% and 2B by 4%; 2 or 8 are no better;
+// short 2B clips lose ~1% to the overshoot. Other GPU backends keep one step
+// per compute until measured. TRANSCRIBE_COHERE_V2_DECODE_UNROLL overrides
+// (1 = off; at most 16, which keeps a 2B graph within its node budget).
+constexpr int kDecodeUnroll = 4;
+
+int decode_unroll(const CohereV2Model * m) {
+    if (m->plan.primary_kind != transcribe::BackendKind::Metal) {
+        return 1;
+    }
+    if (const char * env = transcribe::env::str("TRANSCRIBE_COHERE_V2_DECODE_UNROLL"); env != nullptr && env[0]) {
+        return std::clamp(std::atoi(env), 1, 16);
+    }
+    return kDecodeUnroll;
+}
+
 transcribe_status new_compute_ctx(CohereV2Session * s, size_t n_tensors, size_t graph_size) {
     if (s->compute_ctx != nullptr) {
         ggml_free(s->compute_ctx);
@@ -957,9 +977,14 @@ transcribe_status decode_streams(CohereV2Session *                    s,
     // step; rebuilt only when a stream finishes. CPU: the exact-length graph
     // of every step (the reference-dtype parity path).
     const bool       static_steps = !primary_is_cpu(m);
+    // Metal, one stream: chain several greedy steps per graph compute (see
+    // DecodeOptions::unroll), which amortizes the fixed per-compute cost.
+    // Off for batches (a stopping stream discards the rest of the block for
+    // all of them) and when the step-8 logits are dumped.
+    const int        unroll       = single && req.dump < DumpLevel::Full ? decode_unroll(m) : 1;
     DecodeGraph      sg;
     std::vector<int> sg_active;
-    int              sg_window = 0;
+    std::vector<int> sg_windows;
     while (!active.empty()) {
         ++step;
         if (s->poll_abort()) {
@@ -980,19 +1005,27 @@ transcribe_status decode_streams(CohereV2Session *                    s,
             // Self-attention spans a power-of-two window (>= every active
             // stream's n_past + 1, at least 64 rows, at most the cache) instead
             // of the whole cache; the step graph is rebuilt when it grows.
-            int need = 0;
+            // Unrolled steps each get the window their own step would, and
+            // need cache rows up to n_past + n_steps - 1.
+            int max_past = 0;
             for (const auto & a : act) {
-                need = std::max(need, a.n_past + 1);
+                max_past = std::max(max_past, a.n_past);
             }
-            int win = 64;
-            while (win < need) {
-                win *= 2;
+            const int        n_steps = max_past + unroll <= req.cap ? unroll : 1;
+            std::vector<int> windows(static_cast<size_t>(n_steps));
+            for (int j = 0; j < n_steps; ++j) {
+                int win = 64;
+                while (win < max_past + j + 1) {
+                    win *= 2;
+                }
+                windows[static_cast<size_t>(j)] = std::min(win, req.cap);
             }
-            win = std::min(win, req.cap);
-            if (sg.graph == nullptr || sg_active != active || need > sg_window) {
+            if (sg.graph == nullptr || sg_active != active || windows != sg_windows) {
                 opt.static_kv     = req.cap;
-                opt.static_window = win;
-                sg_window         = win;
+                opt.static_window = windows[0];
+                opt.unroll        = n_steps;
+                opt.step_windows  = windows;
+                sg_windows        = windows;
                 if (const auto st = new_compute_ctx(s, 65536, 16384); st != TRANSCRIBE_OK) {
                     return st;
                 }
@@ -1046,25 +1079,37 @@ transcribe_status decode_streams(CohereV2Session *                    s,
             transcribe::debug::dump_host_f32("dec.logits_raw.gen8", lg.data(), static_cast<long long>(lg.size()), shape,
                                              2, kTag);
         }
+        // Consume the steps in order, exactly as separate single steps would.
+        // Once a stream stops, the later unrolled steps ran with a stream set
+        // the serial loop would not have used: drop them and recompute.
         std::vector<int32_t> am(static_cast<size_t>(nb));
-        ggml_backend_tensor_get(dg.argmax, am.data(), 0, am.size() * sizeof(int32_t));
-        std::vector<int> still;
-        for (int i = 0; i < nb; ++i) {
-            const int b = active[i];
-            streams[b].n_past += 1;
-            const int cur_len = streams[b].n_past + 1;  // sequence length incl. this token
-            if (am[i] == eos) {
-                outs[b].eos = true;
-                continue;
+        for (size_t j = 0; j < dg.step_argmax.size(); ++j) {
+            if (j > 0) {
+                ++step;
             }
-            outs[b].generated.push_back(am[i]);
-            if (cur_len >= req.cap) {
-                outs[b].truncated = true;
-                continue;
+            ggml_backend_tensor_get(dg.step_argmax[j], am.data(), 0, am.size() * sizeof(int32_t));
+            std::vector<int> still;
+            for (int i = 0; i < nb; ++i) {
+                const int b = active[i];
+                streams[b].n_past += 1;
+                const int cur_len = streams[b].n_past + 1;  // sequence length incl. this token
+                if (am[i] == eos) {
+                    outs[b].eos = true;
+                    continue;
+                }
+                outs[b].generated.push_back(am[i]);
+                if (cur_len >= req.cap) {
+                    outs[b].truncated = true;
+                    continue;
+                }
+                still.push_back(b);
             }
-            still.push_back(b);
+            const bool stopped = still.size() != active.size();
+            active.swap(still);
+            if (stopped) {
+                break;
+            }
         }
-        active.swap(still);
     }
 
     // ---- teacher-forced logits (debug, full level, single stream) ----
