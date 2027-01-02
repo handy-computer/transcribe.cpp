@@ -82,25 +82,48 @@ ggml_tensor * rope(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cos3, ggml
 
 }  // namespace
 
-CrossKvGraph build_cross_kv_graph(ggml_context * ctx, const Weights & w, const HParams & hp, KvCache & cache) {
+CrossKvGraph build_cross_kv_graph(ggml_context *  ctx,
+                                  const Weights & w,
+                                  const HParams & hp,
+                                  KvCache &       cache,
+                                  ggml_tensor *   enc_in_override) {
     CrossKvGraph cg;
     cg.graph     = ggml_new_graph_custom(ctx, 1024, false);
     const int T  = cache.T;
     const int H  = hp.dec_n_heads;
     const int hd = hp.dec_head_dim;
-    cg.enc_in    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hp.dec_d_model, T);
-    ggml_set_name(cg.enc_in, "dec.cross.enc_in");
-    ggml_set_input(cg.enc_in);
+    if (enc_in_override != nullptr) {
+        cg.enc_in = enc_in_override;
+    } else {
+        cg.enc_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hp.dec_d_model, T);
+        ggml_set_name(cg.enc_in, "dec.cross.enc_in");
+        ggml_set_input(cg.enc_in);
+    }
+    const int qd = H * hd;
     for (int l = 0; l < hp.dec_n_layers; ++l) {
-        const DecBlock & b = w.dec_blocks[l];
+        const DecBlock & b     = w.dec_blocks[l];
         // M CohereAsrV2CrossAttention.forward (computed once, then cached):
-        // k = k_norm(k_proj(enc)), v = v_proj(enc); no RoPE.
-        ggml_tensor *    k = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_k_w, cg.enc_in), hd, H, T);
-        k                  = rms(ctx, k, b.cross_k_norm, hp.dec_rms_eps);
+        // k = k_norm(k_proj(enc)), v = v_proj(enc); no RoPE. The k and v
+        // projections share the encoder input, so a packed [k || v] weight
+        // turns two matmuls (and two activation quantizations) into one.
+        ggml_tensor *    kflat = nullptr;
+        ggml_tensor *    vflat = nullptr;
+        if (b.cross_kv_w != nullptr) {
+            ggml_tensor * kv = ggml_mul_mat(ctx, b.cross_kv_w, cg.enc_in);  // [2 qd, T]
+            const size_t  es = ggml_element_size(kv);
+            // Strided 3D views, like the decoder self qkv pack: row-major
+            // [hd, H, T] per projection with the packed row stride.
+            kflat            = ggml_view_3d(ctx, kv, hd, H, T, hd * es, kv->nb[1], 0);
+            vflat            = ggml_view_3d(ctx, kv, hd, H, T, hd * es, kv->nb[1], static_cast<size_t>(qd) * es);
+        } else {
+            kflat = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_k_w, cg.enc_in), hd, H, T);
+            vflat = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_v_w, cg.enc_in), hd, H, T);
+        }
+        ggml_tensor * k    = rms(ctx, kflat, b.cross_k_norm, hp.dec_rms_eps);
         ggml_tensor * kdst = ggml_view_3d(ctx, cache.cross_k, hd, T, H, cache.cross_k->nb[1], cache.cross_k->nb[2],
                                           static_cast<size_t>(l) * cache.cross_k->nb[3]);
         ggml_build_forward_expand(cg.graph, ggml_cpy(ctx, ggml_permute(ctx, k, 0, 2, 1, 3), kdst));
-        ggml_tensor * v    = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, b.cross_v_w, cg.enc_in), hd, H, T);
+        ggml_tensor * v    = vflat;
         ggml_tensor * vdst = ggml_view_3d(ctx, cache.cross_v, T, hd, H, cache.cross_v->nb[1], cache.cross_v->nb[2],
                                           static_cast<size_t>(l) * cache.cross_v->nb[3]);
         ggml_build_forward_expand(cg.graph, ggml_cpy(ctx, ggml_permute(ctx, v, 1, 2, 0, 3), vdst));
@@ -112,7 +135,9 @@ DecodeGraph build_decode_graph(ggml_context *                 ctx,
                                const Weights &                w,
                                const HParams &                hp,
                                const std::vector<DecStream> & streams,
-                               const DecodeOptions &          opt) {
+                               const DecodeOptions &          opt,
+                               ggml_tensor *                  tokens_override,
+                               ggml_cgraph *                  graph_override) {
     DecodeGraph dg;
     const int   B        = static_cast<int>(streams.size());
     const int   n        = opt.n_tok;
@@ -123,7 +148,7 @@ DecodeGraph build_decode_graph(ggml_context *                 ctx,
     const float eps      = hp.dec_rms_eps;
     const float kq_scale = static_cast<float>(std::pow(static_cast<double>(hd), -0.5));
 
-    dg.graph = ggml_new_graph_custom(ctx, 16384, false);
+    dg.graph = graph_override != nullptr ? graph_override : ggml_new_graph_custom(ctx, 16384, false);
 
     auto keep = [&](ggml_tensor * t, const std::string & name) {
         transcribe::debug::mark_tensor_for_dump(t);
@@ -138,9 +163,13 @@ DecodeGraph build_decode_graph(ggml_context *                 ctx,
         return ggml_view_2d(ctx, p, h->ne[0], h->ne[1], p->nb[1], 0);
     };
 
-    dg.tokens = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, R);
-    ggml_set_name(dg.tokens, "dec.tokens");
-    ggml_set_input(dg.tokens);
+    if (tokens_override != nullptr) {
+        dg.tokens = tokens_override;
+    } else {
+        dg.tokens = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, R);
+        ggml_set_name(dg.tokens, "dec.tokens");
+        ggml_set_input(dg.tokens);
+    }
     dg.rope_cos = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, R);
     dg.rope_sin = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, R);
     ggml_set_name(dg.rope_cos, "dec.rope.cos");
@@ -370,7 +399,8 @@ void fill_decode_inputs(const DecodeGraph &            dg,
 void fill_static_step_inputs(const DecodeGraph &            dg,
                              const HParams &                hp,
                              const std::vector<DecStream> & streams,
-                             const std::vector<int32_t> &   tokens) {
+                             const std::vector<int32_t> &   tokens,
+                             bool                           set_tokens) {
     const int            B   = static_cast<int>(streams.size());
     const int            hd  = hp.dec_head_dim;
     const int            Hkv = hp.dec_n_kv_heads;
@@ -378,7 +408,9 @@ void fill_static_step_inputs(const DecodeGraph &            dg,
     for (int s = 0; s < B; ++s) {
         pos[s] = streams[s].n_past;
     }
-    ggml_backend_tensor_set(dg.tokens, tokens.data(), 0, tokens.size() * sizeof(int32_t));
+    if (set_tokens) {
+        ggml_backend_tensor_set(dg.tokens, tokens.data(), 0, tokens.size() * sizeof(int32_t));
+    }
     ggml_backend_tensor_set(dg.rope_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
     std::vector<int64_t> vi(static_cast<size_t>(hd) * Hkv);
     for (int s = 0; s < B; ++s) {

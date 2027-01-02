@@ -33,7 +33,13 @@ struct CrossKvGraph {
     ggml_tensor * enc_in = nullptr;  // [D, T]
 };
 
-CrossKvGraph build_cross_kv_graph(ggml_context * ctx, const Weights & w, const HParams & hp, KvCache & cache);
+// enc_in_override: when non-null, use this external [D, T] tensor (already on
+// the primary backend) instead of creating a host-filled input tensor.
+CrossKvGraph build_cross_kv_graph(ggml_context *  ctx,
+                                  const Weights & w,
+                                  const HParams & hp,
+                                  KvCache &       cache,
+                                  ggml_tensor *   enc_in_override = nullptr);
 
 struct DecStream {
     KvCache * cache  = nullptr;
@@ -96,7 +102,9 @@ DecodeGraph build_decode_graph(ggml_context *                 ctx,
                                const Weights &                w,
                                const HParams &                hp,
                                const std::vector<DecStream> & streams,
-                               const DecodeOptions &          opt);
+                               const DecodeOptions &          opt,
+                               ggml_tensor *                  tokens_override = nullptr,
+                               ggml_cgraph *                  graph_override  = nullptr);
 
 // Uploads tokens (stream-major, n_tok per stream), RoPE rows for each
 // stream's positions n_past .. n_past + n_tok - 1, and the causal mask.
@@ -111,6 +119,7 @@ void fill_decode_inputs(const DecodeGraph &            dg,
 void fill_static_step_inputs(const DecodeGraph &            dg,
                              const HParams &                hp,
                              const std::vector<DecStream> & streams,
-                             const std::vector<int32_t> &   tokens);
+                             const std::vector<int32_t> &   tokens,
+                             bool                           set_tokens = true);
 
 }  // namespace transcribe::cohere_v2

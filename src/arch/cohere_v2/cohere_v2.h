@@ -29,6 +29,7 @@
 #include "transcribe-session.h"
 #include "weights.h"
 
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -82,11 +83,13 @@ struct CohereV2Model final : public transcribe_model {
     ggml_backend_buffer_t f32_buffer = nullptr;
 
     // BatchNorm eval scale/shift per encoder block.
-    ggml_context *        bn_ctx    = nullptr;
-    ggml_backend_buffer_t bn_buffer = nullptr;
-    // Metadata of the packed q||k||v / gate||up views; their storage is the
-    // weights' own buffer (aliased), so only this context is freed.
-    ggml_context *        pack_ctx  = nullptr;
+    ggml_context *        bn_ctx      = nullptr;
+    ggml_backend_buffer_t bn_buffer   = nullptr;
+    // Metadata of the packed q||k||v / gate||up views. Aliased views point
+    // into the weights' own buffer; groups that could not be aliased are
+    // copied into pack_buffer at load.
+    ggml_context *        pack_ctx    = nullptr;
+    ggml_backend_buffer_t pack_buffer = nullptr;
 
     // The main linear weights are block-quantized (a Q8_0 / K-quant preset);
     // set at load (weights_are_quantized in model.cpp).
@@ -98,10 +101,32 @@ struct CohereV2Model final : public transcribe_model {
     ~CohereV2Model() override;
 };
 
+struct MelPrefetchResult {
+    transcribe_status  st = TRANSCRIBE_OK;
+    std::vector<float> mel;
+    int                n_mels = 0;
+    int                T_mel  = 0;
+    int64_t            us     = 0;
+};
+
 struct CohereV2Session final : public transcribe_session {
     std::vector<float>                    mel_buf;
     // Decoder caches, reused across runs / chunks (index = batch stream).
     std::vector<std::unique_ptr<KvCache>> caches;
+    // Serial lookahead mel: a worker computes the next utterance's mel while
+    // the current run is on the GPU. The next run consumes it only when the
+    // PCM pointer/length identify the same audio (see transcribe_run_params).
+    const float *                         pf_expected_pcm = nullptr;
+    int                                   pf_expected_n   = 0;
+    bool                                  pf_valid        = false;
+    std::future<MelPrefetchResult>        pf_future;
+    // Serial decode path: encoder output stays on the primary device instead of
+    // taking a D2H -> H2D round trip through the host. The [D, cap] tensor is
+    // owned here; per-utterance views shape it to the valid frame count.
+    ggml_context *                        enc_out_ctx    = nullptr;
+    ggml_backend_buffer_t                 enc_out_buffer = nullptr;
+    ggml_tensor *                         enc_out_gpu    = nullptr;
+    int                                   enc_out_cap_T  = 0;
 
     CohereV2Session() = default;
     ~CohereV2Session() override;

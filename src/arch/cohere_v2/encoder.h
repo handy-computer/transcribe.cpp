@@ -47,6 +47,11 @@ struct EncoderConfig {
     // Pre-encode depthwise convs as ggml's direct op: on GPUs, and on the CPU
     // for quantized files only (BF16 / F16 / F32 keep the im2col form there).
     bool      dw_direct    = false;
+    // Encoder RoPE as ggml's fused NEOX op (one node per projection instead of
+    // the six-node rotate_half table form). Same dispatch as dw_direct: GPUs
+    // and quantized CPU files only; the reference-dtype CPU parity path keeps
+    // the torch-formula tables.
+    bool      rope_ext     = false;
 };
 
 struct EncoderGraph {
@@ -56,6 +61,7 @@ struct EncoderGraph {
     ggml_tensor *              mel_in    = nullptr;  // [T_mel, n_mels]
     ggml_tensor *              rope_cos  = nullptr;  // [hd, T_full]
     ggml_tensor *              rope_sin  = nullptr;  // [hd, T_full]
+    ggml_tensor *              rope_pos  = nullptr;  // [T_full] i32 (rope_ext path only)
     ggml_tensor *              attn_mask = nullptr;  // [T_full, T_full] or null (no padding frame)
     ggml_tensor *              conv_mask = nullptr;  // [1, T_full] or null
     // Subsampling time masks [1, T_stage, 1, 1] (null when the stage has no

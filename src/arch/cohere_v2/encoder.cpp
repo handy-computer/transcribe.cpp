@@ -145,6 +145,10 @@ struct Builder {
     // cat(-x2, x1) over the head dim. x [hd, H, T] contiguous; cos / sin
     // [hd, 1, T] broadcast over heads.
     ggml_tensor * rope(ggml_tensor * x, ggml_tensor * cos3, ggml_tensor * sin3) {
+        if (cfg.rope_ext) {
+            return ggml_rope_ext(ctx, x, eg.rope_pos, nullptr, hp.enc_head_dim, GGML_ROPE_TYPE_NEOX, 0,
+                                 hp.enc_rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+        }
         const int64_t half = x->ne[0] / 2;
         ggml_tensor * x1   = ggml_view_3d(ctx, x, half, x->ne[1], x->ne[2], x->nb[1], x->nb[2], 0);
         ggml_tensor * x2   = ggml_view_3d(ctx, x, half, x->ne[1], x->ne[2], x->nb[1], x->nb[2], half * x->nb[0]);
@@ -275,14 +279,22 @@ EncoderGraph build_encoder_graph(ggml_context * ctx, const Weights & w, const HP
     const int T = t_full;
 
     // ---- Masks and RoPE inputs (M CohereAsrV2Encoder.forward) ----
-    eg.rope_cos = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, T);
-    eg.rope_sin = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, T);
-    ggml_set_name(eg.rope_cos, "enc.rope.cos");
-    ggml_set_name(eg.rope_sin, "enc.rope.sin");
-    ggml_set_input(eg.rope_cos);
-    ggml_set_input(eg.rope_sin);
-    ggml_tensor * cos3 = ggml_reshape_3d(ctx, eg.rope_cos, hd, 1, T);
-    ggml_tensor * sin3 = ggml_reshape_3d(ctx, eg.rope_sin, hd, 1, T);
+    ggml_tensor * cos3 = nullptr;
+    ggml_tensor * sin3 = nullptr;
+    if (cfg.rope_ext) {
+        eg.rope_pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T);
+        ggml_set_name(eg.rope_pos, "enc.rope.pos");
+        ggml_set_input(eg.rope_pos);
+    } else {
+        eg.rope_cos = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, T);
+        eg.rope_sin = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hd, T);
+        ggml_set_name(eg.rope_cos, "enc.rope.cos");
+        ggml_set_name(eg.rope_sin, "enc.rope.sin");
+        ggml_set_input(eg.rope_cos);
+        ggml_set_input(eg.rope_sin);
+        cos3 = ggml_reshape_3d(ctx, eg.rope_cos, hd, 1, T);
+        sin3 = ggml_reshape_3d(ctx, eg.rope_sin, hd, 1, T);
+    }
     if (t_valid < T) {
         // Key mask (create_bidirectional_mask over the subsampled attention
         // mask) and the conv module's frame mask.
@@ -571,10 +583,19 @@ void fill_encoder_inputs(const EncoderGraph & eg,
         }
         ggml_backend_tensor_set(eg.conv_mask, v.data(), 0, v.size() * sizeof(float));
     }
+    if (eg.rope_pos != nullptr) {
+        std::vector<int32_t> pos(static_cast<size_t>(T));
+        for (int t = 0; t < T; ++t) {
+            pos[static_cast<size_t>(t)] = t;
+        }
+        ggml_backend_tensor_set(eg.rope_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
+    }
     std::vector<float> c, s;
-    rope_tables(hp.enc_rope_theta, hp.enc_head_dim, 0, T, c, s);
-    ggml_backend_tensor_set(eg.rope_cos, c.data(), 0, c.size() * sizeof(float));
-    ggml_backend_tensor_set(eg.rope_sin, s.data(), 0, s.size() * sizeof(float));
+    if (eg.rope_cos != nullptr) {
+        rope_tables(hp.enc_rope_theta, hp.enc_head_dim, 0, T, c, s);
+        ggml_backend_tensor_set(eg.rope_cos, c.data(), 0, c.size() * sizeof(float));
+        ggml_backend_tensor_set(eg.rope_sin, s.data(), 0, s.size() * sizeof(float));
+    }
     if (cos_keep != nullptr) {
         *cos_keep = std::move(c);
     }

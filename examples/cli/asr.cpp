@@ -506,12 +506,30 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
             }
         }
     } else {
+        // Serial path: look one file ahead so the next utterance's mel can be
+        // computed on a worker while this utterance's GPU work runs. This is
+        // still one transcribe_run per file (no batch grouping).
+        std::vector<float> next_pcm;
+        std::string        next_err;
+        bool               next_loaded = false;
+        bool               next_ok     = false;
         for (size_t i = 0; i < wav_paths.size(); ++i) {
             const std::string & wav = wav_paths[i];
 
             std::vector<float> pcm;
             std::string        wav_err;
-            if (!transcribe_cli::load_wav_mono_16k(wav, pcm, wav_err)) {
+            bool               loaded = false;
+            if (next_loaded) {
+                pcm         = std::move(next_pcm);
+                wav_err     = next_err;
+                loaded      = next_ok;
+                next_loaded = false;
+                next_ok     = false;
+                next_err.clear();
+            } else {
+                loaded = transcribe_cli::load_wav_mono_16k(wav, pcm, wav_err);
+            }
+            if (!loaded) {
                 if (args.batch_jsonl) {
                     const std::string file_esc = json_escape(wav.c_str());
                     std::printf(
@@ -530,6 +548,8 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
             // for this utterance (begin/feed/finalize) so the WER
             // harness can measure cache-aware streaming output.
             transcribe_status run_st = TRANSCRIBE_OK;
+            rp.next_pcm              = nullptr;
+            rp.next_n_samples        = 0;
             if (args.stream_chunk_ms > 0) {
                 struct transcribe_stream_params sp;
                 transcribe_stream_params_init(&sp);
@@ -580,6 +600,14 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
                     }
                 }
             } else {
+                if (i + 1 < wav_paths.size()) {
+                    next_loaded = true;
+                    next_ok     = transcribe_cli::load_wav_mono_16k(wav_paths[i + 1], next_pcm, next_err);
+                    if (next_ok) {
+                        rp.next_pcm       = next_pcm.data();
+                        rp.next_n_samples = static_cast<int>(next_pcm.size());
+                    }
+                }
                 run_st = transcribe_run(ctx, pcm.data(), static_cast<int>(pcm.size()), &rp);
             }
 
