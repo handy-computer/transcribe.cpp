@@ -23,6 +23,37 @@ Each stage is a separate script because the expensive one (`run.py`) is
 slow, and the cheap ones (`score.py`, `compare.py`) get re-run often
 while iterating on normalization and aggregation.
 
+## Windows
+
+The WER scripts are Python and run on Windows. Build `transcribe-cli` first
+with the Visual Studio generator:
+
+```powershell
+cmake -B build
+cmake --build build --target transcribe-cli --config Release
+```
+
+A CPU build is enough for WER; Vulkan affects speed more than the transcript.
+For a GPU build, follow [the Windows build guide](../build-windows.md) and add
+`-DTRANSCRIBE_VULKAN=ON` to the configure step.
+
+Pass the Release binary to `run.py`. Its default `build/bin/transcribe-cli`
+is the Unix path and has no `.exe`, so `--cli` is required on Windows. For
+example, FLEURS Russian:
+
+```powershell
+uv run scripts/wer/run.py `
+  --model models\gigaam-v4-e2e-rnnt\gigaam-v4-e2e-rnnt-Q8_0.gguf `
+  --dataset fleurs:ru `
+  --cli build\bin\Release\transcribe-cli.exe
+
+uv run scripts/wer/score.py reports\wer\<report>.jsonl --language ru
+```
+
+`run.py` downloads FLEURS on first use and prints the report path. `score.py`
+writes the `.score.json` next to it. Install `uv` first if it is not on
+`PATH`: https://docs.astral.sh/uv/.
+
 ## Methodology (pinned recipe)
 
 WER is only comparable across runs, backends, and against external
