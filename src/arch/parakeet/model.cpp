@@ -486,6 +486,8 @@ void reset_streaming_decoder_state(ParakeetSession * pc, const ParakeetModel * p
     pc->stream_dec_state.lstm_state.reset(n_layers, pred_hidden);
     pc->stream_dec_state.prev_token_id = -1;
     pc->stream_dec_state.frame_offset  = 0;
+    pc->stream_dec_state.boost         = nullptr;
+    pc->stream_dec_state.boost_state   = transcribe::PhraseBoost::root;
     pc->stream_dec_state.initialized   = true;
 }
 
@@ -3016,7 +3018,7 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
     if (const transcribe_status st = decode_rnnt_greedy_streaming(
             pm->host_decoder, pc->enc_host.data(), T_q_new, d_enc, pc->stream_dec_state.lstm_state,
             pc->stream_dec_state.prev_token_id, static_cast<int>(pc->stream_dec_state.frame_offset), pc->n_threads,
-            pc->raw_tokens);
+            pc->raw_tokens, pc->stream_dec_state.boost, &pc->stream_dec_state.boost_state);
         st != TRANSCRIBE_OK) {
         return st;
     }
@@ -3448,7 +3450,7 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
     if (const transcribe_status st = decode_rnnt_greedy_streaming(
             pm->host_decoder, enc_chunk, T_to_decode, d_enc, pc->stream_dec_state.lstm_state,
             pc->stream_dec_state.prev_token_id, static_cast<int>(pc->stream_dec_state.frame_offset), pc->n_threads,
-            pc->raw_tokens);
+            pc->raw_tokens, pc->stream_dec_state.boost, &pc->stream_dec_state.boost_state);
         st != TRANSCRIBE_OK) {
         return st;
     }
@@ -3713,15 +3715,6 @@ transcribe_status stream_begin(transcribe_session *             session,
 
     pc->stream_audio_input_samples = 0;
 
-    // Vocabulary biasing is wired into the offline decoders only; say so
-    // rather than drop the terms silently.
-    if (run_params->n_vocabulary > 0) {
-        log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
-                "parakeet: vocabulary terms are not applied on the streaming API yet; ignoring %d term(s) "
-                "(use transcribe_run)",
-                run_params->n_vocabulary);
-    }
-
     // -------- Buffered streaming path (parakeet-unified-en-0.6b) --------
     //
     // chunked_limited_with_rc with a 3-tuple training menu. Re-runs the
@@ -3763,6 +3756,7 @@ transcribe_status stream_begin(transcribe_session *             session,
         reset_streaming_decoder_state(pc, pm);
         // frame_offset starts at 0, advanced per-chunk by T_to_decode.
         pc->stream_dec_state.frame_offset = 0;
+        pc->stream_dec_state.boost        = vocabulary_boost(pc, pm, run_params);
 
         return TRANSCRIBE_OK;
     }
@@ -3800,6 +3794,7 @@ transcribe_status stream_begin(transcribe_session *             session,
     }
     zero_streaming_caches(pc);
     reset_streaming_decoder_state(pc, pm);
+    pc->stream_dec_state.boost = vocabulary_boost(pc, pm, run_params);
 
     // Resolve chunking geometry (NeMo's setup_streaming_params):
     //   chunk_size_subsequent = subsampling_factor * (1 + R)

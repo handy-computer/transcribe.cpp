@@ -271,6 +271,12 @@ struct ParakeetStreamingDecoderState {
     // into stream-wide frame indices.
     int64_t frame_offset = 0;
 
+    // Vocabulary biasing for this stream: the automaton (owned by the
+    // session, null with no terms) and its state after the last emitted
+    // token, carried across chunks like the LSTM state.
+    const transcribe::PhraseBoost * boost       = nullptr;
+    int                             boost_state = transcribe::PhraseBoost::root;
+
     bool initialized = false;
 };
 

@@ -251,6 +251,11 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
 // index of this chunk's first frame (so step_at_emit lands in
 // stream-wide coordinates). state_io must have been reset to a fresh
 // start-of-sequence state at stream_begin (last_token_io = -1).
+//
+// `boost` biases the argmax as decode_rnnt_greedy does. `boost_state_io` is
+// the automaton state after the last emitted token; it carries across calls
+// like the LSTM state, so a term split over two chunks is still one match.
+// Reset it to PhraseBoost::root at stream_begin. Ignored when `boost` is null.
 transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                const float *              enc_out,
                                                int                        T_enc_new,
@@ -259,7 +264,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                int &                      last_token_io,
                                                int                        frame_offset,
                                                int                        n_threads,
-                                               std::vector<TdtToken> &    out_tokens);
+                                               std::vector<TdtToken> &    out_tokens,
+                                               const transcribe::PhraseBoost * boost = nullptr,
+                                               int *                      boost_state_io = nullptr);
 
 // Run CTC greedy decode end-to-end. Per-frame: logits = W @ enc[t] + b,
 // argmax; collapse rule "drop adjacent duplicates, then drop blanks"
