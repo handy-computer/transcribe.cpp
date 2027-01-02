@@ -1820,6 +1820,109 @@ def _ecapa_tdnn_gguf(codes: list[str], names: list[str], aliases: list[str], q8_
 
 
 # ---------------------------------------------------------------------------
+# Toy tinylid (LANGID) hparams + tensor catalog
+# ---------------------------------------------------------------------------
+#
+# Same metadata/tensor contract as scripts/convert-tinylid.py at tiny width:
+# 8 mel bins, d=16, 2 heads, 2 layers, FFN 32, five labels aa..ee + xx=aa.
+
+TINYLID_N_MELS = 8
+TINYLID_D = 16
+TINYLID_HEADS = 2
+TINYLID_LAYERS = 2
+TINYLID_FFN = [32, 32]
+TINYLID_MAX_POS = 128
+TINYLID_LABEL_CODES = ["aa", "bb", "cc", "dd", "ee"]
+
+
+def _tinylid_tensors(n_labels: int, layers: int = TINYLID_LAYERS) -> list[Tensor]:
+    rng = _random.Random(0)
+    out: list[Tensor] = []
+    n_freq = 201
+
+    def add(name: str, ne: list[int], values: list[float]) -> None:
+        out.append(Tensor(name, ne, GGML_TYPE_F32, _f32_bytes(values)))
+
+    def weight(name: str, ne: list[int]) -> None:
+        n = 1
+        for d in ne:
+            n *= d
+        fan_in = ne[0] * (ne[2] if len(ne) == 3 else 1)
+        bound = 1.0 / fan_in ** 0.5
+        add(name, ne, [rng.uniform(-bound, bound) for _ in range(n)])
+
+    def vec(name: str, n: int, center: float, spread: float) -> None:
+        add(name, [n], [center + rng.uniform(-spread, spread) for _ in range(n)])
+
+    fb = [0.0] * (TINYLID_N_MELS * n_freq)
+    for m in range(TINYLID_N_MELS):
+        c = 10 + 20 * m
+        for k in range(c - 10, c + 11):
+            if 0 <= k < n_freq:
+                fb[m * n_freq + k] = 1.0 - abs(k - c) / 11.0
+    add("frontend.mel_filterbank", [n_freq, TINYLID_N_MELS], fb)
+
+    weight("enc.conv.0.weight", [3, TINYLID_N_MELS, TINYLID_D])
+    vec("enc.conv.0.bias", TINYLID_D, 0.0, 0.05)
+    weight("enc.conv.1.weight", [3, TINYLID_D, TINYLID_D])
+    vec("enc.conv.1.bias", TINYLID_D, 0.0, 0.05)
+    for i in range(layers):
+        p = f"enc.layers.{i}"
+        vec(f"{p}.norm1.weight", TINYLID_D, 1.0, 0.1)
+        vec(f"{p}.norm1.bias", TINYLID_D, 0.0, 0.05)
+        weight(f"{p}.qkv.weight", [TINYLID_D, 3 * TINYLID_D])
+        vec(f"{p}.qkv.bias", 3 * TINYLID_D, 0.0, 0.05)
+        weight(f"{p}.o.weight", [TINYLID_D, TINYLID_D])
+        vec(f"{p}.o.bias", TINYLID_D, 0.0, 0.05)
+        vec(f"{p}.norm2.weight", TINYLID_D, 1.0, 0.1)
+        vec(f"{p}.norm2.bias", TINYLID_D, 0.0, 0.05)
+        weight(f"{p}.fc1.weight", [TINYLID_D, TINYLID_FFN[i]])
+        vec(f"{p}.fc1.bias", TINYLID_FFN[i], 0.0, 0.05)
+        weight(f"{p}.fc2.weight", [TINYLID_FFN[i], TINYLID_D])
+        vec(f"{p}.fc2.bias", TINYLID_D, 0.0, 0.05)
+    vec("enc.norm_out.weight", TINYLID_D, 1.0, 0.1)
+    vec("enc.norm_out.bias", TINYLID_D, 0.0, 0.05)
+    weight("enc.pool.weight", [TINYLID_D, 1])
+    vec("enc.pool.bias", 1, 0.0, 0.05)
+    vec("enc.pool_norm.weight", TINYLID_D, 1.0, 0.1)
+    vec("enc.pool_norm.bias", TINYLID_D, 0.0, 0.05)
+    weight("enc.head.weight", [TINYLID_D, n_labels])
+    vec("enc.head.bias", n_labels, 0.0, 0.05)
+    return out
+
+
+def _tinylid_gguf(codes: list[str], names: list[str], aliases: list[str],
+                  n_layers: int = TINYLID_LAYERS) -> bytes:
+    return _build_full_gguf(
+        GGUF_MAGIC,
+        [
+            _pack_kv_string("general.architecture", "tinylid"),
+            _pack_kv_string("stt.variant", "tinylid-toy"),
+            _pack_kv_string("stt.frontend.type", "mel"),
+            _pack_kv_uint32("stt.frontend.sample_rate", 16000),
+            _pack_kv_uint32("stt.frontend.n_fft", 400),
+            _pack_kv_uint32("stt.frontend.hop_length", 160),
+            _pack_kv_uint32("stt.frontend.win_length", 400),
+            _pack_kv_uint32("stt.frontend.num_mels", TINYLID_N_MELS),
+            _pack_kv_string("stt.frontend.window", "hann_periodic"),
+            _pack_kv_string("stt.frontend.pad_mode", "reflect"),
+            _pack_kv_float32("stt.frontend.log_clamp_min", 1e-10),
+            _pack_kv_float32("stt.frontend.top_db", 0.0),
+            _pack_kv_string("stt.frontend.normalize", "per_utterance"),
+            _pack_kv_uint32("stt.tinylid.d_model", TINYLID_D),
+            _pack_kv_uint32("stt.tinylid.n_heads", TINYLID_HEADS),
+            _pack_kv_uint32("stt.tinylid.n_layers", n_layers),
+            _pack_kv_uint32("stt.tinylid.max_positions", TINYLID_MAX_POS),
+            _pack_kv_array_int32("stt.tinylid.ffn_dims", TINYLID_FFN[:n_layers]),
+            _pack_kv_array_string("stt.langid.labels.codes", codes),
+            _pack_kv_array_string("stt.langid.labels.names", names),
+            _pack_kv_array_string("stt.langid.labels.aliases", aliases),
+        ],
+        _tinylid_tensors(len(codes), n_layers),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Toy silero_vad (VAD) model
 # ---------------------------------------------------------------------------
 #
@@ -2957,6 +3060,10 @@ def emit_fixtures(out_dir: Path) -> None:
            _ecapa_tdnn_gguf(ECAPA_LABEL_CODES, ECAPA_LABEL_NAMES, ["xx=aa"], hop_length=0))
     _write(out_dir / "arch_ecapa_tdnn_bad_win_gt_fft.gguf",
            _ecapa_tdnn_gguf(ECAPA_LABEL_CODES, ECAPA_LABEL_NAMES, ["xx=aa"], win_length=512))
+
+    # tinylid (LANGID role): structurally complete toy model.
+    _write(out_dir / "arch_tinylid_minimal.gguf",
+           _tinylid_gguf(TINYLID_LABEL_CODES, TINYLID_LABEL_CODES, ["xx=aa"]))
 
     # silero_vad (VAD role): the real geometry with seeded weights.
     _write(out_dir / "arch_silero_vad.gguf", _silero_vad_gguf())

@@ -154,6 +154,11 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
     if (name == "frontend.mel_filterbank" || name == "frontend.window") {
         return Bucket::Norm;
     }
+    // TinyLID: the 1 x d attention-pool query is a single tiny vector dotted
+    // against every encoder frame; keep it F32 across presets.
+    if (name == "enc.pool.weight") {
+        return Bucket::Norm;
+    }
     // Nemotron-3-Diarization: learned AOSC silence embedding (1D, d_model).
     // Written into the speaker cache's silence slots in F32; too small to
     // benefit from quantization.

@@ -1,0 +1,52 @@
+{
+  "schema": "transcribe-golden-manifest-v1",
+  "family": "tinylid",
+  "variant": "tinylid",
+  "role": "langid",
+  "source_model": {
+    "hf_repo": "TelegramMessenger/TinyASR",
+    "hf_revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
+  },
+  "reference": {
+    "kind": "author_repo_tinyasr",
+    "source": "https://github.com/dkaraush/tinyasr",
+    "revision": "c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
+    "entrypoint": "scripts/dump_reference_tinylid_author.py",
+    "env": "tinylid",
+    "dump_args": []
+  },
+  "expected_dtype": "float32",
+  "dtype_source": "manual",
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 400,
+    "win_length": 400,
+    "window": "hann_periodic",
+    "pad_mode": "reflect",
+    "normalization": "per_utterance",
+    "top_db": 0
+  },
+  "tokenizer_summary": {
+    "type": "other",
+    "vocab_size": 0,
+    "special_tokens": {}
+  },
+  "langid": {
+    "n_labels": 79,
+    "label_aliases": ["ckb=ku-Sorani", "kmr=ku-Kurmanji", "nb=no", "fil=tl", "iw=he"],
+    "min_audio_ms": 500
+  },
+  "tolerance_file": "tests/tolerances/tinylid.json",
+  "cases": [
+    { "audio": "fleurs-en", "language": null, "expected_language": "en" },
+    { "audio": "fleurs-de", "language": null, "expected_language": "de" },
+    { "audio": "fleurs-fr", "language": null, "expected_language": "fr" },
+    { "audio": "fleurs-es", "language": null, "expected_language": "es" },
+    { "audio": "fleurs-ja", "language": null, "expected_language": "ja" },
+    { "audio": "fleurs-zh", "language": null, "expected_language": "zh" },
+    { "audio": "fleurs-ru", "language": null, "expected_language": "ru" },
+    { "audio": "fleurs-id", "language": null, "expected_language": "id" }
+  ]
+}

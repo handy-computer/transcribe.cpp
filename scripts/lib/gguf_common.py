@@ -191,6 +191,13 @@ def reference_dtype_for(
     if name.endswith(".final_norm.weight") or \
        name.endswith(".embed.norm.weight"):
         return GGMLQuantizationType.F32
+    # Numbered decoder/encoder layer norms (canary dec.layer.<N>.norm{1,2,3},
+    # tinylid enc.layers.<N>.norm{1,2}) and the _norm.weight suffix.
+    if name.endswith((".norm1.weight", ".norm2.weight", ".norm3.weight", "_norm.weight")):
+        return GGMLQuantizationType.F32
+    # TinyLID one-row attention-pool query (kept F32 across presets).
+    if name == "enc.pool.weight":
+        return GGMLQuantizationType.F32
     # Qwen3-style norm weights that don't match the "norm_" prefix rule
     # (per-head q_norm/k_norm on attention, output RMSNorm before the
     # tied head, pre/post encoder layer norms).
