@@ -11,6 +11,7 @@
 // Gated on TRANSCRIBE_PARAKEET_UNIFIED_GGUF (nemotron-labs-unified-asr-0.6b or
 // parakeet-unified-en-0.6b); exits 77 when unset.
 
+#include "arch/parakeet/parakeet.h"
 #include "test-env.h"
 #include "transcribe.h"
 #include "transcribe/parakeet.h"
@@ -94,7 +95,9 @@ void check_off_menu_stream(transcribe_session * ctx, const std::vector<float> & 
     sp.family = &ext.ext;
     CHECK(transcribe_stream_begin(ctx, &rp, &sp) == TRANSCRIBE_OK);
 
-    int64_t committed_before_final = 0;
+    const auto *  pc                     = static_cast<const transcribe::parakeet::ParakeetSession *>(ctx);
+    const int64_t window                 = pc->buf_samples_left + pc->buf_samples_chunk + pc->buf_samples_right;
+    int64_t       committed_before_final = 0;
     for (size_t pos = 0; pos < pcm.size();) {
         const size_t             take = std::min<size_t>(8000, pcm.size() - pos);
         transcribe_stream_update update;
@@ -102,12 +105,20 @@ void check_off_menu_stream(transcribe_session * ctx, const std::vector<float> & 
         CHECK(transcribe_stream_feed(ctx, pcm.data() + pos, static_cast<int>(take), &update) == TRANSCRIBE_OK);
         committed_before_final = update.audio_committed_ms;
         pos += take;
+        // Keep the last encoder window plus the unread tail, even across multi-chunk feeds.
+        const int64_t unread = static_cast<int64_t>(pos) - pc->buf_next_audio_read;
+        CHECK(unread >= 0);
+        const size_t retained = pc->stream_pcm_buffer.size();
+        CHECK(retained == std::min(pos, static_cast<size_t>(window + unread)));
+        CHECK(retained <= pos &&
+              std::equal(pc->stream_pcm_buffer.begin(), pc->stream_pcm_buffer.end(), pcm.data() + (pos - retained)));
     }
     // At least one chunk ran before finalize.
     CHECK(committed_before_final > 0);
     transcribe_stream_update final;
     transcribe_stream_update_init(&final);
     CHECK(transcribe_stream_finalize(ctx, &final) == TRANSCRIBE_OK);
+    CHECK(pc->stream_pcm_buffer.size() == std::min(pcm.size(), static_cast<size_t>(window)));
     const char * t = transcribe_full_text(ctx);
     CHECK(t != nullptr && std::string(t).find("country") != std::string::npos);
 }
