@@ -401,6 +401,26 @@ add_test(NAME transcribe_conformer_pw_layout_unit
     COMMAND transcribe_conformer_pw_layout_unit)
 
 # -----------------------------------------------------------------------------
+# build_pre_encode() pointwise dispatch
+# -----------------------------------------------------------------------------
+#
+# The pre-encode pointwise convs must give the same output on the direct and
+# im2col paths, for one utterance and for a batch.
+
+add_executable(transcribe_conformer_pre_encode_pw_unit
+    conformer_pre_encode_pw_unit.cpp)
+
+target_link_libraries(transcribe_conformer_pre_encode_pw_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_conformer_pre_encode_pw_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_conformer_pre_encode_pw_unit)
+
+add_test(NAME transcribe_conformer_pre_encode_pw_unit
+    COMMAND transcribe_conformer_pre_encode_pw_unit)
+
+# -----------------------------------------------------------------------------
 # transcribe-quantize policy: F32-only lookup tables stay F32 in every preset
 # -----------------------------------------------------------------------------
 #
