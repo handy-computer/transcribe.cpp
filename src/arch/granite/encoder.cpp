@@ -50,6 +50,16 @@ namespace transcribe::granite {
 
 namespace {
 
+// In-block depthwise dispatch: direct ggml_conv_2d_dw_direct on CPU (avoids
+// the 15x im2col expansion; both paths accumulate in F32 for K < 32), im2col
+// fallback on GPUs where direct conv rounding differs unless opted in via
+// TRANSCRIBE_CONV_DIRECT_DW=1. TRANSCRIBE_CONV_NO_DIRECT_DW=1 restores im2col.
+static bool detect_conv_dw_direct(const char * backend_name) {
+    const bool is_cpu = backend_name != nullptr && std::strcmp(backend_name, "CPU") == 0;
+    return transcribe::conformer::resolve_conv_direct("TRANSCRIBE_CONV_DIRECT_DW", "TRANSCRIBE_CONV_NO_DIRECT_DW",
+                                                      /*backend_default=*/is_cpu);
+}
+
 // LayerNorm epsilon. Granite's encoder uses nn.LayerNorm whose default
 // eps is 1e-5, matching the conformer helper's kLayerNormEps.
 constexpr float kLayerNormEps = 1e-5f;
@@ -223,7 +233,8 @@ ggml_tensor * granite_conv_module(ggml_context *          ctx,
                                   ggml_tensor *           bn_fused_scale,
                                   ggml_tensor *           bn_fused_bias,
                                   int                     conv_kernel,
-                                  int                     inner_dim) {
+                                  int                     inner_dim,
+                                  bool                    conv_dw_direct) {
     const int64_t d_model = x->ne[0];
     const int64_t T       = x->ne[1];
 
@@ -252,9 +263,25 @@ ggml_tensor * granite_conv_module(ggml_context *          ctx,
 
     // Depthwise conv1d: kernel [k, 1, inner_dim], symmetric pad (k-1)/2
     // (= 7 for k=15). Granite's depthwise has no bias.
+    //
+    // Direct single-op depthwise (ggml_conv_2d_dw_direct with H=1) on CPU
+    // instead of conv_1d_dw_f32's B==1 im2col path: im2col materializes a
+    // 15x expansion ([k, T, inner_dim] scratch) and then runs a degenerate
+    // per-channel [1 x k] matmul. conv_2d_dw_direct_f32 promotes non-F32
+    // kernels to F32.
     const int padding = (conv_kernel - 1) / 2;
-    x                 = transcribe::conformer::conv_1d_dw_f32(ctx, b.conv_depthwise_w, x,
-                                                              /*stride=*/1, /*padding=*/padding, /*dilation=*/1);
+    if (conv_dw_direct) {
+        ggml_tensor * knl = ggml_reshape_4d(ctx, b.conv_depthwise_w, conv_kernel, 1, 1, inner_dim);
+        ggml_tensor * d4  = ggml_reshape_4d(ctx, x, x->ne[0], 1, inner_dim, 1);
+        x                 = transcribe::conformer::conv_2d_dw_direct_f32(ctx, knl, d4,
+                                                                         /*s0=*/1, /*s1=*/1,
+                                                                         /*p0=*/padding, /*p1=*/0,
+                                                                         /*d0=*/1, /*d1=*/1);
+        x                 = ggml_reshape_3d(ctx, x, x->ne[0], inner_dim, 1);
+    } else {
+        x = transcribe::conformer::conv_1d_dw_f32(ctx, b.conv_depthwise_w, x,
+                                                  /*stride=*/1, /*padding=*/padding, /*dilation=*/1);
+    }
 
     // Fused BatchNorm: y = x * fused_scale + fused_bias, with 1-D scale
     // and bias broadcast across the time axis.
@@ -285,7 +312,9 @@ EncoderBuild build_encoder_graph(ggml_context *         ctx,
                                  const GraniteWeights & weights,
                                  const GraniteHParams & hp,
                                  int                    T_enc,
-                                 bool /*use_flash*/) {
+                                 bool /*use_flash*/,
+                                 const char * backend_name) {
+    const bool   conv_dw_direct = detect_conv_dw_direct(backend_name);
     EncoderBuild eb{};
     eb.n_blocks_local = (T_enc + hp.enc_context_size - 1) / hp.enc_context_size;
     const int T_pad   = eb.n_blocks_local * hp.enc_context_size;
@@ -381,7 +410,7 @@ EncoderBuild build_encoder_graph(ggml_context *         ctx,
         //   bias  = bn_b - bn_mean * scale
         // into [inner_dim] tensors stashed under conv_bn_fused_*.
         ggml_tensor * conv_out = granite_conv_module(ctx, x, b, b.conv_bn_fused_scale, b.conv_bn_fused_bias, conv_k,
-                                                     static_cast<int>(inner_dim));
+                                                     static_cast<int>(inner_dim), conv_dw_direct);
         x                      = ggml_add(ctx, x, conv_out);
 
         // --- FF2 macaron half ---
