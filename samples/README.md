@@ -66,6 +66,23 @@ split, licensed **CC-BY-4.0**.
 | `fleurs-ru.wav` | 7.92 s | `ru_ru` | 1917 |
 | `fleurs-id.wav` | 8.58 s | `id_id` | 1909 |
 
+## TinyASR oracle clips (FLEURS validation)
+
+The TinyASR golden manifests use one short FLEURS utterance per language. These
+clips are not committed; download them before running `scripts/validate.py` for
+the `tinyasr` family:
+
+```bash
+uv run scripts/fetch_tinyasr_samples.py
+```
+
+The script lists the source file of every clip and checks each SHA-256. The
+manifests also reuse the eight `fleurs-<code>.wav` clips from the Language ID
+section above.
+
+Source: [google/fleurs](https://huggingface.co/datasets/google/fleurs),
+validation split, licensed **CC-BY-4.0**.
+
 ## Turn detection clips (Smart Turn v3.2 test set)
 
 Fixtures for the smart_turn (TURN) family's golden manifest

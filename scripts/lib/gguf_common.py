@@ -219,6 +219,53 @@ def reference_dtype_for(
     # Nemotron-3-Diarization learned AOSC silence embedding (1-D, d_model).
     if name == "diar.sil_emb":
         return GGMLQuantizationType.F32
+    # TinyASR (Zipformer v9a / Zapformer v10): mirrors the arch-scoped
+    # F32/conv rules in policy.cpp::resolve_target_type. Names are unique
+    # to tinyasr; at F32 reference this is a no-op.
+    if name in ("lang_embed.weight", "lang_dec.weight"):
+        return GGMLQuantizationType.F32
+    # TinyASR encoder names are enc.<stack>.<layer>.*, enc.out_norm.* and
+    # enc.downsample_output.*; other families use enc.blocks / enc.stages /
+    # enc.layers / enc.pre_encode / enc.embedder, so this scope does not
+    # reach them.
+    if name.startswith("enc.") and (
+        name.startswith("enc.out_norm.")
+        or name.startswith("enc.downsample_output.")
+        or name[4:5].isdigit()
+    ):
+        if name.endswith(".sa.rel_pos.weight"):
+            return GGMLQuantizationType.F32
+        if name.endswith(".proj.weight"):
+            # Zapformer raw-scaled stack projection (OrthogonalLinear); the
+            # Zapformer loader applies the scale at load and requires F32.
+            return GGMLQuantizationType.F32
+        if ".dw." in name and name.endswith(".weight"):
+            return GGMLQuantizationType.F32
+        if name.endswith((".conv.in_proj.weight", ".conv.out_proj.weight")):
+            return reference_type  # dense conv-module Linear, not a Conv kernel
+        if name.endswith((
+            ".bypass_scale",
+            ".bypass_mid.bypass_scale",
+            ".log_scale",
+            ".chunkwise_conv_scale",
+            ".residual_scales",
+            ".input_scale",
+            ".ballast_frames",
+            ".ballast_rms",
+            ".offset",
+            ".wmean.weights",
+            ".in_norm.eps",
+            ".in_norm.scale",
+            ".out_norm.eps",
+            ".out_norm.scale",
+            ".norm.scale",
+        )):
+            return GGMLQuantizationType.F32
+    if name in ("decoder.conv.weight", "decoder.conv2_dw.weight", "decoder.lstm_gate_m.g",
+                "decoder.conv2_gate.g", "encoder_embed.out_norm.log_scale"):
+        return GGMLQuantizationType.F32
+    if name.startswith("encoder_embed.conv") and name.endswith(".weight"):
+        return GGMLQuantizationType.F32
 
     # Conv bucket (pointwise + depthwise + 2D).
     is_convpw = (

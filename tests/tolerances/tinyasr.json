@@ -1,0 +1,91 @@
+{
+  "_comment": [
+    "TinyASR final per-tensor tolerances: Stage 4 new-family recipe applied to observed C++ vs reference drift across all 38 variants / 137 dumped cases.",
+    "Reference: TelegramMessenger/TinyASR @ 0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239, pinned train/ PyTorch modules (Zipformer v9a / Zapformer v10) + Lhotse Fbank, CPU float32, one thread; C++ GGUF F32 compute on CPU, one thread (validate.py default regime).",
+    "Regime: max_abs = max(1.5 * worst observed max_abs, Stage 2 magnitude-aware provisional budget (1e-4 * p99_abs), 1e-6); mean_abs = max(1.5 * worst observed mean_abs, Stage 2 provisional budget (1e-5 * rms), 1e-6). Worst observed is the maximum over all full-context and streaming manifest cases that dump the tensor. Entries whose drift stayed well below the Stage 2 magnitude budget keep that budget (no unconfirmed tightening); only the entries listed below were widened above it.",
+    "Zero-drift exception: dec.token_emb is a pure GGUF embedding lookup (observed 0.0) and is pinned at exact 0.0.",
+    "Widened vs Stage 2 provisional budget (names the mechanism): enc.mel.in max_abs x1.75 (obs 0.00185776 at 'tinyasr-en-ru-uk/jfk', provisional 0.00159424 -> 0.00278664); enc.stack.3.out max_abs x2.83 (obs 0.000763893 at 'tinyasr-nl-sv-no-da-is-af/lang1-sv', provisional 0.000405492 -> 0.00114584). Mechanisms: frontend mel precision/log-floor differences between Lhotse Fbank (reference) and the C++ f32 fbank (largest at jfk), and late-stack activation accumulation order amplified through Zapformer attention (nl lang1-sv).",
+    "Coverage: all 38 packs, one full-context case per supported language row plus one streaming case per variant (137 cases total). en-es-it-pt/en-fa/en-km are RNN-T (no duration head -> no dec.duration tensor); all other packs are TDT.",
+    "20 tensor names; 1,362 tensor pairs; no missing contract tensors; median worst observed max_abs=1.54525e-05, worst observed max_abs=1.85776e-03 (enc.mel.in at en-ru-uk/jfk)."
+  ],
+  "dec.duration": {
+    "max_abs": 0.0026390936222076417,
+    "mean_abs": 0.00012637302430363562
+  },
+  "dec.logits_raw": {
+    "max_abs": 0.006892677726745606,
+    "mean_abs": 0.00028028126837558126
+  },
+  "dec.out_before_head": {
+    "max_abs": 0.000363508880138397,
+    "mean_abs": 2.2093248222137723e-05
+  },
+  "dec.token_emb": {
+    "max_abs": 0.0,
+    "mean_abs": 0.0
+  },
+  "enc.block.0.out": {
+    "max_abs": 8.283120685815813e-05,
+    "mean_abs": 2.7019578589381135e-06
+  },
+  "enc.block.3.out": {
+    "max_abs": 5.373000878095628e-05,
+    "mean_abs": 1.5176185698248115e-06
+  },
+  "enc.block.5.out": {
+    "max_abs": 7.135719907283785e-05,
+    "mean_abs": 2.4316957831181946e-06
+  },
+  "enc.final": {
+    "max_abs": 6.195800840854652e-05,
+    "mean_abs": 1.7722725608639217e-06
+  },
+  "enc.mel.in": {
+    "max_abs": 0.0027866363525390625,
+    "mean_abs": 0.00014557043924841794
+  },
+  "enc.pre_encode.out": {
+    "max_abs": 8.450213485956171e-05,
+    "mean_abs": 3.0546721341965524e-06
+  },
+  "enc.stack.0.out": {
+    "max_abs": 8.345435917377478e-05,
+    "mean_abs": 3.224035049123435e-06
+  },
+  "enc.stack.1.out": {
+    "max_abs": 0.00014621336925029767,
+    "mean_abs": 5.575918853248819e-06
+  },
+  "enc.stack.2.out": {
+    "max_abs": 0.00022922526574134836,
+    "mean_abs": 8.558504334496323e-06
+  },
+  "enc.stack.3.out": {
+    "max_abs": 0.0011458396911621094,
+    "mean_abs": 1.6920422785115498e-05
+  },
+  "stream.0.embed_cache": {
+    "max_abs": 0.0008053578472137457,
+    "mean_abs": 2.0657537100341032e-05
+  },
+  "stream.0.final": {
+    "max_abs": 4.6647576600313234e-05,
+    "mean_abs": 1.3104193923222387e-06
+  },
+  "stream.0.key": {
+    "max_abs": 8.682580131292344e-05,
+    "mean_abs": 1.876587268783574e-06
+  },
+  "stream.1.embed_cache": {
+    "max_abs": 0.0006102738237380984,
+    "mean_abs": 1.607212763167276e-05
+  },
+  "stream.1.final": {
+    "max_abs": 5.510406416654591e-05,
+    "mean_abs": 1.5206980534390182e-06
+  },
+  "stream.1.key": {
+    "max_abs": 0.00013156404018402104,
+    "mean_abs": 2.670950968962223e-06
+  }
+}

@@ -430,6 +430,8 @@ static StreamStablePrefixImpl stream_stable_prefix_impl_for_arch(const transcrib
         // Parakeet publishes native committed chunks; agreement_n does not
         // add useful evidence on top of the family-provided boundary.
         { "parakeet",            StreamStablePrefixImpl::FamilyNativeCommit   },
+        // TinyASR's greedy transducer only appends to completed chunks.
+        { "tinyasr",             StreamStablePrefixImpl::FamilyNativeCommit   },
         // Moonshine re-decodes the full prefix and its family boundary is
         // token-id agreement; the family applies stable_prefix_agreement_n.
         { "moonshine_streaming", StreamStablePrefixImpl::FamilyTokenAgreement },

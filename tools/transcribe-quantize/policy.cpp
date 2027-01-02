@@ -377,6 +377,40 @@ bool is_bumped_ffn_down(const std::string & arch, const std::string & name) {
 }  // namespace
 
 ggml_type resolve_target_type(const Preset & preset, const std::string & name, int64_t ne0, const std::string & arch) {
+    // TinyASR (Zipformer v9a / Zapformer v10). Adapted from the en-ru-uk
+    // slice in PR #350 by vitarg, extended to both architectures.
+    if (arch == "tinyasr") {
+        // Only the real convolution kernels (subsampler/ConvNeXt, depthwise
+        // and predictor kernels) use the conv bucket. Dense in/out
+        // projections inside the conv modules are ordinary merged Linears.
+        if (name == "decoder.conv.weight" || name == "decoder.conv2_dw.weight" ||
+            (starts_with(name, "encoder_embed.conv") && ends_with(name, ".weight")) ||
+            (starts_with(name, "enc.") && contains(name, ".dw.") && ends_with(name, ".weight"))) {
+            return preset.conv;
+        }
+        if (starts_with(name, "enc.") && contains(name, ".conv.") && ends_with(name, ".weight")) {
+            ggml_type target = preset.linear_main;
+            if (const int64_t blk = ggml_blck_size(target); blk > 1 && (ne0 % blk) != 0) {
+                target = preset.linear_fallback;
+            }
+            if (const int64_t blk = ggml_blck_size(target); blk > 1 && (ne0 % blk) != 0) {
+                target = GGML_TYPE_F16;
+            }
+            return target;
+        }
+        // Small language tables, the Zapformer relative-position table,
+        // scalar/vector gates and scales, biases and LSTM gate vectors stay
+        // F32. PyTorch's LSTM matrices end "_l0", not ".weight", so exempt
+        // them from the non-.weight rule and let them quantize as Linear.
+        if (name == "lang_embed.weight" || name == "lang_dec.weight" ||
+            (starts_with(name, "enc.") && ends_with(name, ".sa.rel_pos.weight")) ||
+            (starts_with(name, "enc.") && ends_with(name, ".proj.weight")) ||
+            (!ends_with(name, ".weight") && name != "decoder.lstm.weight_ih_l0" &&
+             name != "decoder.lstm.weight_hh_l0")) {
+            return GGML_TYPE_F32;
+        }
+    }
+
     const Bucket b = classify_tensor(name, ne0);
     switch (b) {
         case Bucket::Norm:

@@ -113,6 +113,33 @@ NORM = [
     "enc.blocks.3.attn.q_norm.weight",      # cohere_v2 encoder per-head q_norm
     "dec.blocks.0.self_attn.k_norm.weight", # cohere_v2 decoder per-head k_norm
     "enc.final_norm.weight",                # cohere_v2 encoder output RMSNorm
+    # TinyASR (Zipformer v9a / Zapformer v10) F32-only tables/tables/scales;
+    # mirrors policy.cpp resolve_target_type arch == "tinyasr" (adapted from
+    # PR #350, extended to Zapformer). Names are tinyasr-unique.
+    "lang_embed.weight",                    # tinyasr encoder language-slot table
+    "lang_dec.weight",                      # tinyasr decoder language-slot table (TZF4+)
+    "enc.0.0.sa.rel_pos.weight",            # zapformer relative-position table
+    "enc.2.proj.weight",                    # zapformer raw-scaled stack projection
+    "enc.0.0.bypass.bypass_scale",          # zipformer residual bypass scale
+    "enc.0.0.bypass_mid.bypass_scale",      # zipformer mid bypass scale
+    "enc.0.0.norm.log_scale",               # zipformer layer norm log scale
+    "enc.0.0.conv1.dw.chunkwise_conv_scale",# zipformer chunkwise conv scale (3-D)
+    "enc.2.0.conv.wmean.weights",           # zapformer conv weighted-mean vector
+    "enc.0.0.sa.wmean.weights",             # zapformer attention weighted-mean vector
+    "enc.0.0.sa.in_norm.eps",               # zapformer attention pre-norm eps
+    "enc.0.0.norm.ballast_frames",          # zapformer causal sequence-norm ballast
+    "enc.0.0.norm.ballast_rms",             # zapformer causal sequence-norm ballast
+    "enc.0.0.norm.offset",                  # zapformer causal sequence-norm offset
+    "enc.0.0.norm.scale",                   # zapformer causal sequence-norm scale
+    "enc.0.residual_scales",                # zapformer stack residual scales
+    "enc.0.input_scale",                    # zapformer stack input scale
+    "enc.out_norm.eps",                     # zapformer output RMSNorm eps
+    "enc.out_norm.scale",                   # zapformer output RMSNorm scale
+    "encoder_embed.out_norm.log_scale",     # tinyasr stem out-norm log scale
+    "decoder.conv.weight",                  # tinyasr predictor conv kernel
+    "decoder.conv2_dw.weight",              # zapformer predictor depthwise conv kernel
+    "decoder.lstm_gate_m.g",                # zipformer LSTM gate scalar
+    "decoder.conv2_gate.g",                 # zapformer conv2 gate scalar
 ]
 
 # Conv bucket: 2D / depthwise / 1x1 pointwise conv kernels. The loader has no
@@ -136,6 +163,18 @@ CONV = [
     "vad.proj.weight",                      # parakeet-ultra VAD head 1x1 conv
     "vad.ctx.weight",                       # parakeet-ultra VAD head k=5 conv
     "diar.upsample.conv.weight",            # nemotron3_diar subpixel Conv1d (k=3)
+]
+# TinyASR conv kernels are pinned F32 by the arch-scoped policy.cpp rule
+# (preset.conv is F32 in every preset), so reference_dtype_for has a
+# tinyasr-specific F32 rule for them too (it must not downcast to F16 at
+# BF16). Keep these out of CONV above; see test_tinyasr_conv_is_f32.
+TINYASR_CONV = [
+    "encoder_embed.conv.4.weight",                   # zipformer stem conv
+    "encoder_embed.convnext.depthwise_conv.weight",  # stem depthwise conv
+    "encoder_embed.convnext.pointwise_conv1.weight", # stem pointwise conv
+    "enc.0.0.conv1.dw.causal_conv.weight",           # zipformer causal dw conv
+    "enc.0.0.conv2.dw.chunkwise_conv.weight",        # zipformer chunkwise dw conv
+    "enc.2.0.conv.dw.weight",                        # zapformer conv-module dw conv
 ]
 
 # Linear / Embed: ggml_mul_mat operands and the decoder token embedding.
@@ -176,6 +215,26 @@ LINEAR = [
     "dec.blocks.0.ffn.up_proj.weight",      # cohere_v2 decoder SwiGLU up
     "dec.blocks.0.cross_attn.out.weight",   # cohere_v2 cross-attention output
     "enc_dec_proj.weight",                  # cohere_v2 encoder bridge
+    # TinyASR Linear operands (including Zapformer dense conv-module
+    # in/out projections and PyTorch's "_l0" LSTM matrices).
+    "encoder_embed.out.weight",             # tinyasr stem projection
+    "enc.0.0.attn.in_proj.weight",          # zipformer attention weights projection
+    "enc.0.0.attn.linear_pos.weight",       # zipformer positional linear (both arch / linear bucket)
+    "enc.0.0.conv1.in_proj.weight",         # zipformer conv-module dense projection
+    "enc.2.0.conv.in_proj.weight",          # zapformer dense conv-module projection
+    "enc.2.0.conv.out_proj.weight",         # zapformer dense conv-module projection
+    "enc.0.0.sa.qkp_in_proj.weight",        # zapformer attention q/k/p projection
+    "enc.0.0.sa.vg_in_proj.weight",         # zapformer attention v/g projection
+    "enc.0.0.sa.out_proj.weight",           # zapformer attention output projection
+    "enc.0.0.ff1.in_proj.weight",           # zapformer/zipformer FFN projection
+    "decoder.embedding.weight",             # tinyasr tied decoder embedding
+    "decoder.lstm.weight_ih_l0",            # zipformer LSTM input matrix (not ".weight")
+    "decoder.lstm.weight_hh_l0",            # zipformer LSTM recurrent matrix
+    "decoder.lstm_proj.weight",             # zipformer LSTM projection
+    "decoder.conv2_in.weight",              # zapformer conv2 input projection
+    "decoder.conv2_out.weight",             # zapformer conv2 output projection
+    "joiner.output_linear.weight",          # tinyasr joiner output projection
+    "joiner.duration_linear.weight",        # tinyasr TDT duration projection
 ]
 
 # KNOWN DRIFT — policy.cpp::classify_tensor places these in the Norm (F32) or
@@ -234,9 +293,18 @@ def test_f32_reference_is_all_f32() -> None:
     """The safety net the F32-reference families rely on: at F32 reference,
     every tensor — whatever its bucket — is stored F32. This is what makes the
     KNOWN_DRIFT names safe for sensevoice / canary / moonshine-streaming."""
-    for name in NORM + CONV + LINEAR + KNOWN_DRIFT:
+    for name in NORM + CONV + TINYASR_CONV + LINEAR + KNOWN_DRIFT:
         got = reference_dtype_for(name, T.F32)
         assert got == T.F32, f"{name}: F32 reference must stay F32, got {got.name}"
+
+
+def test_tinyasr_conv_is_f32_at_bf16() -> None:
+    """TinyASR arch-scoped policy keeps conv kernels F32 (preset.conv is F32
+    in every preset); the converter helper mirrors that instead of the generic
+    BF16 reference F16 conv downcast."""
+    for name in TINYASR_CONV:
+        assert reference_dtype_for(name, T.BF16) == T.F32, f"{name}: tinyasr conv must be F32"
+        assert reference_dtype_for(name, T.F16) == T.F32, f"{name}: tinyasr conv must be F32"
 
 
 def test_norm_bucket_is_f32_at_bf16() -> None:
@@ -280,6 +348,7 @@ _TESTS = [
     test_f32_reference_is_all_f32,
     test_norm_bucket_is_f32_at_bf16,
     test_conv_bucket_downcasts_to_f16_at_bf16,
+    test_tinyasr_conv_is_f32_at_bf16,
     test_linear_keeps_reference_dtype,
     test_known_drift_is_pinned,
 ]
