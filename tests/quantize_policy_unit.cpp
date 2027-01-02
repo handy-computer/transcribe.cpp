@@ -38,8 +38,23 @@ int main() {
     };
 
     const Table f32_tables[] = {
-        { "enc.embed.weight",  560 }, // sensevoice prefix-token table
-        { "lang.embed.weight", 128 }, // gigaam multilingual language slots
+        { "enc.embed.weight",                                  560 }, // sensevoice prefix-token table
+        { "lang.embed.weight",                                 128 }, // gigaam multilingual language slots
+        // tinyasr zapformer: transposed rel_pos, host-read means/scalars, lang table
+        { "encoder.0.layer.0.self_attn.rel_pos.weight",        128 },
+        { "encoder.0.layer.0.self_attn.weighted_mean.weights", 256 },
+        { "encoder.0.layer.0.norm.scale",                      1   },
+        { "encoder.0.layer.0.norm.eps",                        1   },
+        { "encoder.0.layer.0.norm.offset",                     1   },
+        { "encoder.0.layer.0.norm.ballast_rms",                1   },
+        { "encoder.0.layer.0.norm.ballast_frames",             1   },
+        { "encoder.out_norm.scale",                            1   },
+        { "encoder.out_norm.eps",                              1   },
+        { "encoder.0.layer.0.self_attn.in_norm.scale",         1   },
+        { "encoder.0.layer.0.self_attn.in_norm.eps",           1   },
+        { "encoder.0.residual_scales",                         5   },
+        { "encoder.0.input_scale",                             1   },
+        { "lang_dec.weight",                                   512 },
     };
 
     // Linear operands of the GigaAM Multilingual-v2 conditioning path.
@@ -61,6 +76,20 @@ int main() {
             const ggml_type type = resolve_target_type(p, t.name, t.ne0);
             expect(t.ne0 % ggml_blck_size(type) == 0, p.name, t.name, "block size does not divide ne0");
         }
+    }
+
+    // Conformer relative-position projection is an ordinary mul_mat operand
+    // in Parakeet/Canary/Cohere/Sortformer; a TinyASR-only name match must not
+    // pull it into Norm and leave a d_model^2 matrix unquantized.
+    const Table conformer_linear[] = {
+        { "enc.blocks.0.attn.linear_pos.weight", 512 },
+        { "enc.blocks.0.attn.linear_pos.weight", 384 },
+    };
+    const auto * q4 = transcribe::quantize::find_preset("Q4_K_M");
+    for (const auto & t : conformer_linear) {
+        const ggml_type type = resolve_target_type(*q4, t.name, t.ne0);
+        expect(type != GGML_TYPE_F32 && type != GGML_TYPE_F16, q4->name, t.name, "expected a quantized type");
+        expect(t.ne0 % ggml_blck_size(type) == 0, q4->name, t.name, "block size does not divide ne0");
     }
 
     if (g_failures != 0) {

@@ -190,6 +190,18 @@ Cohere Transcribe 2 (`cohere_v2`) has two family-scoped rules:
   so a future family that reuses the `down_proj` spelling is not bumped
   by accident.
 
+TinyASR has its own scoped overrides:
+
+- **Host-read and transposed constants stay F32.** Bypass and chunkwise
+  scales, norm/out_norm/ballast/input/residual scalars, weighted-mean weights, the
+  language embedding/table, decoder gates and the relative-position
+  projections route into `Norm`. The Zipformer projection is matched as
+  `*.self_attn_weights.linear_pos.weight` so conformer
+  `*.attn.linear_pos.weight` operands stay in `Linear`.
+- **Conv kernels stay Conv.** The ConvNeXt depthwise kernel and the Zipformer
+  causal/chunkwise/depthwise kernels are not block-quantizable.
+- **Decoder embedding and joiner head take the `Embed` bump.**
+
 Small auxiliary tensors a loader reads through an F32-only `GET_F32`
 slot (sinusoidal/positional tables, learned frontend scalars, RoPE-style
 inverse-frequency tables) route into the `Norm` bucket so every preset

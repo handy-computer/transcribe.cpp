@@ -1,0 +1,114 @@
+{
+  "_comment": [
+    "TinyASR Zipformer2 TDT per-tensor tolerances for compare_tensors.py.",
+    "",
+    "CORRECTNESS REGIME",
+    "- Reference: dkaraush/tinyasr @ c2e03f26442ab2e4b9e14c3919a85eede2f86d84,",
+    "  author Rust runtime running the original FP32 checkpoint tensors in a TZF3",
+    "  container on the whole clip (no VAD/sentence splitting), beam=4.",
+    "  Dumper: scripts/dump_reference_tinyasr_author.py.",
+    "- C++: ggml CPU f32 compute, weights stored as F32 in GGUF",
+    "  (tinyasr-en-es-it-pt-F32.gguf).",
+    "- Backend / threading: --backend cpu --threads 1.",
+    "- Frontend: production C++ Povey fbank (not injected); reference author Fbank.",
+    "",
+    "ENTRY SOURCING",
+    "- Finalized from the Stage 2 provisional magnitude-aware budget",
+    "  (1e-4 * p99_abs for max, 1e-5 * rms for mean, 1e-6 floor) using the",
+    "  recipe finalized = max(1.5 * observed C++ drift, provisional budget, 1e-6).",
+    "",
+    "DRIFT SOURCES (named)",
+    "- Frontend: the lhotse fbank path reproduces the author Fbank bit-for-bit",
+    "  (f64 tables rounded to f32, f32 256-point FFT, no FMA contraction);",
+    "  enc.mel.in drift is 0.0 on samples/jfk.wav. Its tolerance is a small",
+    "  cross-platform rounding guard, not a fitted drift budget.",
+    "- Accumulation order through six Zipformer stacks: stage outputs drift a few",
+    "  e-3 max; enc.out and enc.projected amplify through the final 512-wide",
+    "  projection (observed enc.projected max 2.63e-2, mean 1.51e-3).",
+    "- Transcript is exact on samples/jfk.wav.",
+    "",
+    "WIDENED VS STAGE 2 PROVISIONAL",
+    "- enc.mel.in: observed max 0.000e+00 mean 0.000e+00, final max 1.000e-05 mean 1.000e-06 (cross-platform rounding guard)",
+    "- enc.out: observed max 6.531e-03 mean 3.465e-04, final max 9.796e-03 mean 5.198e-04 (widened vs provisional: max 243.8x, mean 421.8x)",
+    "- enc.projected: observed max 2.633e-02 mean 1.506e-03, final max 3.950e-02 mean 2.259e-03 (widened vs provisional: max 191.8x, mean 325.0x)",
+    "- enc.stage.0.out: observed max 3.329e-03 mean 2.957e-04, final max 4.994e-03 mean 4.436e-04 (widened vs provisional: max 72.3x, mean 192.3x)",
+    "- enc.stage.1.out: observed max 4.315e-03 mean 3.218e-04, final max 6.473e-03 mean 4.828e-04 (widened vs provisional: max 96.3x, mean 241.5x)",
+    "- enc.stage.2.out: observed max 4.558e-03 mean 4.324e-04, final max 6.837e-03 mean 6.485e-04 (widened vs provisional: max 116.7x, mean 369.1x)",
+    "- enc.stage.3.out: observed max 3.461e-03 mean 2.379e-04, final max 5.192e-03 mean 3.568e-04 (widened vs provisional: max 108.8x, mean 259.3x)",
+    "- enc.stage.4.out: observed max 2.856e-03 mean 3.330e-04, final max 4.284e-03 mean 4.994e-04 (widened vs provisional: max 104.7x, mean 365.4x)",
+    "- enc.stage.5.out: observed max 6.531e-03 mean 5.658e-04, final max 9.796e-03 mean 8.487e-04 (widened vs provisional: max 215.0x, mean 511.8x)",
+    "- enc.subsample.out: observed max 6.831e-05 mean 8.910e-06, final max 1.025e-04 mean 1.337e-05 (widened vs provisional: max 1.9x, mean 7.6x)",
+    "",
+    "Sign-off: reviewed and accepted (2026-12-31); drift mechanisms named above."
+  ],
+  "enc.mel.in": {
+    "max_abs": 1e-05,
+    "mean_abs": 1e-06,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.out": {
+    "max_abs": 0.009796297643333673,
+    "mean_abs": 0.0005197694546220423,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.projected": {
+    "max_abs": 0.0395016074180603,
+    "mean_abs": 0.0022590912244685028,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.stage.0.out": {
+    "max_abs": 0.004993792623281479,
+    "mean_abs": 0.00044356806055002244,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.stage.1.out": {
+    "max_abs": 0.006472975015640259,
+    "mean_abs": 0.0004827600317446493,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.stage.2.out": {
+    "max_abs": 0.006836660206317902,
+    "mean_abs": 0.0006485377259486574,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.stage.3.out": {
+    "max_abs": 0.005191873759031296,
+    "mean_abs": 0.00035680008637320123,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.stage.4.out": {
+    "max_abs": 0.004283621907234192,
+    "mean_abs": 0.0004994262353198333,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.stage.5.out": {
+    "max_abs": 0.009796297643333673,
+    "mean_abs": 0.00084865540736029,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  },
+  "enc.subsample.out": {
+    "max_abs": 0.00010246038436889648,
+    "mean_abs": 1.3365486005906074e-05,
+    "_seen_in": [
+      "tinyasr-en-es-it-pt"
+    ]
+  }
+}

@@ -346,6 +346,9 @@ int main() {
              "arch_silero_vad.gguf",
              "arch_smart_turn.gguf",
              "arch_sava.gguf",
+             "arch_tinyasr.gguf",
+             "arch_tinyasr_zapformer.gguf",
+             "arch_tinyasr_zapformer_q8.gguf",
          }) {
         check_model(fixture(file), file);
     }

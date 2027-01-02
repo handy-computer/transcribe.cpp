@@ -86,6 +86,7 @@ returns `TRANSCRIBE_OK` with an empty result (0 frames, no speaker rows), matchi
 | Families | Limit source | Behavior |
 | --- | --- | --- |
 | qwen3_asr, canary_qwen, funasr_nano, granite, granite_nar, voxtral, moss, cohere, canary, moonshine_streaming | decoder context window (`dec_max_position_embeddings` / `dec_max_seq`), or an encoder-side positional table (`enc_pos_emb_max_len` for cohere/canary; the adapter `pos_emb` table, 4096 frames = 81.9 s, for moonshine_streaming) — all from GGUF | KV cache grows to fit, clamped to the model's true max. Over-length input is **rejected before the decode** (or before the encoder, where the encoder table is the binding limit) with `TRANSCRIBE_ERR_INPUT_TOO_LONG`. A moonshine_streaming *stream* that reaches its cap is truncated instead (see "Streaming is the exception"). |
+| tinyasr | fixed 30 s limit in the family code (`kMaxAudioMs`), because encoder attention grows quadratically with length; reported as `max_audio_ms` | No KV cache. Over-length offline input is **rejected before the frontend runs** with `TRANSCRIBE_ERR_INPUT_TOO_LONG`; split longer audio at a quiet point. Streaming accepts any length with bounded memory: each layer carries cached left context from chunk to chunk. The full-context finalize pass runs only up to 30 s; longer streams keep the live greedy transcript. |
 
 A clip's sample count deterministically fixes its decoder prefill size or
 encoder frame count, so the library checks the relevant bound before running

@@ -142,6 +142,12 @@ add_library(transcribe
     arch/gigaam/encoder.cpp
     arch/gigaam/decoder.cpp
     arch/gigaam/mel.cpp
+    arch/tinyasr/model.cpp
+    arch/tinyasr/capabilities.cpp
+    arch/tinyasr/weights.cpp
+    arch/tinyasr/encoder.cpp
+    arch/tinyasr/zapformer.cpp
+    arch/tinyasr/decoder.cpp
     arch/granite/model.cpp
     arch/granite/diarize.cpp
     arch/granite/capabilities.cpp
@@ -363,4 +369,7 @@ transcribe_apply_warnings(transcribe)
 # `#pragma clang fp contract(off)`; GCC needs the flag.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(arch/nemotron3_diar/stream.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    # The lhotse fbank path reproduces the author TinyASR Fbank's f32 FFT and
+    # mel accumulation; keep separate multiplies/adds unfused to match it.
+    set_source_files_properties(transcribe-kaldi-fbank.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()

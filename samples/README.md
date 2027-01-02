@@ -66,6 +66,17 @@ split, licensed **CC-BY-4.0**.
 | `fleurs-ru.wav` | 7.92 s | `ru_ru` | 1917 |
 | `fleurs-id.wav` | 8.58 s | `id_id` | 1909 |
 
+## TinyASR Zapformer fixture (FLEURS)
+
+`fleurs-am.wav` backs the Zapformer golden manifest
+(`tests/golden/tinyasr/tinyasr-am.manifest.json`). Source:
+[google/fleurs](https://huggingface.co/datasets/google/fleurs), test split,
+licensed **CC-BY-4.0**.
+
+| file | duration | config | FLEURS utterance id |
+| --- | ---: | --- | --- |
+| `fleurs-am.wav` | 5.46 s | `am_et` | 5308716450914909103 |
+
 ## Turn detection clips (Smart Turn v3.2 test set)
 
 Fixtures for the smart_turn (TURN) family's golden manifest

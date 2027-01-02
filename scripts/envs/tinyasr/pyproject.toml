@@ -1,0 +1,12 @@
+[project]
+name = "transcribe-tinyasr-env"
+version = "0.1.0"
+description = "Python env for TinyASR reference dumps and conversion"
+requires-python = ">=3.11"
+dependencies = [
+    "gguf>=0.10",
+    "huggingface-hub>=0.30",
+    "numpy>=1.26",
+    "safetensors>=0.4",
+    "soundfile>=0.12",
+]

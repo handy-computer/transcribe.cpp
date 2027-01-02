@@ -1,0 +1,337 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "tinyasr",
+  "hf_repo": "TelegramMessenger/TinyASR",
+  "hf_revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-es-it-pt/config.json",
+      "status": "found",
+      "detail": "TZF3 pack config. The repo has no root config.json; each pack carries its own config under checkpoints/float32/<pack>/config.json. This variant is architecture=zipformer with runtime_config: shared=32, lang_size=1024, n_langs=4, vocab=4128, pos_dim=48, decoder_dim=512, joiner_dim=512, context=2, blank=0, left_context=128, chunk=16, six encoder stacks. text_config lists lang.0..lang.3 = en, es, it, pt."
+    },
+    "preprocessor": {
+      "kind": "reference_code",
+      "path": "audio.cpp zipformer_fbank / dkaraush/tinyasr fbank; ported to the lhotse mode of src/transcribe-kaldi-fbank.cpp",
+      "status": "manual",
+      "detail": "No preprocessor_config.json in the repo. Frontend facts were read from the author/audio.cpp fbank implementation: 16 kHz mono, 80-bin Povey mel filterbank (20..7600 Hz, 1127*ln(1+hz/700)), Kaldi snip_edges=false reflect-padded framing at hop 160/window 400, per-frame window mean removal, 0.97 pre-emphasis, Povey window (hann^0.85), 512-point FFT, natural log with FLT_EPSILON floor, no dither."
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "tokenizer_config.json",
+      "status": "missing",
+      "detail": "Not present; TinyASR uses SentencePiece BPE tokenizer.model files per language plus a prebuilt tokens.json token-id table."
+    },
+    "tokenizer_model": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-es-it-pt/tokens.json",
+      "status": "found",
+      "detail": "4128-entry token-id table: 32 shared tokens followed by one 1024-token block per language (en, es, it, pt). IDs 0/1/2/3 are <blk>, <sos/eos>, <unk>, ▁; entries include per-language <dup:...> copies. Source SentencePiece BPE models are under tokenizer/<lang>/tokenizer.model and tokenizer/own.json."
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "missing",
+      "detail": "Not present; tokens.json is the canonical ID list."
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "generation_config.json",
+      "status": "missing",
+      "detail": "Offline TDT greedy/beam decoding; no HF generation_config."
+    },
+    "model_weights": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-es-it-pt/model.safetensors",
+      "status": "found",
+      "detail": "263,823,856 bytes, 790 F32 tensors, precision=float32, weight_origin=original. manifest.json records sha256 d1e1800a1db4a6ea9c4d1f019bc933efa05076c44087b348a7c77e1a2bc85532. The shipped runtime pack models/en-es-it-pt.tzf.gz is 32,201,841 bytes, architecture zipformer, runtime_sha256 7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20, and is INT4 QAT rather than the FP32 reference checkpoint. Optional eou_head.dequantized.safetensors is not part of the ASR pack."
+    },
+    "safetensors_metadata": {
+      "kind": "hf_file",
+      "path": "checkpoints/float32/en-es-it-pt/model.safetensors header",
+      "status": "found",
+      "detail": "Header metadata: format=pt, precision=float32, weight_origin=original; dtype distribution F32=790."
+    },
+    "model_card": {
+      "kind": "hf_api",
+      "path": "https://huggingface.co/TelegramMessenger/TinyASR",
+      "status": "found",
+      "detail": "Card lists 75 languages, 38 INT4 QAT ASR packs (Zipformer/Zapformer), FP32 checkpoints, streaming first pass plus full-context second pass, punctuation/casing, word timestamps, built-in Silero VAD, optional tinypar/tinylid, and FLEURS/Common Voice 17 benchmark tables. License tag: apache-2.0."
+    },
+    "reference_modeling_code": {
+      "kind": "reference_code",
+      "path": "https://github.com/dkaraush/tinyasr and TelegramMessenger/TinyASR train/",
+      "status": "found",
+      "detail": "Author Rust/C API/WASM runtime and checkpoints/train Python model definitions (zipformer_v9a, zapformer_v10, export_tzf*.py). audio.cpp (0xShug0/audio.cpp, Apache-2.0) is a separate implementation used as the C++ port reference, not the canonical author runtime."
+    }
+  },
+  "variants": [
+    {
+      "name": "tinyasr-en-es-it-pt",
+      "memory_gb": null,
+      "files": [
+        "models/en-es-it-pt.tzf.gz",
+        "checkpoints/float32/en-es-it-pt/config.json",
+        "checkpoints/float32/en-es-it-pt/tokens.json",
+        "checkpoints/float32/en-es-it-pt/model.safetensors",
+        "checkpoints/float32/en-es-it-pt/tokenizer/en/tokenizer.model",
+        "checkpoints/float32/en-es-it-pt/tokenizer/es/tokenizer.model",
+        "checkpoints/float32/en-es-it-pt/tokenizer/it/tokenizer.model",
+        "checkpoints/float32/en-es-it-pt/tokenizer/pt/tokenizer.model",
+        "checkpoints/float32/en-es-it-pt/tokenizer/own.json",
+        "checkpoints/manifest.json"
+      ]
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "encoder-transducer"
+    ],
+    "key_fields": {
+      "format": "TZF3",
+      "architecture": "zipformer",
+      "runtime_config.shared": 32,
+      "runtime_config.lang_size": 1024,
+      "runtime_config.n_langs": 4,
+      "runtime_config.vocab": 4128,
+      "runtime_config.pos_dim": 48,
+      "runtime_config.decoder_dim": 512,
+      "runtime_config.joiner_dim": 512,
+      "runtime_config.context": 2,
+      "runtime_config.blank": 0,
+      "runtime_config.left_context": 128,
+      "runtime_config.chunk": 16,
+      "runtime_config.n_stacks": 6,
+      "runtime_config.num_encoder_layers": [
+        2,
+        2,
+        3,
+        3,
+        3,
+        2
+      ],
+      "runtime_config.downsampling_factor": [
+        1,
+        2,
+        4,
+        8,
+        4,
+        2
+      ],
+      "runtime_config.feedforward_dim": [
+        512,
+        768,
+        1024,
+        1536,
+        1024,
+        768
+      ],
+      "runtime_config.num_heads": [
+        4,
+        4,
+        4,
+        8,
+        4,
+        4
+      ],
+      "runtime_config.encoder_dim": [
+        192,
+        256,
+        384,
+        512,
+        384,
+        256
+      ],
+      "runtime_config.query_head_dim": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "runtime_config.value_head_dim": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "runtime_config.pos_head_dim": [
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "runtime_config.cnn_module_kernel": [
+        31,
+        31,
+        15,
+        15,
+        15,
+        31
+      ],
+      "text_config.languages": [
+        "en",
+        "es",
+        "it",
+        "pt"
+      ]
+    },
+    "varying_across_variants": [
+      "architecture",
+      "runtime_config",
+      "text_config",
+      "vocab",
+      "num_encoder_layers",
+      "encoder_dim",
+      "num_heads",
+      "downsampling_factor",
+      "tokenizer"
+    ]
+  },
+  "dtype": {
+    "expected": "float32",
+    "source": "manual",
+    "evidence": "checkpoints/float32/en-es-it-pt/model.safetensors is the original FP32 training/master checkpoint (790 F32 tensors, header precision=float32, weight_origin=original); checkpoints/README.md documents FP32 checkpoints for all 40 models. The shipped models/en-es-it-pt.tzf.gz is a separate INT4 QAT runtime artifact and belongs to quantized presets, not the reference-dtype GGUF.",
+    "details": {
+      "config_declared": null,
+      "header_distribution": {
+        "F32": 790
+      }
+    },
+    "expected_f32_tensors": []
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "povey",
+    "normalization": "none",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "center": false,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": "htk"
+  },
+  "tokenizer": {
+    "type": "sentencepiece",
+    "vocab_size": 4128,
+    "special_tokens": {
+      "blank": 0,
+      "bos": 1,
+      "eos": 1,
+      "unk": 2
+    },
+    "has_language_tokens": false,
+    "vocab_sha256": "cc4e4f55f92782678576ee99898a2fe25e55600481f00598aa5e147254223d37"
+  },
+  "capabilities": {
+    "languages": [
+      "en",
+      "es",
+      "it",
+      "pt"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [
+      "token",
+      "word"
+    ],
+    "streaming": true,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "FLEURS",
+      "language": "en",
+      "metric": "wer",
+      "score": 7.8,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column; CER 3.4 in the same row."
+    },
+    {
+      "dataset": "FLEURS",
+      "language": "es",
+      "metric": "wer",
+      "score": 5.7,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column; CER 2.0 in the same row."
+    },
+    {
+      "dataset": "FLEURS",
+      "language": "it",
+      "metric": "wer",
+      "score": 4.9,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column; CER 1.3 in the same row."
+    },
+    {
+      "dataset": "FLEURS",
+      "language": "pt",
+      "metric": "wer",
+      "score": 6.5,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column; CER 2.2 in the same row."
+    },
+    {
+      "dataset": "Common Voice 17",
+      "language": "en",
+      "metric": "wer",
+      "score": 13.5,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column."
+    },
+    {
+      "dataset": "Common Voice 17",
+      "language": "es",
+      "metric": "wer",
+      "score": 8.9,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column."
+    },
+    {
+      "dataset": "Common Voice 17",
+      "language": "it",
+      "metric": "wer",
+      "score": 7.5,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column."
+    },
+    {
+      "dataset": "Common Voice 17",
+      "language": "pt",
+      "metric": "wer",
+      "score": 9.1,
+      "score_unit": "percent",
+      "source": "https://huggingface.co/TelegramMessenger/TinyASR model card",
+      "notes": "tinyasr column."
+    }
+  ],
+  "reference_framework": "author_repo_tinyasr",
+  "reference_rationale": "The author Rust/C API library (dkaraush/tinyasr) is the canonical inference implementation, and the HF repo ships the matching FP32 checkpoints, per-pack config.json/tokens.json, SentencePiece tokenizers, and train/ Python model definitions. audio.cpp is only a third-party reimplementation used as the initial C++ port reference, so it cannot be the oracle. Stage 2 will choose the smallest runnable author-side path for tensor dumps and transcripts from those pinned artifacts.",
+  "architecture_pattern": "encoder-transducer",
+  "known_risks": [
+    "Two encoder architectures share one family: older packs such as en-es-it-pt use a Zipformer2 encoder (config.architecture=zipformer); newer packs use Zapformer with a different conv/attention/predictor graph. The C++ handler must branch per pack and each branch needs its own golden manifests.",
+    "Frontend is a custom Kaldi-style 80-bin fbank: snip_edges=false reflect-padded 400-sample frames at 160 hop, per-window mean removal, 0.97 pre-emphasis, Povey window (hann^0.85), 512-point FFT, triangular mel filters at 20..7600 Hz using 1127*ln(1+hz/700), and natural log with FLT_EPSILON floor.",
+    "The vocabulary is a shared 32-token prefix followed by one 1024-token SentencePiece/BPE block per language: vocab = shared + n_langs * lang_size (4128 for en/es/it/pt). Token IDs depend on the selected language block, tokens.json contains duplicate <dup:...> entries, and there are no Whisper-style language-task tokens; language is a separate decoder embedding/lookup selected by the caller.",
+    "Offline and streaming are implemented: offline runs cap at 30 s because encoder attention is quadratic; streaming encodes chunk by chunk with cached left context for live updates and finalizes with a full-context beam-4 pass up to 30 s (longer streams keep the streaming hypothesis). Optional EOU head, tinypar paragraphs, Silero VAD, and tinylid LID are separate pipelines not implemented here.",
+    "Weights are published both as INT4 QAT .tzf.gz runtime packs (32,201,841 bytes for en-es-it-pt) and FP32 checkpoints (263,823,856 bytes, 790 F32 tensors). Conversion must reproduce the QAT/dequantization layout (train/export_tzf_zapformer.py, train/support/export_tzf2.py) or convert from the FP32 checkpoint and keep both paths byte-consistent.",
+    "TDT decoding has optional branches (duration head, LSTM predictor, language decoder embedding, Zapformer conv2 predictor) that exist only in some packs; defaults and tensor presence must be handled per variant.",
+    "Word timestamps are derived from predicted token durations at a 40 ms encoder frame stride; punctuation and casing come from the tokenizer/vocab rather than an external normalizer. Auto has no language detector (en-es-it-pt defaults to its first language); region tags map to the base language.",
+    "License provenance was checked at the primary sources: dkaraush/tinyasr's LICENSE and README declare Apache-2.0 for the code and distributed models, and the TelegramMessenger/TinyASR model card tags apache-2.0 for the FP32 checkpoints and INT4 packs. A comment in upstream issue handy-computer/transcribe.cpp#345 claimed GPL-3.0-or-later for distributed converted weights; maintainers should confirm that conflict before canonical publication, but the primary-source license is Apache-2.0."
+  ],
+  "intake_gaps": []
+}

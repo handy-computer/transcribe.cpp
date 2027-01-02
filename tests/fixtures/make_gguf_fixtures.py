@@ -120,6 +120,7 @@ a local `cmake --build build --target fixtures` regenerates the files.
 from __future__ import annotations
 
 import math
+import json
 import struct
 import sys
 from pathlib import Path
@@ -2482,6 +2483,335 @@ def _cohere_v2_gguf() -> bytes:
     return _build_full_gguf(GGUF_MAGIC, _cohere_v2_kv(), tensors)
 
 
+
+
+# ---------------------------------------------------------------------------
+# TinyASR (audio.cpp GGUF) minimal Zipformer2 TDT fixture
+# ---------------------------------------------------------------------------
+#
+# Every tensor name/shape required by validate_tinyasr_tensors at toy scale:
+# one encoder stack, one layer, encoder_dim=4, decoder_dim=128 (the loader
+# requires a multiple of 128), joiner_dim=4, vocab 5 = shared 4 + 1x1.
+# The loader reads config.json / tokens.json from the embedded files KV.
+
+TINYASR_CFG = {
+    "model_type": "tinyasr_zipformer2_tdt",
+    "languages": ["en"],
+    "vocab_size": 5,
+    "shared_tokens": 4,
+    "tokens_per_language": 1,
+    "blank_id": 0,
+    "context_size": 2,
+    "decoder_dim": 128,
+    "joiner_dim": 4,
+    "pos_dim": 2,
+    "num_encoder_layers": [1],
+    "downsampling_factors": [1],
+    "encoder_dims": [4],
+    "num_heads": [1],
+    "query_head_dims": [1],
+    "value_head_dims": [1],
+    "pos_head_dims": [1],
+    "cnn_module_kernels": [3],
+}
+TINYASR_TOKENS = ["<blk>", "<sos/eos>", "<unk>", "\u2581", "a"]
+
+
+def _tinyasr_toy_values(name: str, ne: list[int]) -> list[float]:
+    """Deterministic non-zero toy weights.
+
+    The encoder stacks need lively weights: with tiny ones the layers barely
+    react to their input, and the streaming golden in tinyasr_smoke.cpp could
+    not tell a lost cache from rounding noise. The norms need positive scales.
+    """
+    n_elem = 1
+    for dim in ne:
+        n_elem *= dim
+    small = name.endswith((".log_scale", ".ballast_frames", ".offset", ".eps"))
+    if name.startswith("encoder.") and (small or name.endswith((".scale", "_scale", ".residual_scales", ".ballast_rms"))
+                                        and not name.endswith((".bypass_scale", ".chunkwise_conv_scale"))):
+        return [0.1 if small else 1.0] * n_elem
+    if name.startswith(("encoder.", "joiner.encoder_proj")) or ".convnext." in name:
+        rng = _random.Random(f"8{name}")  # seed picked so that every cache matters
+        limit = 2.0 / math.sqrt(ne[0]) if name.endswith("weight") else 0.5
+        return [rng.uniform(-limit, limit) for _ in range(n_elem)]
+    index = sum(name.encode("utf-8"))
+    return [((i * 37 + index * 11) % 19 - 9) * 0.01 for i in range(n_elem)]
+
+
+def _tinyasr_tensor_descriptors(kernel: int = 3) -> list[tuple[str, list[int]]]:
+    d = 4
+    out: list[tuple[str, list[int]]] = [
+        ("encoder_embed.conv.0.weight", [3, 3, 1, 8]),
+        ("encoder_embed.conv.0.bias", [8]),
+        ("encoder_embed.conv.4.weight", [3, 3, 8, 32]),
+        ("encoder_embed.conv.4.bias", [32]),
+        ("encoder_embed.conv.7.weight", [3, 3, 32, 128]),
+        ("encoder_embed.conv.7.bias", [128]),
+        ("encoder_embed.convnext.depthwise_conv.weight", [7, 7, 1, 128]),
+        ("encoder_embed.convnext.depthwise_conv.bias", [128]),
+        ("encoder_embed.convnext.pointwise_conv1.weight", [128, 384]),
+        ("encoder_embed.convnext.pointwise_conv1.bias", [384]),
+        ("encoder_embed.convnext.pointwise_conv2.weight", [384, 128]),
+        ("encoder_embed.convnext.pointwise_conv2.bias", [128]),
+        ("encoder_embed.out.weight", [2432, d]),
+        ("encoder_embed.out.bias", [d]),
+        ("encoder_embed.out_norm.bias", [d]),
+        ("encoder_embed.out_norm.log_scale", [1]),
+        ("lang_embed.weight", [d, 1]),
+    ]
+    p = "encoder.0.layer.0"
+    out += [
+        (f"{p}.bypass.bypass_scale", [d]),
+        (f"{p}.bypass_mid.bypass_scale", [d]),
+        (f"{p}.self_attn_weights.in_proj.weight", [d, 3]),
+        (f"{p}.self_attn_weights.in_proj.bias", [3]),
+        (f"{p}.self_attn_weights.linear_pos.weight", [2, 1]),
+    ]
+    for which in ("1", "2"):
+        out += [
+            (f"{p}.self_attn{which}.in_proj.weight", [d, 1]),
+            (f"{p}.self_attn{which}.in_proj.bias", [1]),
+            (f"{p}.self_attn{which}.out_proj.weight", [1, d]),
+            (f"{p}.self_attn{which}.out_proj.bias", [d]),
+        ]
+    for which in ("1", "2", "3"):
+        out += [
+            (f"{p}.feed_forward{which}.in_proj.weight", [d, 8]),
+            (f"{p}.feed_forward{which}.in_proj.bias", [8]),
+            (f"{p}.feed_forward{which}.out_proj.weight", [8, d]),
+            (f"{p}.feed_forward{which}.out_proj.bias", [d]),
+        ]
+    out += [
+        (f"{p}.nonlin_attention.in_proj.weight", [d, 12]),
+        (f"{p}.nonlin_attention.in_proj.bias", [12]),
+        (f"{p}.nonlin_attention.out_proj.weight", [d, d]),
+        (f"{p}.nonlin_attention.out_proj.bias", [d]),
+    ]
+    for which in ("1", "2"):
+        c = f"{p}.conv_module{which}"
+        out += [
+            (f"{c}.in_proj.weight", [d, 2 * d]),
+            (f"{c}.in_proj.bias", [2 * d]),
+            (f"{c}.causal_conv.weight", [kernel // 2 + 1, 1, d]),
+            (f"{c}.causal_conv.bias", [d]),
+            (f"{c}.chunkwise_conv.weight", [kernel, 1, d]),
+            (f"{c}.chunkwise_conv.bias", [d]),
+            (f"{c}.chunkwise_conv_scale", [kernel, d, 2]),
+            (f"{c}.out_proj.weight", [d, d]),
+            (f"{c}.out_proj.bias", [d]),
+        ]
+    out += [
+        (f"{p}.norm.bias", [d]),
+        (f"{p}.norm.log_scale", [1]),
+        ("encoder.downsample_output.bias", [2]),
+        ("joiner.encoder_proj.weight", [d, 4]),
+        ("joiner.encoder_proj.bias", [4]),
+        ("decoder.embedding.weight", [128, 5]),
+        ("decoder.conv.weight", [2, 4, 128]),
+        ("joiner.decoder_proj.weight", [128, 4]),
+        ("joiner.decoder_proj.bias", [4]),
+        ("joiner.output_linear.weight", [4, 5]),
+        ("joiner.output_linear.bias", [5]),
+    ]
+    return out
+
+
+def _tinyasr_gguf(kernel: int = 3, layers: int = 1, family: str = "tinyasr") -> bytes:
+    cfg = {**TINYASR_CFG, "cnn_module_kernels": [kernel], "num_encoder_layers": [layers]}
+    config_bytes = json.dumps(cfg, separators=(",", ":")).encode("utf-8")
+    tokens_bytes = json.dumps(TINYASR_TOKENS, ensure_ascii=False).encode("utf-8")
+    embedded = config_bytes + tokens_bytes
+    offsets = [0, len(config_bytes), len(embedded)]
+    tensors: list[Tensor] = []
+    for name, ne in _tinyasr_tensor_descriptors(kernel):
+        values = _tinyasr_toy_values(name, ne)
+        tensors.append(Tensor(name, ne, GGML_TYPE_F32, _f32_bytes(values)))
+    return _build_full_gguf(
+        GGUF_MAGIC,
+        [
+            _pack_kv_string("general.architecture", "audiocpp"),
+            _pack_kv_string("general.name", "TinyASR toy"),
+            _pack_kv_string("general.version", "tinyasr-toy"),
+            _pack_kv_string("audiocpp.model_spec.family", family),
+            _pack_kv_bool("stt.capability.translate", False),
+            _pack_kv_bool("stt.capability.lang_detect", False),
+            _pack_kv_bool("stt.capability.streaming", True),
+            _pack_kv_bool("stt.capability.speaker_diarization", False),
+            _pack_kv_array_string("general.languages", ["en"]),
+            _pack_kv_array_string("audiocpp.embedded_files.names", ["config.json", "tokens.json"]),
+            _pack_kv_array_int32("audiocpp.embedded_files.offsets", offsets),
+            _pack_kv_array_uint8("audiocpp.embedded_files.data", embedded),
+        ],
+        tensors,
+    )
+
+TINYASR_ZAP_CFG = {
+    "model_type": "tinyasr_zapformer_tdt",
+    "languages": ["en"],
+    "vocab_size": 5,
+    "shared_tokens": 5,
+    "tokens_per_language": 0,
+    "blank_id": 0,
+    "context_size": 6,
+    "decoder_dim": 128,
+    "joiner_dim": 4,
+    "pos_dim": 0,
+    "zapformer_arch": 1,
+    "output_downsampling_factor": 2,
+    "dec_conv2_k": 4,
+    "first_block_all": 1,
+    "num_encoder_layers": [1, 1],
+    "downsampling_factors": [1, 2],
+    "encoder_dims": [32, 32],
+    "num_heads": [1, 1],
+    "query_head_dims": [8, 8],
+    "value_head_dims": [8, 8],
+    "pos_head_dims": [4, 4],
+    "cnn_module_kernels": [3, 3],
+}
+
+
+def _tinyasr_zap_tensor_descriptors() -> list[tuple[str, list[int]]]:
+    d0, dim, ddim, jdim, ffn = 32, 32, 128, 4, 64
+    qdim, vdim, pdim, heads = 8, 8, 4, 1
+    qkp = heads * (2 * qdim + pdim)
+    vch = heads * vdim
+    out: list[tuple[str, list[int]]] = [
+        ("encoder_embed.conv.0.weight", [3, 3, 1, 16]),
+        ("encoder_embed.conv.0.bias", [16]),
+        ("encoder_embed.conv.3.weight", [3, 3, 16, 64]),
+        ("encoder_embed.conv.3.bias", [64]),
+        ("encoder_embed.conv.5.weight", [3, 3, 64, 128]),
+        ("encoder_embed.conv.5.bias", [128]),
+        ("encoder_embed.convnext.depthwise_conv.weight", [7, 7, 1, 128]),
+        ("encoder_embed.convnext.depthwise_conv.bias", [128]),
+        ("encoder_embed.convnext.pointwise_conv1.weight", [128, 384]),
+        ("encoder_embed.convnext.pointwise_conv1.bias", [384]),
+        ("encoder_embed.convnext.pointwise_conv2.weight", [384, 128]),
+        ("encoder_embed.convnext.pointwise_conv2.bias", [128]),
+        ("encoder_embed.out.weight", [2432, d0]),
+        ("encoder_embed.out.bias", [d0]),
+        ("encoder.out_norm.scale", [1]),
+        ("encoder.out_norm.eps", [1]),
+        ("lang_embed.weight", [d0, 1]),
+    ]
+    for stack, ds in enumerate((1, 2)):
+        sp = f"encoder.{stack}"
+        out += [
+            (f"{sp}.proj.weight", [d0 * ds, dim]),
+            (f"{sp}.proj_t.weight", [dim, d0 * ds]),
+            (f"{sp}.input_scale", [1]),
+            (f"{sp}.residual_scales", [2]),
+        ]
+        p = f"{sp}.layer.0"
+        out += [
+            (f"{p}.self_attn.in_norm.scale", [1]),
+            (f"{p}.self_attn.in_norm.eps", [1]),
+            (f"{p}.self_attn.qkp_in_proj.weight", [dim, qkp]),
+            (f"{p}.self_attn.qkp_in_proj.bias", [qkp]),
+            (f"{p}.self_attn.rel_pos.weight", [128, pdim, heads]),
+            (f"{p}.self_attn.vg_in_proj.weight", [dim, 3 * vch]),
+            (f"{p}.self_attn.vg_in_proj.bias", [3 * vch]),
+            (f"{p}.self_attn.weighted_mean.weights", [vch]),
+            (f"{p}.self_attn.out_proj.weight", [vch, dim]),
+            (f"{p}.self_attn.out_proj.bias", [dim]),
+        ]
+        for which in ("1", "2"):
+            ff = f"{p}.feed_forward{which}"
+            out += [
+                (f"{ff}.in_proj.weight", [dim, ffn]),
+                (f"{ff}.in_proj.bias", [ffn]),
+                (f"{ff}.out_proj.weight", [ffn, dim]),
+                (f"{ff}.out_proj.bias", [dim]),
+            ]
+        c = f"{p}.conv_module"
+        out += [
+            (f"{c}.in_proj.weight", [dim, 2 * dim]),
+            (f"{c}.in_proj.bias", [2 * dim]),
+            (f"{c}.depthwise_conv.weight", [3, 1, dim]),
+            (f"{c}.weighted_mean.weights", [dim]),
+            (f"{c}.out_proj.weight", [dim, dim]),
+            (f"{c}.out_proj.bias", [dim]),
+            (f"{p}.norm.scale", [1]),
+            (f"{p}.norm.offset", [1]),
+            (f"{p}.norm.ballast_rms", [1]),
+            (f"{p}.norm.ballast_frames", [1]),
+        ]
+    out += [
+        ("joiner.encoder_proj.weight", [d0 * 2, jdim]),
+        ("joiner.encoder_proj.bias", [jdim]),
+        ("decoder.embedding.weight", [ddim, 5]),
+        ("decoder.conv.weight", [3, 4, ddim]),
+        ("decoder.conv2_dw.weight", [4, 1, ddim]),
+        ("decoder.conv2_dw.bias", [ddim]),
+        ("decoder.conv2_in.weight", [ddim, ddim]),
+        ("decoder.conv2_in.bias", [ddim]),
+        ("decoder.conv2_out.weight", [ddim // 2, ddim]),
+        ("decoder.conv2_gate.g", [1]),
+        ("joiner.decoder_proj.weight", [ddim, jdim]),
+        ("joiner.decoder_proj.bias", [jdim]),
+        ("joiner.output_linear.weight", [jdim, 5]),
+        ("joiner.output_linear.bias", [5]),
+    ]
+    return out
+
+
+def _tinyasr_zap_gguf(
+    q8: bool = False, bad_rel_pos: bool = False, bad_bias: bool = False, cfg_overrides: dict | None = None
+) -> bytes:
+    config_bytes = json.dumps({**TINYASR_ZAP_CFG, **(cfg_overrides or {})}, separators=(",", ":")).encode("utf-8")
+    tokens_bytes = json.dumps(TINYASR_TOKENS, ensure_ascii=False).encode("utf-8")
+    embedded = config_bytes + tokens_bytes
+    offsets = [0, len(config_bytes), len(embedded)]
+    q8_names = {
+        "encoder_embed.convnext.pointwise_conv1.weight",
+        "encoder_embed.convnext.pointwise_conv2.weight",
+        "encoder_embed.out.weight",
+        "encoder.0.layer.0.self_attn.qkp_in_proj.weight",
+        "encoder.0.layer.0.self_attn.vg_in_proj.weight",
+        "encoder.0.layer.0.feed_forward1.in_proj.weight",
+        "encoder.0.layer.0.feed_forward1.out_proj.weight",
+        "encoder.0.layer.0.conv_module.in_proj.weight",
+        "encoder.0.layer.0.conv_module.out_proj.weight",
+        "decoder.embedding.weight",
+        "joiner.encoder_proj.weight",
+        "joiner.decoder_proj.weight",
+        "decoder.conv2_in.weight",
+        "decoder.conv2_out.weight",
+    }
+    tensors: list[Tensor] = []
+    for name, ne in _tinyasr_zap_tensor_descriptors():
+        values = _tinyasr_toy_values(name, ne)
+        quantize = (
+            (q8 and name in q8_names and ne[0] % 32 == 0)
+            or (bad_rel_pos and name.endswith(".rel_pos.weight"))
+            or (bad_bias and name == "encoder_embed.convnext.pointwise_conv2.bias")
+        )
+        if quantize:
+            data, _ = _q8_0_blocks(values)
+            tensors.append(Tensor(name, ne, GGML_TYPE_Q8_0, data))
+        else:
+            tensors.append(Tensor(name, ne, GGML_TYPE_F32, _f32_bytes(values)))
+    return _build_full_gguf(
+        GGUF_MAGIC,
+        [
+            _pack_kv_string("general.architecture", "audiocpp"),
+            _pack_kv_string("general.name", "TinyASR zapformer toy"),
+            _pack_kv_string("general.version", "tinyasr-zapformer-toy"),
+            _pack_kv_bool("stt.capability.translate", False),
+            _pack_kv_bool("stt.capability.lang_detect", False),
+            _pack_kv_bool("stt.capability.streaming", True),
+            _pack_kv_bool("stt.capability.speaker_diarization", False),
+            _pack_kv_array_string("general.languages", ["en"]),
+            _pack_kv_array_string("audiocpp.embedded_files.names", ["config.json", "tokens.json"]),
+            _pack_kv_array_int32("audiocpp.embedded_files.offsets", offsets),
+            _pack_kv_array_uint8("audiocpp.embedded_files.data", embedded),
+        ],
+        tensors,
+    )
+
+
 def emit_fixtures(out_dir: Path) -> None:
     # Recognized architecture; no tokenizer payload. The Parakeet handler
     # rejects this with TRANSCRIBE_ERR_GGUF in 2B because tokenizer load
@@ -2967,6 +3297,28 @@ def emit_fixtures(out_dir: Path) -> None:
     _write(out_dir / "arch_smart_turn.gguf", _smart_turn_gguf())
     _write(out_dir / "arch_smart_turn_bad_window.gguf", _smart_turn_gguf(max_audio_samples=3000))
     _write(out_dir / "arch_sava.gguf", _sava_gguf())
+    # TinyASR minimal Zipformer2 TDT fixture (embedded config/tokens).
+    _write(out_dir / "arch_tinyasr.gguf", _tinyasr_gguf())
+    # Zapformer fixtures: F32 baseline, Q8_0-quantized subset, and a pack with
+    # a block-quantized rel_pos tensor the loader must reject without aborting.
+    _write(out_dir / "arch_tinyasr_zapformer.gguf", _tinyasr_zap_gguf())
+    _write(out_dir / "arch_tinyasr_zapformer_q8.gguf", _tinyasr_zap_gguf(q8=True))
+    _write(out_dir / "arch_tinyasr_zapformer_bad_rel_pos.gguf", _tinyasr_zap_gguf(bad_rel_pos=True))
+    # Malformed packs the loader must reject: they would otherwise divide by
+    # zero, abort inside ggml, or loop over absent layers.
+    _write(out_dir / "arch_tinyasr_zapformer_bad_bias.gguf", _tinyasr_zap_gguf(bad_bias=True))
+    _write(
+        out_dir / "arch_tinyasr_zapformer_bad_out_ds.gguf",
+        _tinyasr_zap_gguf(cfg_overrides={"output_downsampling_factor": 0}),
+    )
+    _write(
+        out_dir / "arch_tinyasr_zapformer_bad_ds.gguf",
+        _tinyasr_zap_gguf(cfg_overrides={"downsampling_factors": [1, 0]}),
+    )
+    _write(out_dir / "arch_tinyasr_bad_even_kernel.gguf", _tinyasr_gguf(kernel=4))
+    _write(out_dir / "arch_tinyasr_bad_layers.gguf", _tinyasr_gguf(layers=300000))
+    # Same architecture string, different audio.cpp model family.
+    _write(out_dir / "arch_tinyasr_other_family.gguf", _tinyasr_gguf(family="other_model"))
 
 
 def main(argv: list[str]) -> int:

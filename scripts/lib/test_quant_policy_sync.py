@@ -146,6 +146,8 @@ LINEAR = [
     "enc.blocks.3.attn.linear_out.weight",  # attention output projection
     "dec.embed.token.weight",               # cohere tied embedding (Embed)
     "dec.token_embd.weight",                # llama-style embedding (Embed)
+    "decoder.embedding.weight",             # tinyasr token embedding (Embed)
+    "joiner.output_linear.weight",          # tinyasr joiner output head (Embed)
     "tf.blocks.0.attn.q.weight",            # sortformer transformer attn projection
     "tf.blocks.0.ff.in.weight",             # sortformer transformer FFN matrix
     "diar.encoder_proj.weight",             # sortformer 512->192 projection

@@ -1504,14 +1504,15 @@ static transcribe_status transcribe_run_impl(struct transcribe_session *        
     if (pcm != nullptr && n_samples > 0 && !pcm_is_finite(pcm, n_samples)) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    if (session != nullptr && pcm != nullptr && n_samples > 0) {
-        session->batch_results.clear();
-    }
     // run_one_inner arms the guard at its commit point, so a pre-clear
     // rejection never releases and everything after (family error, abort,
-    // throw) always does.
+    // throw) always does. The guard only sees well-formed calls: converting a
+    // malformed fake session pointer would itself be UB (upcast).
     transcribe::ScratchReleaseGuard scratch_release;
-    scratch_release.session = session;
+    if (session != nullptr && pcm != nullptr && n_samples > 0) {
+        session->batch_results.clear();
+        scratch_release.session = session;
+    }
     return run_one_inner(session, pcm, n_samples, params, &scratch_release.armed);
 }
 
