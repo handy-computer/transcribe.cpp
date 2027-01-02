@@ -504,12 +504,12 @@ std::vector<std::string> pretokenize_qwen2(const std::string & text) {
 
 namespace {
 
-// Same as qwen2_split_offsets except alt 4 stops at the punctuation
-// run — it does NOT swallow trailing `[\r\n]*`. Matches the HF
-// tokenizers crate's interpretation of the granite tokenizer.json
-// regex (`tokenizers` Rust regex engine does not consume the
-// `[\r\n]*` here even though the Python `regex` module does).
-std::vector<size_t> granite_split_offsets(const std::vector<uint32_t> & cpts, size_t begin, size_t end) {
+// Same as qwen2_split_offsets except alt 4 stops at the punctuation run and
+// does not swallow the trailing `[\r\n]*`, unless the flavor is llama_bpe.
+std::vector<size_t> granite_split_offsets(const std::vector<uint32_t> & cpts,
+                                          size_t                        begin,
+                                          size_t                        end,
+                                          GranitePretokFlavor           flavor) {
     std::vector<size_t> out;
 
     auto get_cpt = [&](size_t p) -> uint32_t {
@@ -577,8 +577,7 @@ std::vector<size_t> granite_split_offsets(const std::vector<uint32_t> & cpts, si
             continue;
         }
 
-        // " "? [^\s\p{L}\p{N}]+    (NO trailing [\r\n]* — that's the
-        // granite-specific divergence from qwen2.)
+        // " "? [^\s\p{L}\p{N}]+    (plus [\r\n]* for llama_bpe only)
         {
             CptFlags f2 = (cpt == ' ') ? get_flags(pos + 1) : flags;
             if (!(f2.is_whitespace() || f2.is_letter() || f2.is_number()) && flags.has_category()) {
@@ -589,6 +588,11 @@ std::vector<size_t> granite_split_offsets(const std::vector<uint32_t> & cpts, si
                         break;
                     }
                     pos++;
+                }
+                if (flavor == GranitePretokFlavor::llama_bpe) {
+                    while (get_cpt(pos) == '\r' || get_cpt(pos) == '\n') {
+                        pos++;
+                    }
                 }
                 push_upto(pos);
                 continue;
@@ -631,13 +635,13 @@ std::vector<size_t> granite_split_offsets(const std::vector<uint32_t> & cpts, si
 
 }  // namespace
 
-std::vector<std::string> pretokenize_granite(const std::string & text) {
+std::vector<std::string> pretokenize_granite(const std::string & text, GranitePretokFlavor flavor) {
     std::vector<std::string> out;
     if (text.empty()) {
         return out;
     }
     const auto cpts = cpts_from_utf8(text);
-    const auto ends = granite_split_offsets(cpts, 0, cpts.size());
+    const auto ends = granite_split_offsets(cpts, 0, cpts.size(), flavor);
 
     out.reserve(ends.size());
     size_t prev = 0;

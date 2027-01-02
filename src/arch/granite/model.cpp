@@ -558,7 +558,7 @@ static transcribe_status build_granite_affixes(GraniteModel *                cm,
     const bool  is_plus  = cm->hparams.variant == "granite-speech-4.1-2b-plus";
     bool        asr_mode = true;  // plain transcription instruction (no task swap)
     std::string instruction;
-    if (cm->hparams.variant == "granite-speech-4.1-2b") {
+    if (cm->hparams.variant == "granite-speech-4.1-2b" || cm->hparams.variant == "granite-speech-5.0-2b") {
         instruction = "transcribe the speech with proper punctuation and capitalization.";
     } else if (cm->hparams.variant == "granite-speech-4.1-2b-plus") {
         instruction = " can you transcribe the speech into a written format?";
@@ -613,7 +613,10 @@ static transcribe_status build_granite_affixes(GraniteModel *                cm,
     // combinations ignore the vocabulary.
     if (const std::vector<std::string> terms = transcribe::prompting::terms(params); !terms.empty()) {
         const bool translate = params->task == TRANSCRIBE_TASK_TRANSLATE;
-        if (translate && cm->hparams.variant != "granite-speech-4.1-2b") {
+        // Keyword-biased translation is documented for 4.1-2b and 5.0-2b.
+        const bool kw_translate_ok =
+            cm->hparams.variant == "granite-speech-4.1-2b" || cm->hparams.variant == "granite-speech-5.0-2b";
+        if (translate && !kw_translate_ok) {
             log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
                     "granite: vocabulary is not supported with translation on this variant; ignoring %zu term(s)",
                     terms.size());

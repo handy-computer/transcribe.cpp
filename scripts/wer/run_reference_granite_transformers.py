@@ -154,7 +154,7 @@ def main() -> int:
     variant = args.model.rstrip("/").rsplit("/", 1)[-1]
     if args.instruction is not None:
         instruction = args.instruction
-    elif variant == "granite-speech-4.1-2b":
+    elif variant in ("granite-speech-4.1-2b", "granite-speech-5.0-2b"):
         instruction = "transcribe the speech with proper punctuation and capitalization."
     elif variant == "granite-speech-4.1-2b-plus":
         # Leading space matters: BPE tokenizes " can" vs "can" differently.

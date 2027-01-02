@@ -244,8 +244,8 @@ class Tokenizer {
     // Override the pretokenizer flavor after load(). Per-family loaders
     // call this when the source GGUF did not emit tokenizer.ggml.pre
     // but the family has a fixed pretokenizer by construction (Whisper
-    // → "gpt2"). Values other than "qwen2" / "gpt2" are stored but
-    // encode() will fall back to the default ("qwen2") for unknown
+    // → "gpt2"). encode() dispatches on known flavors (qwen2, gpt2,
+    // granite, llama-bpe, tekken) and falls back to "qwen2" for unknown
     // strings with a warning.
     void set_pretokenizer(const std::string & pre) { pre_ = pre; }
 

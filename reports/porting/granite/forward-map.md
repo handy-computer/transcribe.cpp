@@ -189,3 +189,14 @@ iteration (it ships alongside the `-plus` `cat_hidden_layers` work).
   `<|start_of_role|>system...` form, not the bare USER:/ASSISTANT:
   pair. Word-timestamps and speaker-diarization capabilities advertised
   but `SKIP — not exposed by runtime` in v1.
+- **`granite-speech-5.0-2b`**: byte-identical encoder / projector / LLM
+  dims and chat template to `granite-speech-4.1-2b`. Two differences:
+  (1) the decoder RoPE is YaRN — `mode=neox` plus optional
+  `stt.granite.decoder.rope_*` KVs (freq_scale 0.25, ext_factor 1,
+  attn_factor 1, beta 32/1, n_ctx_orig 4096) over a 16,384-token context;
+  absent KVs reproduce the 4.x unscaled arguments exactly, so every
+  earlier GGUF is unchanged. (2) `tokenizer.ggml.pre = "llama-bpe"`: the
+  checkpoint's `tokenizer_class` is `PreTrainedTokenizerFast`, whose
+  regex keeps the punctuation branch's `[\r\n]*` tail, so the prompt's
+  `.\n` is one pretoken (the 4.x GPT2Tokenizer path keeps them apart).
+  Same language set, translation and keyword biasing as 4.1-2b.

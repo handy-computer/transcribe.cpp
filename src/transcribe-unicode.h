@@ -164,15 +164,23 @@ std::vector<std::string> pretokenize_gpt2_raw_bytes(const std::string & text);
 //   | \s+ (?!\S)
 //   | \s+
 //
-// In the HF tokenizers crate that regex tokenizes "?\n" as TWO
-// pretokens ("?" then "\n") rather than the one chunk the Python
-// `regex` module produces — alt 4's `[\r\n]*` does not actually
-// consume the trailing newline in HF's regex engine. This split
-// matters because the granite BPE has a merge for "?+\n" (token
+// transformers loads the 4.x checkpoints as GPT2Tokenizer, which does
+// not use that regex and splits "?\n" into TWO pretokens ("?" then
+// "\n"). This matters because the granite BPE has a merge for "?+\n" (token
 // 5380); applying that merge produces a token id the LM was not
 // trained to see right after "format". Without this granite-specific
 // pretokenizer we'd emit 5380 where the reference produces (30, 198).
-std::vector<std::string> pretokenize_granite(const std::string & text);
+//
+// granite-speech-5.0-2b loads through PreTrainedTokenizerFast instead, which
+// does run the tokenizer.json regex with the tail ("?\n" -> 5380). It uses
+// pre = "llama-bpe", llama.cpp's name for that regex.
+enum class GranitePretokFlavor {
+    classic,   // pre = "granite": punctuation run stops before [\r\n]*
+    llama_bpe  // pre = "llama-bpe": punctuation run keeps its [\r\n]* tail
+};
+
+std::vector<std::string> pretokenize_granite(const std::string & text,
+                                             GranitePretokFlavor flavor = GranitePretokFlavor::classic);
 
 // Mistral Tekken pretokenizer (Voxtral). The tekken.json pattern is:
 //

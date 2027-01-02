@@ -357,6 +357,43 @@ transcribe_apply_warnings(transcribe_granite_diarize_parser_unit)
 add_test(NAME transcribe_granite_diarize_parser_unit COMMAND transcribe_granite_diarize_parser_unit)
 
 # -----------------------------------------------------------------------------
+# Granite decoder RoPE scaling (YaRN) defaults + plumbing, no model weights
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_granite_rope_scaling_unit
+    granite_rope_scaling_unit.cpp)
+
+target_link_libraries(transcribe_granite_rope_scaling_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_granite_rope_scaling_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_granite_rope_scaling_unit)
+
+add_test(NAME transcribe_granite_rope_scaling_unit COMMAND transcribe_granite_rope_scaling_unit)
+
+# The test returns 77 when no CPU backend is available (like the other
+# backend-dependent units), so a headless/odd CI host skips instead of fails.
+set_tests_properties(transcribe_granite_rope_scaling_unit PROPERTIES
+    SKIP_RETURN_CODE 77)
+
+# -----------------------------------------------------------------------------
+# Granite pretokenizer split (no model; expected splits from HF tokenizers)
+# -----------------------------------------------------------------------------
+
+add_executable(transcribe_granite_pretok_unit
+    granite_pretok_unit.cpp)
+
+target_link_libraries(transcribe_granite_pretok_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_granite_pretok_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_granite_pretok_unit)
+
+add_test(NAME transcribe_granite_pretok_unit COMMAND transcribe_granite_pretok_unit)
+
+# -----------------------------------------------------------------------------
 # F16 → F32 conv pointwise promotion unit test
 # -----------------------------------------------------------------------------
 #

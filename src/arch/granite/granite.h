@@ -9,6 +9,7 @@
 //   - granite-4.0-1b-speech
 //   - granite-speech-4.1-2b
 //   - granite-speech-4.1-2b-plus
+//   - granite-speech-5.0-2b (same stack; YaRN-extended 16k decoder RoPE)
 //
 // The plus variant adds:
 //   - encoder.cat_hidden_layers = [3]  (concat layer-3 hidden with
@@ -63,6 +64,25 @@ struct ChatTokens {
     int32_t start_of_role = -1;  // <|start_of_role|>  (granite-4 chat only)
     int32_t end_of_role   = -1;  // <|end_of_role|>    (granite-4 chat only)
 };
+
+// Decoder RoPE arguments, in ggml_rope_ext terms.
+struct DecRopeParams {
+    int32_t n_ctx_orig  = 0;
+    float   theta       = 10000.0f;
+    float   freq_scale  = 1.0f;
+    float   ext_factor  = 0.0f;
+    float   attn_factor = 1.0f;
+    float   beta_fast   = 32.0f;
+    float   beta_slow   = 1.0f;
+};
+
+DecRopeParams dec_rope_params(const GraniteHParams & hp);
+
+ggml_tensor * build_dec_rope(ggml_context *        ctx,
+                             ggml_tensor *         x,
+                             ggml_tensor *         positions,
+                             int64_t               head_dim,
+                             const DecRopeParams & rope);
 
 // Model / Context.
 

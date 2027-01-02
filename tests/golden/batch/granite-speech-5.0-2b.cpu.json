@@ -1,0 +1,31 @@
+{
+  "model": "models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf",
+  "backend": "cpu",
+  "language": null,
+  "texts": {
+    "samples/wer/librispeech-test-clean/1089-134686-0000.wav": "He hoped there would be stew for dinner, turnips and carrots and bruised potatoes and fat mutton pieces to be ladled out in thick peppered flour fattened sauce,",
+    "samples/wer/librispeech-test-clean/1089-134686-0001.wav": "Stuff it into you, his belly counselled him.",
+    "samples/wer/librispeech-test-clean/1089-134686-0002.wav": "After early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels.",
+    "samples/wer/librispeech-test-clean/1089-134686-0003.wav": "Hallo, Bertie, any good in your mind?",
+    "samples/wer/librispeech-test-clean/1089-134686-0004.wav": "Number ten. Fresh Nelly is waiting on you. Good night, husband.",
+    "samples/wer/librispeech-test-clean/1089-134686-0005.wav": "The music came nearer, and he recalled the words, the words of Shelley's fragment upon the moon wandering companionless, pale for weariness.",
+    "samples/wer/librispeech-test-clean/1089-134686-0006.wav": "The dull light fell more faintly upon the page whereon another equation began to unfold itself slowly and to spread abroad its widening tail.",
+    "samples/wer/librispeech-test-clean/1089-134686-0007.wav": "A cold, lucid indifference reigned in his soul.",
+    "samples/wer/librispeech-test-clean/1089-134686-0008.wav": "The chaos in which his ardour extinguished itself was a cold, indifferent knowledge of himself,",
+    "samples/wer/librispeech-test-clean/1089-134686-0009.wav": "At most, by an alms given to a beggar whose blessing he fled from, he might hope wearily to win for himself some measure of actual grace.",
+    "samples/wer/librispeech-test-clean/1089-134686-0010.wav": "Well, now, Ennis, I declare you have a head, and so has my stick.",
+    "samples/wer/librispeech-test-clean/1089-134686-0011.wav": "On Saturday mornings when the sodality met in the chapel to recite the Little Office, his place was a cushioned kneeling desk at the right of the altar from which he led his wing of boys through the responses.",
+    "samples/wer/librispeech-test-clean/1089-134686-0012.wav": "Her eyes seemed to regard him with mild pity. Her holiness, a strange light glowing faintly upon her frail flesh, did not humiliate the sinner who approached her.",
+    "samples/wer/librispeech-test-clean/1089-134686-0013.wav": "If ever he was impelled to cast sin from him and to repent, the impulse that moved him was the wish to be her knight.",
+    "samples/wer/librispeech-test-clean/1089-134686-0014.wav": "He tried to think how it could be",
+    "samples/wer/librispeech-test-clean/1089-134686-0015.wav": "but the dusk, deepening in the schoolroom, covered over his thoughts. The bell rang,",
+    "samples/wer/librispeech-test-clean/1089-134686-0016.wav": "then you can ask him questions on the catechism, Daedalus.",
+    "samples/wer/librispeech-test-clean/1089-134686-0017.wav": "Stephen, leaning back and drawing idly on his scribbler, listened to the talk about him which Heron checked from time to time by saying",
+    "samples/wer/librispeech-test-clean/1089-134686-0018.wav": "It was strange, too, that he found an arid pleasure in following up to the end the rigid lines of the doctrines of the Church, and penetrating into obscure silences only to hear and feel the more deeply his own condemnation.",
+    "samples/wer/librispeech-test-clean/1089-134686-0019.wav": "The sentence of Saint James, which says that he who offends against one commandment becomes guilty of all, had seemed to him first a swollen phrase until he had begun to grope in the darkness of his own state,",
+    "samples/wer/librispeech-test-clean/1089-134686-0020.wav": "If a man had stolen a pound in his youth, and had used that pound to amass a huge fortune, how much was he obliged to give back? The pound he had stolen only, or the pound together with the compound interest accruing upon it, or all his huge fortune?",
+    "samples/wer/librispeech-test-clean/1089-134686-0021.wav": "If a layman in giving baptism pour the water before saying the words, is the child baptized?",
+    "samples/wer/librispeech-test-clean/1089-134686-0022.wav": "How comes it that while the first beatitude promises the kingdom of heaven to the poor of heart, the second beatitude promises also to the meek that they shall possess the land?",
+    "samples/wer/librispeech-test-clean/1089-134686-0023.wav": "Why was the sacrament of the Eucharist instituted under the two species of bread and wine, if Jesus Christ be present body and blood, soul and divinity, in the bread alone, and in the wine alone?"
+  }
+}

@@ -659,6 +659,8 @@ transcribe_status Tokenizer::encode(const std::string & text, std::vector<int32_
         words = unicode::pretokenize_gpt2(text);
     } else if (pre_ == "granite") {
         words = unicode::pretokenize_granite(text);
+    } else if (pre_ == "llama-bpe") {
+        words = unicode::pretokenize_granite(text, unicode::GranitePretokFlavor::llama_bpe);
     } else if (pre_ == "tekken") {
         words = unicode::pretokenize_tekken(text);
     } else {

@@ -10,11 +10,13 @@ Status: research
   - `ibm-granite/granite-4.0-1b-speech` (pinned `bd87ab862416353633ea431fe49b1614003623c5`)
   - `ibm-granite/granite-speech-4.1-2b` (pinned `8f4bb5f31ae98971bd218169f00065a041d20058`)
   - `ibm-granite/granite-speech-4.1-2b-plus` (pinned `edd3bf54fbb06d8e263aa0c1939321d67b073f86`)
+  - `ibm-granite/granite-speech-5.0-2b` (pinned `cf467f6cc2698739019113bc71739c4663b81d80`)
 - License: Apache-2.0 (all variants)
 - Variants:
   - `granite-4.0-1b-speech`: audio-llm, AR; supports en/fr/de/es/pt/ja transcription and bidirectional translation.
   - `granite-speech-4.1-2b`: audio-llm, AR; same supported languages; improved punctuation/casing and keyword biasing over 4.0-1b.
   - `granite-speech-4.1-2b-plus`: audio-llm, AR; en/fr/de/es/pt only (no ja); adds speaker diarization tags (`[Speaker N]:`) and word-level timestamps (`[T:N]` centisecond format) in the text stream. Encoder concatenates mid-layer (idx 3) and final-layer hidden states (`cat_hidden_layers=[3]`).
+  - `granite-speech-5.0-2b`: audio-llm, AR; same architecture as 4.1-2b (same encoder, projector and LLM dims, same chat template) with two config differences: the decoder RoPE is YaRN-extended to `max_position_embeddings=16384` (`factor=4.0`, `original_max_position_embeddings=4096`), and `tokenizer_class` is `PreTrainedTokenizerFast` (its `tokenizer.json` regex keeps the punctuation branch's `[\r\n]*`, so the prompt's `.\n` is one pretoken — `tokenizer.ggml.pre = "llama-bpe"`, vs `granite` for 4.0/4.1 and `gpt2` for 4.1-plus). en/fr/de/es/pt/ja, translation, and keyword biasing up to 2,000 terms.
 
 Sibling family: `granite_nar` (the non-autoregressive `ibm-granite/granite-speech-4.1-2b-nar` editor model). Same underlying Conformer encoder dims and Granite-4.0-1b-base LLM weights, but the bidirectional-editor decoding pipeline is structurally distinct enough to warrant its own family. See `docs/porting/families/granite_nar.md`.
 
@@ -46,7 +48,8 @@ The AR variants share a near-identical skeleton:
 - **Projector**: BLIP-2 Q-Former (`model_type=blip_2_qformer`). 2 layers, `hidden_size=1024`, `intermediate_size=4096`, 16 heads, absolute position embedding, `cross_attention_frequency=1`, `layer_norm_eps=1e-12`. `encoder_hidden_size=1024` for base, `2048` for `-plus`. Trainable queries cross-attend to encoder output windows of `window_size=15`. The projector vocab_size=30522 is vestigial from BLIP-2 and unused.
   - `downsample_rate=5`. Effective audio-token rate into the LM is ~10 Hz.
 - **Text LM**: `granite-4.0-1b-base` (`model_type=granite`). 40 layers, `hidden_size=2048`, `intermediate_size=4096`, 16 query heads / 4 KV heads (GQA), `vocab_size=100353`, `max_position_embeddings=4096`, `rope_theta=10000` (standard RoPE, no scaling), `rms_norm_eps=1e-05`, SiLU activation. Granite scalar multipliers `embedding_multiplier=12`, `logits_scaling=8`, `attention_multiplier=0.0078125 (=1/128)`, `residual_multiplier=0.22` apply on every forward pass; missing any one of them silently degrades accuracy.
-  - `tie_word_embeddings`: false for 4.0-1b and 4.1-2b, **true** for 4.1-2b-plus and 4.1-2b-nar.
+  - `granite-speech-5.0-2b` sets `max_position_embeddings=16384` and `rope_scaling={rope_type: yarn, factor: 4.0, original_max_position_embeddings: 4096}`. See the YaRN note below.
+  - `tie_word_embeddings`: false for 4.0-1b, 4.1-2b and 5.0-2b, **true** for 4.1-2b-plus and 4.1-2b-nar.
 - **Fusion**: the projector output is scattered into the LM input embedding at positions where `input_ids == audio_token_index (100352)`.
 
 ## Frontend
@@ -152,6 +155,14 @@ Allowed statuses: `PASS`, `SKIP - not exposed by runtime`, `ACCEPTED GAP - <reas
 | Translate (X->En) | granite-speech-4.1-2b | non-English source audio | `build/bin/transcribe-cli -m models/granite-speech-4.1-2b/granite-speech-4.1-2b-BF16.gguf --translate --target-language en samples/german.wav` | non-empty English transcript on non-English audio | PASS |
 | Translate (En->X) | granite-speech-4.1-2b | English source audio + target language hint | `build/bin/transcribe-cli -m models/granite-speech-4.1-2b/granite-speech-4.1-2b-BF16.gguf --translate --target-language de samples/jfk.wav` | non-empty non-English transcript on English audio | PASS ("und so, meine amerikaner, fragen sie nicht ...") |
 | Keyword biasing | granite-speech-4.1-2b | hotword prompt | n/a | hotword preserved verbatim with position-aware decoding | SKIP - not exposed by runtime |
+| Transcribe | granite-speech-5.0-2b | explicit language hint | `build/bin/transcribe-cli -m models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf --language en samples/jfk.wav` | non-empty plausible English transcript with punctuation/casing | PASS (matches reference exact) |
+| Transcribe | granite-speech-5.0-2b | auto / no language hint | `build/bin/transcribe-cli -m models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf samples/jfk.wav` | non-empty plausible transcript | PASS (same transcript; `--language` is a no-op for granite) |
+| Translate (X->En) | granite-speech-5.0-2b | non-English source audio | `build/bin/transcribe-cli -m models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf --translate --target-language en samples/german.wav` | non-empty English transcript on non-English audio | PASS ("on the beach: the bathing suit, the bathing pants, the sandals, the air mattress, the towel, the ice, the ball, the sun, the sea, the waves.") |
+| Translate (En->X) | granite-speech-5.0-2b | English source audio + target language hint | `build/bin/transcribe-cli -m models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf --translate --target-language de samples/jfk.wav` | non-empty non-English transcript on English audio | PASS ("Und so, meine amerikanischen Kollegen, fragen Sie nicht, was Ihr Land für Sie tun kann, fragen Sie, was Sie für Ihr Land tun können.") |
+| Keyword biasing | granite-speech-5.0-2b | hotword prompt | `build/bin/transcribe-cli -m models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf --vocabulary "MacArdle, Keogh" samples/wer/librispeech-test-clean/1089-134691-0010.wav` | hotword preserved verbatim in transcript | PASS ("brother MacArdle brother Keogh"; without `--vocabulary`: "Brother McCardle. Brother Kieff.") |
+| Long audio (> 6 min) | granite-speech-5.0-2b | single call | `uv run --with soundfile --with numpy python -c "import soundfile as s,numpy as n;s.write('long.wav',n.concatenate([s.read(f'samples/{f}.wav')[0] for f in ('death','dots-full','jfk')]),16000)"`, then `build/bin/transcribe-cli -m models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf long.wav` | 550 s input accepted (no `INPUT_TOO_LONG`) | ACCEPTED GAP - input is accepted and decoded, but the transcript omits, invents and repeats text; the transformers reference does the same on this file |
+| Batch (offline) | granite-speech-5.0-2b | 24 utterances, batch sizes 2/4/8 | `uv run scripts/batch_parity.py --model models/granite-speech-5.0-2b/granite-speech-5.0-2b-BF16.gguf --list tests/golden/batch/granite-speech-5.0-2b.list --batch-sizes 2,4,8 --backend cpu --golden-in tests/golden/batch/granite-speech-5.0-2b.cpu.json` | batched text == serial text == golden | PASS (24 of 24 match on CPU at every size) |
+| Language-ID prompting | granite-speech-5.0-2b | language hint in the prompt | n/a | n/a | SKIP - not exposed by runtime |
 | Transcribe | granite-speech-4.1-2b-plus | explicit language hint | `build/bin/transcribe-cli -m models/granite-speech-4.1-2b-plus/granite-speech-4.1-2b-plus-BF16.gguf --language en samples/jfk.wav` | non-empty plausible English transcript | PASS (granite-4 system-role template; transcript matches reference within one comma) |
 | Transcribe | granite-speech-4.1-2b-plus | auto / no language hint | `build/bin/transcribe-cli -m models/granite-speech-4.1-2b-plus/granite-speech-4.1-2b-plus-BF16.gguf samples/jfk.wav` | non-empty plausible transcript | PASS |
 | Translate | granite-speech-4.1-2b-plus | n/a | n/a | runtime rejects `--translate` (`supports_translate=false`) | SKIP - not exposed by runtime (upstream model card lists -plus as ASR-only; the base granite-speech-4.1-2b is the AST variant. The fused LLM can be prompt-coerced to translate — the smoke produced "Ich bitte meine Mitbürger, ..." — but the converter advertises `stt.capability.translate=false`, so the dispatcher rejects the task.) |
@@ -188,6 +199,58 @@ is identical to the pre-change build on every tensor, to every printed digit
 (`granite-4.0-1b-speech` 15/15, `granite-speech-4.1-2b` 15/15,
 `granite-speech-4.1-2b-plus` 10/15, `granite-speech-4.1-2b-nar` 2/15 — the
 last two fail identically before and after; see below).
+
+### Decoder RoPE scaling (YaRN) — granite-speech-5.0-2b
+
+5.0-2b differs from 4.1-2b in the decoder RoPE config:
+
+```json
+"max_position_embeddings": 16384,
+"rope_scaling": {"rope_type": "yarn", "factor": 4.0,
+                 "original_max_position_embeddings": 4096}
+```
+
+transformers resolves this through the standard `_compute_yarn_parameters`
+(v5.8.1) and `GraniteRotaryEmbedding` multiplies the cos/sin by
+`attention_scaling = 1 + 0.1*ln(factor)` (both Q and K). `truncate` defaults
+to true, so the correction range is `floor(low) .. ceil(high)`.
+
+ggml implements the same algorithm in `rope_yarn`, and recomputes the mscale
+itself as `attn_factor * (1 + 0.1*ln(1/freq_scale))`. The mapping is therefore:
+
+| ggml_rope_ext arg | 4.x (defaults) | 5.0-2b |
+| --- | ---: | ---: |
+| `n_ctx_orig` | `max_position_embeddings` | `4096` (`original_max_position_embeddings`) |
+| `freq_base` | 10000 | 10000 |
+| `freq_scale` | 1.0 | 0.25 (1/factor) |
+| `ext_factor` | 0.0 | 1.0 |
+| `attn_factor` | 1.0 | 1.0 (ggml folds in the 1.1386 mscale) |
+| `beta_fast` / `beta_slow` | 32 / 1 | 32 / 1 |
+
+The converter writes these as optional GGUF KVs, only for yarn.
+`rope_attn_factor` is the ggml argument (1.0), not transformers'
+`attention_scaling` (1.1386): an explicit `attention_factor` is divided by
+`1 + 0.1*ln(factor)` so the mscale is not applied twice.
+
+- `stt.granite.decoder.rope_freq_scale` (f32, default 1)
+- `stt.granite.decoder.rope_ext_factor` (f32, default 0)
+- `stt.granite.decoder.rope_attn_factor` (f32, default 1)
+- `stt.granite.decoder.rope_beta_fast` (f32, default 32)
+- `stt.granite.decoder.rope_beta_slow` (f32, default 1)
+- `stt.granite.decoder.rope_n_ctx_orig` (u32, default 0 = use
+  `max_position_embeddings`)
+
+`tests/granite_rope_scaling_unit.cpp` checks that absent keys give a rope op
+bit-identical to the 4.x `ggml_rope_ext` call, and compares the 5.0 mapping with
+an independent implementation of the transformers formula up to position 16383.
+
+With `max_position_embeddings=16384`, `granite_max_audio_ms` rises from ~377 s
+to ~1606 s (~26.8 min). At that limit the F16 KV cache takes 1,280 MiB (4 KV
+heads x 128 x 40 layers x 16384 positions x 2 bytes, for K and V). The prefill's
+[T, T] F16 attention mask adds ~520 MB at T = 16128, and activations and weights
+come on top. This is a context limit only: on 306 s and 550 s clips the
+transformers reference omits, invents and repeats text in a single pass, and so
+does the port.
 
 ### Pre-existing validate failures (NOT caused by the skew change)
 

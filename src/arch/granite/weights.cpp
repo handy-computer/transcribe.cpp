@@ -13,12 +13,57 @@
 #include "transcribe-meta.h"
 #include "transcribe-weights-util.h"
 
+#include <cmath>
 #include <cstdio>
 
 namespace transcribe::granite {
 
 namespace {
 constexpr const char * kFamilyTag = "granite";
+}  // namespace
+
+transcribe_status read_granite_rope_scaling(const gguf_context * gguf, GraniteHParams & hp) {
+    const struct {
+        const char * key;
+        float &      value;
+    } fields[] = {
+        { "stt.granite.decoder.rope_freq_scale",  hp.dec_rope_freq_scale  },
+        { "stt.granite.decoder.rope_ext_factor",  hp.dec_rope_ext_factor  },
+        { "stt.granite.decoder.rope_attn_factor", hp.dec_rope_attn_factor },
+        { "stt.granite.decoder.rope_beta_fast",   hp.dec_rope_beta_fast   },
+        { "stt.granite.decoder.rope_beta_slow",   hp.dec_rope_beta_slow   },
+    };
+
+    // Absent keys leave the unscaled defaults from GraniteHParams in place.
+    for (const auto & f : fields) {
+        if (read_float32_kv(gguf, f.key, f.value) == KvResult::BadType) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "granite: %s has wrong type", f.key);
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        // Only ext_factor may be zero (YaRN off).
+        const bool zero_ok = &f.value == &hp.dec_rope_ext_factor;
+        if (!std::isfinite(f.value) || f.value < 0.0f || (f.value == 0.0f && !zero_ok)) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "granite: %s is out of range (%g)", f.key,
+                    static_cast<double>(f.value));
+            return TRANSCRIBE_ERR_GGUF;
+        }
+    }
+
+    uint32_t n_ctx_orig = 0;
+    if (read_uint32_kv(gguf, "stt.granite.decoder.rope_n_ctx_orig", n_ctx_orig) == KvResult::BadType) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "granite: stt.granite.decoder.rope_n_ctx_orig has wrong type");
+        return TRANSCRIBE_ERR_GGUF;
+    }
+    // The YaRN ramp is defined over the pretrained window, so it must be set
+    // when YaRN is on, and it can never exceed the context.
+    if (n_ctx_orig > static_cast<uint32_t>(hp.dec_max_position_embeddings) ||
+        (hp.dec_rope_ext_factor > 0.0f && n_ctx_orig == 0)) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "granite: invalid decoder rope_n_ctx_orig %u (max_position_embeddings %d)",
+                n_ctx_orig, hp.dec_max_position_embeddings);
+        return TRANSCRIBE_ERR_GGUF;
+    }
+    hp.dec_rope_n_ctx_orig = static_cast<int32_t>(n_ctx_orig);
+    return TRANSCRIBE_OK;
 }
 
 transcribe_status read_granite_hparams(const gguf_context * gguf, GraniteHParams & hp) {
@@ -183,6 +228,9 @@ transcribe_status read_granite_hparams(const gguf_context * gguf, GraniteHParams
     if (auto st = read_required_u32_kv(gguf, "stt.granite.decoder.max_position_embeddings", kFamilyTag,
                                        hp.dec_max_position_embeddings);
         st != TRANSCRIBE_OK) {
+        return st;
+    }
+    if (auto st = read_granite_rope_scaling(gguf, hp); st != TRANSCRIBE_OK) {
         return st;
     }
     if (auto st = read_optional_bool_kv(gguf, "stt.granite.decoder.tie_word_embeddings", kFamilyTag, false,

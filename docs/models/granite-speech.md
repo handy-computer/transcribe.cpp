@@ -1,4 +1,4 @@
-# Granite Speech 4 / 4.1
+# Granite Speech 4 / 4.1 / 5.0
 
 IBM's [Granite Speech](https://huggingface.co/collections/ibm-granite/granite-speech)
 family ported to transcribe.cpp. A Conformer audio encoder with block-local
@@ -18,6 +18,12 @@ perspective they are one family of GGUFs.
 
 ## Choosing a variant
 
+- **Longest context.** `granite-speech-5.0-2b` — the 5.0 generation on the
+  same stack, with a YaRN-extended 16,384-token decoder context instead of
+  4,096. Same 6 languages, translation, and keyword biasing (up to IBM's
+  2,000-term list). IBM still recommends segments of up to ~2 minutes. The
+  canonical GGUF is not published yet — see
+  [granite-speech-5.0-2b.md](granite-speech-5.0-2b.md).
 - **Best WER, slowest decode.** `granite-speech-4.1-2b` — 4.1 generation
   LLM head, autoregressive; 1.31% BF16 / 1.32% Q8_0 WER on LibriSpeech
   test-clean. Improved punctuation and casing over 4.0-1b.
@@ -62,8 +68,11 @@ each per-variant doc has direct download links.
 
 ## Input limits
 
-Every variant accepts up to about **6 minutes** of 16 kHz mono audio per call —
-the Granite-4.0-1b LLM's 4,096-token context is the binding limit. Longer audio
+Every 4.x variant accepts up to about **6 minutes** of 16 kHz mono audio per
+call — the Granite-4.0-1b LLM's 4,096-token context is the binding limit.
+`granite-speech-5.0-2b` has a 16,384-token context and an input cap of about 26
+minutes, but its transcripts degrade
+[long before that](granite-speech-5.0-2b.md#input-limits). Longer audio
 is rejected up front with `TRANSCRIBE_ERR_INPUT_TOO_LONG` rather than silently
 truncated; split it into shorter segments. (The autoregressive variants also
 return `TRANSCRIBE_ERR_OUTPUT_TRUNCATED` if a transcript itself runs into the
@@ -94,7 +103,8 @@ All variants:
 - **Transcription** of 16 kHz mono WAV input across the variant's
   supported languages.
 
-Translation (`granite-4.0-1b-speech`, `granite-speech-4.1-2b`):
+Translation (`granite-4.0-1b-speech`, `granite-speech-4.1-2b`,
+`granite-speech-5.0-2b`):
 - **Translation** between English and each ASR language in either direction
   (en ↔ fr, en ↔ de, en ↔ es, en ↔ pt, en ↔ ja), plus English-to-Italian
   and English-to-Mandarin (`--target-language it` / `zh`). There is no direct
@@ -110,8 +120,8 @@ Plus only (`granite-speech-4.1-2b-plus`):
   combined with explicit timestamps.
 
 NAR only (`granite-speech-4.1-2b-nar`):
-- **Single-pass non-autoregressive decode** — fastest of the four.
+- **Single-pass non-autoregressive decode** — fastest of the family.
 
-What's not exposed by the v1 transcribe.cpp runtime: keyword/hotword biasing
-(advertised on AR variants), real-time streaming, VAD. See the per-variant
-docs for status.
+What's not exposed by the v1 transcribe.cpp runtime: real-time streaming, VAD.
+Keyword biasing is available on the AR variants via `--vocabulary`. See the
+per-variant docs for status.

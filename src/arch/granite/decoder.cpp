@@ -41,26 +41,52 @@ ggml_tensor * rms_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * weight
 }
 
 struct GraniteBlockParams {
-    int   n_heads      = 0;
-    int   n_kv_heads   = 0;
-    int   head_dim     = 0;
-    int   max_position = 0;
-    float rms_eps      = 0.0f;
-    float rope_theta   = 0.0f;
-    float attn_scale   = 0.0f;  // attention_multiplier (e.g. 1/128)
-    float residual_mul = 0.0f;  // residual_multiplier (e.g. 0.22)
+    int           n_heads      = 0;
+    int           n_kv_heads   = 0;
+    int           head_dim     = 0;
+    float         rms_eps      = 0.0f;
+    float         attn_scale   = 0.0f;  // attention_multiplier (e.g. 1/128)
+    float         residual_mul = 0.0f;  // residual_multiplier (e.g. 0.22)
+    DecRopeParams rope{};               // unscaled unless the GGUF carries YaRN KVs
 };
+
+}  // namespace
+
+DecRopeParams dec_rope_params(const GraniteHParams & hp) {
+    DecRopeParams p{};
+    p.n_ctx_orig  = hp.dec_rope_n_ctx_orig > 0 ? hp.dec_rope_n_ctx_orig : hp.dec_max_position_embeddings;
+    p.theta       = hp.dec_rope_theta;
+    p.freq_scale  = hp.dec_rope_freq_scale;
+    p.ext_factor  = hp.dec_rope_ext_factor;
+    p.attn_factor = hp.dec_rope_attn_factor;
+    p.beta_fast   = hp.dec_rope_beta_fast;
+    p.beta_slow   = hp.dec_rope_beta_slow;
+    return p;
+}
+
+ggml_tensor * build_dec_rope(ggml_context *        ctx,
+                             ggml_tensor *         x,
+                             ggml_tensor *         positions,
+                             int64_t               head_dim,
+                             const DecRopeParams & rope) {
+    // ggml applies the YaRN mscale (1 + 0.1*ln(1/freq_scale)) itself, so
+    // attn_factor must not include it.
+    return ggml_rope_ext(ctx, x, positions, /*c=*/nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX,
+                         rope.n_ctx_orig, rope.theta, rope.freq_scale, rope.ext_factor, rope.attn_factor,
+                         rope.beta_fast, rope.beta_slow);
+}
+
+namespace {
 
 GraniteBlockParams to_params(const GraniteHParams & hp) {
     GraniteBlockParams p{};
     p.n_heads      = hp.dec_n_heads;
     p.n_kv_heads   = hp.dec_n_kv_heads;
     p.head_dim     = hp.dec_head_dim;
-    p.max_position = hp.dec_max_position_embeddings;
     p.rms_eps      = hp.dec_rms_norm_eps;
-    p.rope_theta   = hp.dec_rope_theta;
     p.attn_scale   = hp.dec_attention_multiplier;
     p.residual_mul = hp.dec_residual_multiplier;
+    p.rope         = dec_rope_params(hp);
     return p;
 }
 
@@ -84,7 +110,6 @@ ggml_tensor * block_prefill(ggml_context *                   ctx,
     const int64_t kv_dim     = n_kv_heads * head_dim;
     const int     n_ctx      = kv_cache.n_ctx;
     const float   rms_eps    = params.rms_eps;
-    const float   rope_theta = params.rope_theta;
     const float   scale_attn = params.attn_scale;
 
     const size_t k_elem = ggml_element_size(kv_cache.self_k);
@@ -102,10 +127,8 @@ ggml_tensor * block_prefill(ggml_context *                   ctx,
     V = ggml_reshape_4d(ctx, V, head_dim, n_kv_heads, T_seq, 1);
 
     // RoPE (NeoX) on Q and K. No q_norm/k_norm on Granite.
-    Q = ggml_rope_ext(ctx, Q, positions, /*c=*/nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX,
-                      params.max_position, rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
-    K = ggml_rope_ext(ctx, K, positions, nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX, params.max_position,
-                      rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    Q = build_dec_rope(ctx, Q, positions, head_dim, params.rope);
+    K = build_dec_rope(ctx, K, positions, head_dim, params.rope);
 
     // KV write (1D cpy; same memory order as causal_lm).
     {
@@ -189,7 +212,6 @@ ggml_tensor * block_step(ggml_context *                   ctx,
     const int64_t kv_dim     = n_kv_heads * head_dim;
     const int     n_ctx      = kv_cache.n_ctx;
     const float   rms_eps    = params.rms_eps;
-    const float   rope_theta = params.rope_theta;
     const float   scale_attn = params.attn_scale;
 
     const size_t k_elem = ggml_element_size(kv_cache.self_k);
@@ -205,10 +227,8 @@ ggml_tensor * block_step(ggml_context *                   ctx,
     K = ggml_reshape_4d(ctx, K, head_dim, n_kv_heads, 1, 1);
     V = ggml_reshape_4d(ctx, V, head_dim, n_kv_heads, 1, 1);
 
-    Q = ggml_rope_ext(ctx, Q, position, nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX, params.max_position,
-                      rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
-    K = ggml_rope_ext(ctx, K, position, nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX, params.max_position,
-                      rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    Q = build_dec_rope(ctx, Q, position, head_dim, params.rope);
+    K = build_dec_rope(ctx, K, position, head_dim, params.rope);
 
     {
         const size_t layer_off_k = k_elem * static_cast<size_t>(layer_idx) * n_ctx * kv_dim;
@@ -302,7 +322,6 @@ ggml_tensor * block_prefill_batched(ggml_context *                   ctx,
     const int64_t T          = T_seq;
     const int64_t B          = n_batch;
     const float   rms_eps    = params.rms_eps;
-    const float   rope_theta = params.rope_theta;
     const float   scale_attn = params.attn_scale;
     const size_t  k_elem     = ggml_element_size(kv_cache.self_k);
     const size_t  v_elem     = ggml_element_size(kv_cache.self_v);
@@ -319,10 +338,8 @@ ggml_tensor * block_prefill_batched(ggml_context *                   ctx,
     Q                    = ggml_reshape_4d(ctx, Q, head_dim, n_heads, T, B);
     K                    = ggml_reshape_4d(ctx, K, head_dim, n_kv_heads, T, B);
     V                    = ggml_reshape_4d(ctx, V, head_dim, n_kv_heads, T, B);
-    Q = ggml_rope_ext(ctx, Q, positions, nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX, params.max_position,
-                      rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
-    K = ggml_rope_ext(ctx, K, positions, nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX, params.max_position,
-                      rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    Q                    = build_dec_rope(ctx, Q, positions, head_dim, params.rope);
+    K                    = build_dec_rope(ctx, K, positions, head_dim, params.rope);
     {
         const size_t  off_k = k_elem * static_cast<size_t>(layer_idx) * n_ctx * kv_dim * B;
         const size_t  off_v = v_elem * static_cast<size_t>(layer_idx) * n_ctx * kv_dim * B;
@@ -386,7 +403,6 @@ ggml_tensor * block_step_batched(ggml_context *                   ctx,
     const int64_t n_ctx      = kv_cache.n_ctx;
     const int64_t B          = n_batch;
     const float   rms_eps    = params.rms_eps;
-    const float   rope_theta = params.rope_theta;
     const float   scale_attn = params.attn_scale;
     const size_t  k_elem     = ggml_element_size(kv_cache.self_k);
     const size_t  v_elem     = ggml_element_size(kv_cache.self_v);
@@ -403,10 +419,8 @@ ggml_tensor * block_step_batched(ggml_context *                   ctx,
     Q                    = ggml_reshape_3d(ctx, Q, head_dim, n_heads, B);
     K                    = ggml_reshape_3d(ctx, K, head_dim, n_kv_heads, B);
     V                    = ggml_reshape_3d(ctx, V, head_dim, n_kv_heads, B);
-    Q = ggml_rope_ext(ctx, Q, position, nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX, params.max_position,
-                      rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
-    K = ggml_rope_ext(ctx, K, position, nullptr, static_cast<int>(head_dim), GGML_ROPE_TYPE_NEOX, params.max_position,
-                      rope_theta, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    Q                    = build_dec_rope(ctx, Q, position, head_dim, params.rope);
+    K                    = build_dec_rope(ctx, K, position, head_dim, params.rope);
     {
         const size_t  off_k = k_elem * static_cast<size_t>(layer_idx) * n_ctx * kv_dim * B;
         const size_t  off_v = v_elem * static_cast<size_t>(layer_idx) * n_ctx * kv_dim * B;

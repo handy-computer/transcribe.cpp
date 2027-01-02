@@ -1,0 +1,220 @@
+{
+  "schema_version": "transcribe-intake-v1",
+  "family": "granite",
+  "hf_repo": "ibm-granite/granite-speech-5.0-2b",
+  "hf_revision": "cf467f6cc2698739019113bc71739c4663b81d80",
+  "sources": {
+    "config": {
+      "kind": "hf_file",
+      "path": "config.json",
+      "status": "found"
+    },
+    "preprocessor": {
+      "kind": "hf_file",
+      "path": "preprocessor_config.json",
+      "status": "found"
+    },
+    "tokenizer_config": {
+      "kind": "hf_file",
+      "path": "tokenizer_config.json",
+      "status": "found"
+    },
+    "tokenizer_json": {
+      "kind": "hf_file",
+      "path": "tokenizer.json",
+      "status": "found"
+    },
+    "generation_config": {
+      "kind": "hf_file",
+      "path": "generation_config.json",
+      "status": "found"
+    },
+    "safetensors_metadata": {
+      "kind": "hf_api",
+      "path": "HfApi.get_safetensors_metadata",
+      "status": "found",
+      "detail": "header-only floating dtype distribution; no tensor payloads downloaded"
+    }
+  },
+  "variants": [
+    {
+      "name": "granite-speech-5.0-2b",
+      "memory_gb": null,
+      "files": []
+    }
+  ],
+  "config": {
+    "architecture_candidates": [
+      "audio-llm"
+    ],
+    "key_fields": {
+      "architectures": [
+        "GraniteSpeechForConditionalGeneration"
+      ],
+      "model_type": "granite_speech",
+      "audio_token_index": 100352,
+      "downsample_rate": 5,
+      "window_size": 15,
+      "tie_word_embeddings": false,
+      "has_lora_adapter": false,
+      "encoder.model_type": "granite_speech_encoder",
+      "encoder.num_layers": 16,
+      "encoder.hidden_dim": 1024,
+      "encoder.num_heads": 8,
+      "encoder.dim_head": 128,
+      "encoder.input_dim": 160,
+      "encoder.output_dim": 348,
+      "encoder.conv_kernel_size": 15,
+      "encoder.conv_expansion_factor": 2,
+      "encoder.feedforward_mult": 4,
+      "encoder.max_pos_emb": 512,
+      "encoder.context_size": 200,
+      "projector.model_type": "blip_2_qformer",
+      "projector.hidden_size": 1024,
+      "projector.intermediate_size": 4096,
+      "projector.num_attention_heads": 16,
+      "projector.num_hidden_layers": 2,
+      "projector.encoder_hidden_size": 1024,
+      "projector.cross_attention_frequency": 1,
+      "projector.position_embedding_type": "absolute",
+      "projector.layer_norm_eps": 1e-12,
+      "projector.vocab_size": 30522,
+      "text.model_type": "granite",
+      "text.hidden_size": 2048,
+      "text.intermediate_size": 4096,
+      "text.num_hidden_layers": 40,
+      "text.num_attention_heads": 16,
+      "text.num_key_value_heads": 4,
+      "text.vocab_size": 100353,
+      "text.max_position_embeddings": 16384,
+      "text.rope_theta": 10000,
+      "text.rope_type": "yarn",
+      "text.rope_factor": 4.0,
+      "text.rope_original_max_position_embeddings": 4096,
+      "text.rms_norm_eps": 1e-05,
+      "text.hidden_act": "silu",
+      "text.embedding_multiplier": 12.0,
+      "text.logits_scaling": 8.0,
+      "text.attention_multiplier": 0.0078125,
+      "text.residual_multiplier": 0.22,
+      "text.tie_word_embeddings": false
+    },
+    "varying_across_variants": [
+      "encoder_config.cat_hidden_layers",
+      "projector_config.encoder_hidden_size",
+      "text_config.max_position_embeddings",
+      "text_config.rope_scaling",
+      "model_type",
+      "architectures",
+      "transformers_version"
+    ]
+  },
+  "dtype": {
+    "expected": "bfloat16",
+    "source": "config",
+    "evidence": "config dtype bfloat16",
+    "details": {
+      "config_declared": "bfloat16",
+      "header_distribution": {
+        "I64": 16,
+        "BF16": 938
+      }
+    }
+  },
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "hann_periodic",
+    "normalization": "none",
+    "preemphasis": null,
+    "dither": 0.0,
+    "center": true,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": "htk"
+  },
+  "tokenizer": {
+    "type": "bpe",
+    "vocab_size": 100353,
+    "special_tokens": {
+      "bos": 100257,
+      "eos": 100257,
+      "pad": 100256,
+      "audio": 100352
+    },
+    "has_language_tokens": true,
+    "vocab_sha256": "cd9faddbc5d020a41fb6dfa6924c090bf987ede9092bc088f6a7c66aef416af2"
+  },
+  "capabilities": {
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt",
+      "ja"
+    ],
+    "language_detection": false,
+    "translation": true,
+    "translation_target_languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt",
+      "ja",
+      "it",
+      "zh"
+    ],
+    "translation_pairs": [
+      "en>fr",
+      "fr>en",
+      "en>de",
+      "de>en",
+      "en>es",
+      "es>en",
+      "en>pt",
+      "pt>en",
+      "en>ja",
+      "ja>en",
+      "en>it",
+      "en>zh"
+    ],
+    "timestamps": [
+      "none"
+    ],
+    "streaming": false,
+    "speaker_diarization": false
+  },
+  "upstream_benchmarks": [
+    {
+      "dataset": "LibriSpeech test-clean",
+      "language": "en",
+      "metric": "wer",
+      "score": null,
+      "score_unit": "percent",
+      "source": "model card",
+      "notes": "The 5.0 card reports Open ASR Leaderboard results as a chart, not a table; no numeric WER is published in text. The Stage-2 Oracle run is the accuracy baseline."
+    }
+  ],
+  "reference_framework": "transformers",
+  "reference_rationale": "Mainline transformers ships GraniteSpeechForConditionalGeneration and GraniteSpeechProcessor as first-class classes (the 5.0 card pins transformers_version=4.57.0; our env pins v5.8.1, which resolves the same class). The speech stack is byte-identical to granite-speech-4.1-2b: same Conformer encoder, Q-Former projector, Granite-4.0-1b-base LLM dims, and chat template. There are two differences. The decoder RoPE: rope_scaling={rope_type: yarn, factor: 4.0, original_max_position_embeddings: 4096} and max_position_embeddings=16384. The pretokenizer: transformers loads 5.0 as PreTrainedTokenizerFast, which applies the tokenizer.json regex, instead of GPT2Tokenizer.",
+  "architecture_pattern": "audio-llm",
+  "known_risks": [
+    "Architecture skeleton is byte-identical to granite-speech-4.1-2b; all of that intake's Conformer, Q-Former, GQA, Granite scalar-multiplier, audio-injection, and frontend risks apply verbatim.",
+    "Decoder RoPE is YaRN-extended. ggml_rope_ext must receive freq_scale=1/factor (0.25), ext_factor=1, n_ctx_orig=4096, beta_fast=32, beta_slow=1, and attn_factor=1 (ggml folds in the 1+0.1*ln(factor) mscale). Absent KVs must keep the unscaled pre-5.0 path bit-identical.",
+    "The pretokenizer splits punctuation before a newline differently from 4.x ('?\\n' is token 5380 instead of 30, 198), and the prompt contains such text. 5.0 GGUFs must carry tokenizer.ggml.pre=llama-bpe; 4.x GGUFs keep 'granite'.",
+    "16k context changes the input contract: max_audio_ms rises from ~377 s to ~1606 s, and a near-full context KV cache at F16 is ~1.3 GB (4 KV heads x 128 head_dim x 40 layers x 16384 positions x 2 bytes).",
+    "IBM still recommends segments of <= ~2 minutes: single-pass greedy decoding over 3-5 minute audio drops passages, and the transformers reference behaves the same. The 16k window is a hard cap, not a quality guarantee.",
+    "Keyword biasing accepts up to 2000 entries. The runtime fits the list into the remaining context budget and drops terms that do not fit.",
+    "Language-ID prompting ('The speech is in <language>. ...') is new in 5.0 and is not exposed by the runtime; --language remains a no-op for granite.",
+    "The checkpoint also ships out_llm.safetensors (a 100353x1024 F32 weight plus a bias). It is not the LLM head: that is 100353x2048 BF16 in model.safetensors, with tie_word_embeddings=false. The converter reads model.safetensors only."
+  ],
+  "intake_gaps": [
+    {
+      "field": "frontend.normalization",
+      "reason": "Accepted Gate B warning (declared none, GGUF per_utterance). preprocessor_config.json declares no normalization, but GraniteSpeechFeatureExtractor applies log10, a max-8 floor and /4 + 1 per utterance. The converter writes per_utterance for every Granite variant and the loader requires it."
+    }
+  ]
+}

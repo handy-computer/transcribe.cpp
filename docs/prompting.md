@@ -15,7 +15,7 @@ Probe `transcribe_model_supports()` for the matching feature bit.
 | Whisper | yes | yes | | yes |
 | Qwen3-ASR | yes | yes | | |
 | Voxtral (2507) | | | yes | |
-| Granite 4.0-1b / 4.1-2b | yes | | | |
+| Granite 4.0-1b / 4.1-2b / 5.0-2b | yes | | | |
 | Granite 4.1-2b-plus | yes | | | yes |
 | Canary 180m-flash / 1b-flash / 1b-v2 | | | | yes |
 | Fun-ASR-Nano | yes | | | |

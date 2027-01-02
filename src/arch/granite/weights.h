@@ -94,9 +94,18 @@ struct GraniteHParams {
     std::string dec_hidden_act;        // "silu"
     float       dec_rms_norm_eps            = 0.0f;
     float       dec_rope_theta              = 0.0f;
-    int32_t     dec_max_position_embeddings = 0;      // 4096
+    int32_t     dec_max_position_embeddings = 0;      // 4096 (16384 on 5.0-2b)
     bool        dec_tie_word_embeddings     = false;  // true on -plus only
     int32_t     dec_vocab_size              = 0;      // 100353
+
+    // Optional decoder RoPE scaling (YaRN on 5.0-2b). The defaults are the
+    // unscaled RoPE of the 4.x variants, whose GGUFs carry no such keys.
+    float   dec_rope_freq_scale  = 1.0f;
+    float   dec_rope_ext_factor  = 0.0f;
+    float   dec_rope_attn_factor = 1.0f;
+    float   dec_rope_beta_fast   = 32.0f;
+    float   dec_rope_beta_slow   = 1.0f;
+    int32_t dec_rope_n_ctx_orig  = 0;  // 0 = dec_max_position_embeddings
 
     // Granite-4 scalar multipliers. Each one is silently load-bearing —
     // missing any of them degrades accuracy without crashing.
@@ -136,6 +145,10 @@ struct GraniteHParams {
 };
 
 transcribe_status read_granite_hparams(const gguf_context * gguf, GraniteHParams & hp);
+
+// Reads and validates the optional decoder RoPE-scaling KVs. Needs
+// dec_max_position_embeddings. Called by read_granite_hparams; exposed for tests.
+transcribe_status read_granite_rope_scaling(const gguf_context * gguf, GraniteHParams & hp);
 
 // Weight slots - encoder (Conformer)
 

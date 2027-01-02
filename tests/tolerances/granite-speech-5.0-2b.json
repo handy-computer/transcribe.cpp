@@ -1,0 +1,82 @@
+{
+  "_comment": [
+    "granite-speech-5.0-2b. Budgets are those of granite.json except enc.block.15.out,",
+    "enc.out, dec.block.20.out and dec.block.39.out, whose max_abs is wider.",
+    "Measured on jfk, CPU (aarch64), BF16 weights, transformers 5.8.1 eager.",
+    "",
+    "The wider max_abs is BF16 activation rounding in the reference, not port drift.",
+    "The same reference run with F32 activations is far closer to C++ than to the",
+    "BF16 reference (max_abs):",
+    "                      C++ vs BF16 ref   C++ vs F32 ref   BF16 ref vs F32 ref",
+    "  enc.out                  15.07             4.13              14.98",
+    "  dec.block.20.out         97.76            16.40              81.37",
+    "  dec.block.39.out        148.6             12.33             136.7",
+    "Against the F32 reference these four tensors fit the granite.json budgets.",
+    "All mean_abs budgets are unchanged from granite.json."
+  ],
+  "enc.mel.in": {
+    "max_abs": 0.00015922437,
+    "mean_abs": 7.326e-06
+  },
+  "enc.input_linear.out": {
+    "max_abs": 0.0468,
+    "mean_abs": 0.00041
+  },
+  "enc.block.0.out": {
+    "max_abs": 0.0899,
+    "mean_abs": 0.00434
+  },
+  "enc.block.8.out": {
+    "max_abs": 0.0747,
+    "mean_abs": 0.00146
+  },
+  "enc.block.15.out": {
+    "max_abs": 20.0,
+    "mean_abs": 0.0307,
+    "_comment": "Measured 15.07 (one element, t=119 ch=109: BF16 ref -13.25, F32 ref 1.73, C++ 1.82)."
+  },
+  "enc.out": {
+    "max_abs": 20.0,
+    "mean_abs": 0.0307,
+    "_comment": "Same tensor as enc.block.15.out."
+  },
+  "proj.qformer.out": {
+    "max_abs": 0.0461,
+    "mean_abs": 0.000545
+  },
+  "proj.out": {
+    "max_abs": 0.143,
+    "mean_abs": 0.00118
+  },
+  "dec.token_emb": {
+    "max_abs": 0.0,
+    "mean_abs": 0.0,
+    "_comment": "Exact: any drift means the prompt token ids differ."
+  },
+  "dec.audio_injected": {
+    "max_abs": 0.143,
+    "mean_abs": 0.00101
+  },
+  "dec.block.0.out": {
+    "max_abs": 1.65,
+    "mean_abs": 0.011
+  },
+  "dec.block.20.out": {
+    "max_abs": 110.0,
+    "mean_abs": 0.0141,
+    "_comment": "Measured 97.76, against a reference max of 7968."
+  },
+  "dec.block.39.out": {
+    "max_abs": 165.0,
+    "mean_abs": 0.0551,
+    "_comment": "Measured 148.6, against a reference max of 3760."
+  },
+  "dec.out_before_head": {
+    "max_abs": 31.1,
+    "mean_abs": 0.198
+  },
+  "dec.logits_raw": {
+    "max_abs": 0.387,
+    "mean_abs": 0.0693
+  }
+}
