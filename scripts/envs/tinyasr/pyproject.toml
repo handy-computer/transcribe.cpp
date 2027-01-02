@@ -1,0 +1,13 @@
+[project]
+name = "transcribe-tinyasr-env"
+version = "0.1.0"
+description = "Env for tinyasr reference dumps, WER runs and conversion. The reference itself is the pinned Rust runtime (scripts/envs/tinyasr/oracle, built with cargo by scripts/lib/tinyasr_oracle.py)."
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "numpy>=1.26,<3",
+    "soundfile>=0.12",
+    "huggingface-hub>=0.30",
+    # Conversion-side helpers (Stage 3).
+    "safetensors>=0.4",
+    "gguf>=0.10",
+]

@@ -1,0 +1,411 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 23592e8..68c5011 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -16,6 +16,8 @@ crate-type = ["rlib", "staticlib"]
+ default = ["std"]
+ std = []
+ c-api = []
++# oracle patch (transcribe.cpp scripts/envs/tinyasr): reference driver API + tensor dumps
++oracle = ["std"]
+ 
+ [dependencies]
+ 
+diff --git a/src/context.rs b/src/context.rs
+index b207410..ce8cfe6 100644
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -51,6 +51,15 @@ impl ContextGraph {
+     /// Returns `None` if none of the phrases encode into >= 2 valid tokens.
+     pub fn from_phrases(pieces: &[String], allowed_ids: &[u32], phrases: &[&str], score: f32) -> Option<Self> {
+         let score = if score > 0.0 && score.is_finite() { score } else { DEFAULT_CONTEXT_SCORE };
++        let seqs = Self::phrase_seqs(pieces, allowed_ids, phrases);
++        if seqs.is_empty() {
++            return None;
++        }
++        Some(Self::from_token_seqs(&seqs, pieces.len(), score))
++    }
++
++    /// oracle patch: the token-id sequences `from_phrases` builds its graph from (split out unchanged).
++    pub(crate) fn phrase_seqs(pieces: &[String], allowed_ids: &[u32], phrases: &[&str]) -> Vec<Vec<u32>> {
+         let bpe = BpeEncoder::new(pieces, allowed_ids);
+         let mut seqs: Vec<Vec<u32>> = Vec::new();
+         for &raw in phrases.iter().take(MAX_PHRASES * 2) {
+@@ -77,10 +86,7 @@ impl ContextGraph {
+                 }
+             }
+         }
+-        if seqs.is_empty() {
+-            return None;
+-        }
+-        Some(Self::from_token_seqs(&seqs, pieces.len(), score))
++        seqs
+     }
+ 
+     /// Build the Aho-Corasick automaton directly from token ID sequences (also used by unit tests).
+diff --git a/src/lib.rs b/src/lib.rs
+index 1928d30..611a5f5 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -55,6 +55,8 @@ mod file;
+ #[cfg(all(not(feature = "std"), not(target_arch = "wasm32"), not(test)))]
+ mod no_std_runtime;
+ mod onnx;
++#[cfg(feature = "oracle")]
++pub mod oracle;
+ mod par;
+ mod pool;
+ mod session;
+diff --git a/src/model.rs b/src/model.rs
+index bda7d67..d6a490d 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1828,6 +1828,10 @@ impl Model {
+             }
+             let ls = states.as_deref_mut().map(|all| &mut all[s][..]);
+             st.forward(&mut cur, t, ls, left, masked, self.pos_dim);
++            #[cfg(feature = "oracle")]
++            if left == 0 {
++                crate::oracle::dump(&alloc::format!("enc.stack.{s}.out"), "encoder", &cur, &[t, cd]);
++            }
+             outs.push(copy(&cur));
+         }
+         // full-dim output: the last stack, then the extra channels of earlier, wider stacks
+@@ -1860,12 +1864,19 @@ impl Model {
+     /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
+     pub fn encode_full(&self, feats: &[f32], t: usize, lang: usize) -> (Vec<f32>, usize) {
+         if let Some(z) = &self.zap {
+-            return z.encode(feats, t, &self.lang_vec[lang], 0, 0);
++            #[cfg(feature = "oracle")]
++            crate::oracle::dump("frontend.fbank", "frontend", feats, &[t, BINS]);
++            let r = z.encode(feats, t, &self.lang_vec[lang], 0, 0);
++            #[cfg(feature = "oracle")]
++            crate::oracle::dump("enc.out", "encoder", &r.0, &[r.1, r.0.len() / r.1.max(1)]);
++            return r;
+         }
+         let Some(emb) = &self.embed else {
+             return (Vec::new(), 0);
+         };
+         // the front end's buffers (each t x 19 x 128) go as soon as they are used, before the encoder runs
++        #[cfg(feature = "oracle")]
++        crate::oracle::dump("frontend.fbank", "frontend", feats, &[t, BINS]);
+         let (mut e, tc) = {
+             // with ConvNeXt's 3 rows of zero context on each side
+             let (rows, tc) = emb.convs(feats, t, 3);
+@@ -1874,8 +1885,15 @@ impl Model {
+             (emb.finish(&x, tc), tc)
+         };
+         let lv = &self.lang_vec[lang];
++        #[cfg(feature = "oracle")]
++        crate::oracle::dump("enc.embed.out", "encoder", &e, &[tc, lv.len()]);
+         e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
+-        self.encode(e, tc, None, &[])
++        #[cfg(feature = "oracle")]
++        crate::oracle::dump("enc.lang.out", "encoder", &e, &[tc, lv.len()]);
++        let r = self.encode(e, tc, None, &[]);
++        #[cfg(feature = "oracle")]
++        crate::oracle::dump("enc.out", "encoder", &r.0, &[r.1, r.0.len() / r.1.max(1)]);
++        r
+     }
+ 
+     fn decoder_out(&self, ctx: &[u32], h: &[f32], lang: usize) -> Vec<f32> {
+@@ -2385,6 +2403,8 @@ impl Model {
+     fn greedy_tdt(&self, dur: &Linear, enc: &[f32], t: usize, lang: usize, dec: &mut Decoding, frame0: u32) -> Vec<Token> {
+         let ep = self.joiner.enc.apply(enc, t);
+         let jd = self.joiner.enc.n();
++        #[cfg(feature = "oracle")]
++        crate::oracle::dump("joiner.enc_proj", "decoder", &ep, &[t, jd]);
+         let (out, ids) = &self.joiner.out[lang];
+         let mut toks = Vec::new();
+         let mut h = vec![0.0; jd];
+@@ -2397,6 +2417,8 @@ impl Model {
+             let dl = dur.apply(&h, 1);
+             let best = argmax(&logit, 0);
+             let id = ids[best];
++            #[cfg(feature = "oracle")]
++            crate::oracle::joint_step(frame0 + i as u32, id, &dec.out, &h, &logit, &dl);
+             let mut d;
+             if id == 0 {
+                 d = argmax(&dl, 1); // a blank always moves on
+@@ -2518,6 +2540,12 @@ impl Model {
+         (toks, p)
+     }
+ 
++    /// oracle patch: the token ids language `lang` may emit (its joiner output rows, in order).
++    #[cfg(feature = "oracle")]
++    pub(crate) fn allowed_ids(&self, lang: usize) -> &[u32] {
++        &self.joiner.out[lang].1
++    }
++
+     pub fn has_head(&self) -> bool {
+         self.head.is_some()
+     }
+diff --git a/src/oracle.rs b/src/oracle.rs
+new file mode 100644
+index 0000000..03cc981
+--- /dev/null
++++ b/src/oracle.rs
+@@ -0,0 +1,226 @@
++//! oracle patch (transcribe.cpp `scripts/envs/tinyasr`): reference driver API and tensor dumps. Not upstream.
++//!
++//! Model-level entry points over the library's own code paths (no VAD, no pause compression, no piece cutting):
++//! - [`Oracle::offline`]: `Model::encode_audio` + `Model::search` (beam 1 = greedy_tdt; beam > 1 = beam_tdt with the
++//!   greedy fallback), optional context phrases through `Model::build_context_phrases`;
++//! - [`Oracle::stream`]: `Model::stream` (`Stream::accept` in pushes, then `finish`);
++//! - [`Oracle::head`]: `Model::full_head` (greedy + end-of-turn head).
++//!
++//! Text is `text::words` -> `text::units` -> `text::show_quotes`, joined with a space unless a unit joins; word times
++//! are `text::spans` with no VAD flags (every frame counts as voiced-unknown, i.e. no trimming).
++//!
++//! Tensor dumps: [`begin`] with a directory makes the `dump` hooks in model.rs / zapformer.rs write
++//! `<dir>/<name>.f32` (raw little-endian f32, row-major) for the first call of each name, and the greedy joint steps
++//! (up to `joint_max`) as `dec.greedy.*`; [`end`] writes `<dir>/index.json` listing name, stage and shape.
++
++use std::collections::BTreeMap;
++use std::io::Write;
++use std::path::{Path, PathBuf};
++use std::string::String;
++use std::sync::Mutex;
++use std::vec::Vec;
++
++use crate::model::{Model, Token};
++
++struct Sink {
++    dir: PathBuf,
++    seen: Vec<(String, String, Vec<usize>)>,
++    joint_max: usize,
++    joint: BTreeMap<&'static str, (Vec<f32>, usize)>, // name -> (rows, row width)
++    joint_n: usize,
++}
++
++static SINK: Mutex<Option<Sink>> = Mutex::new(None);
++
++fn write_f32(path: &Path, data: &[f32]) {
++    let mut f = std::fs::File::create(path).expect("oracle: create dump file");
++    let mut b = Vec::with_capacity(data.len() * 4);
++    for v in data {
++        b.extend_from_slice(&v.to_le_bytes());
++    }
++    f.write_all(&b).expect("oracle: write dump file");
++}
++
++/// Start dumping into `dir` (None: dumps off).
++pub fn begin(dir: Option<&Path>, joint_max: usize) {
++    let mut g = SINK.lock().unwrap();
++    *g = dir.map(|d| {
++        std::fs::create_dir_all(d).expect("oracle: create dump dir");
++        Sink { dir: d.to_path_buf(), seen: Vec::new(), joint_max, joint: BTreeMap::new(), joint_n: 0 }
++    });
++}
++
++/// Stop dumping: write the greedy joint steps and `index.json`.
++pub fn end() {
++    let mut g = SINK.lock().unwrap();
++    let Some(mut s) = g.take() else { return };
++    let joint = core::mem::take(&mut s.joint);
++    for (name, (rows, w)) in joint {
++        let n = if w == 0 { 0 } else { rows.len() / w };
++        write_f32(&s.dir.join(format!("{name}.f32")), &rows);
++        s.seen.push((name.into(), "decoder".into(), vec![n, w]));
++    }
++    let mut j = String::from("{\"tensors\": [");
++    for (i, (name, stage, shape)) in s.seen.iter().enumerate() {
++        if i > 0 {
++            j.push_str(", ");
++        }
++        let dims: Vec<String> = shape.iter().map(|d| d.to_string()).collect();
++        j.push_str(&format!("{{\"name\": \"{name}\", \"stage\": \"{stage}\", \"shape\": [{}]}}", dims.join(", ")));
++    }
++    j.push_str("]}\n");
++    std::fs::write(s.dir.join("index.json"), j).expect("oracle: write index.json");
++}
++
++/// A dump hook: the first call of each `name` while dumping is on writes `data` (shape `shape`).
++pub(crate) fn dump(name: &str, stage: &str, data: &[f32], shape: &[usize]) {
++    let mut g = SINK.lock().unwrap();
++    let Some(s) = g.as_mut() else { return };
++    if s.seen.iter().any(|(n, _, _)| n == name) {
++        return;
++    }
++    assert_eq!(shape.iter().product::<usize>(), data.len(), "oracle: dump {name}: shape {shape:?} vs {} values", data.len());
++    write_f32(&s.dir.join(format!("{name}.f32")), data);
++    s.seen.push((name.into(), stage.into(), shape.to_vec()));
++}
++
++/// A greedy TDT joint evaluation: frame, the arg-max token, the decoder output (before decoder_proj's sum), the joiner
++/// hidden (tanh), the language's masked logits and the duration logits. Only the first `joint_max` of a dump session.
++pub(crate) fn joint_step(frame: u32, id: u32, dec: &[f32], h: &[f32], logit: &[f32], dl: &[f32]) {
++    let mut g = SINK.lock().unwrap();
++    let Some(s) = g.as_mut() else { return };
++    if s.joint_n >= s.joint_max {
++        return;
++    }
++    s.joint_n += 1;
++    let mut push = |name: &'static str, v: &[f32]| {
++        let e = s.joint.entry(name).or_insert_with(|| (Vec::new(), v.len()));
++        e.0.extend_from_slice(v);
++    };
++    push("dec.greedy.frame", &[frame as f32]);
++    push("dec.greedy.token", &[id as f32]);
++    push("dec.greedy.dec_out", dec);
++    push("dec.greedy.joint_hidden", h);
++    push("dec.greedy.logits", logit);
++    push("dec.greedy.dur_logits", dl);
++}
++
++/// A decoded token (id, 40 ms output frame, log-probability).
++#[derive(Clone, Copy, Debug)]
++pub struct Tok {
++    pub id: u32,
++    pub frame: u32,
++    pub logp: f32,
++}
++
++/// A timed output unit (word, or character / syllable for `join` units).
++#[derive(Clone, Debug)]
++pub struct OutWord {
++    pub text: String,
++    pub start: f32,
++    pub end: f32,
++    pub join: bool,
++}
++
++/// One decode: tokens, the text and the timed words.
++#[derive(Clone, Debug, Default)]
++pub struct Out {
++    pub tokens: Vec<Tok>,
++    pub text: String,
++    pub words: Vec<OutWord>,
++}
++
++/// A loaded .tzf model (uncompressed bytes).
++pub struct Oracle {
++    m: Model,
++}
++
++impl Oracle {
++    pub fn load(bytes: &[u8]) -> Result<Oracle, String> {
++        Model::from_bytes(bytes).map(|m| Oracle { m }).map_err(String::from)
++    }
++
++    pub fn langs(&self) -> Vec<String> {
++        self.m.langs.iter().map(|l| l.code.clone()).collect()
++    }
++
++    /// The model's index of `code` (the library's own resolution: exact code, else the first variant of a base).
++    pub fn lang(&self, code: &str) -> Result<usize, String> {
++        let codes = self.langs();
++        let refs: Vec<&str> = codes.iter().map(String::as_str).collect();
++        crate::one_lang(&refs, code)
++    }
++
++    pub fn pieces(&self) -> &[String] {
++        &self.m.pieces
++    }
++
++    pub fn allowed_ids(&self, lang: usize) -> Vec<u32> {
++        self.m.allowed_ids(lang).to_vec()
++    }
++
++    pub fn chunk(&self) -> usize {
++        self.m.chunk
++    }
++
++    pub fn left(&self) -> usize {
++        self.m.left
++    }
++
++    pub fn has_head(&self) -> bool {
++        self.m.has_head()
++    }
++
++    /// The token-id sequences `Model::build_context_phrases` builds its graph from.
++    pub fn phrase_seqs(&self, lang: usize, phrases: &[&str]) -> Vec<Vec<u32>> {
++        crate::context::ContextGraph::phrase_seqs(&self.m.pieces, self.m.allowed_ids(lang), phrases)
++    }
++
++    /// Full-context decode of the whole clip.
++    pub fn offline(&self, audio: &[f32], lang: usize, beam: usize, phrases: &[&str], score: f32) -> Out {
++        let cg = if phrases.is_empty() { None } else { self.m.build_context_phrases(lang, phrases, score) };
++        let toks = match self.m.encode_audio(audio, lang) {
++            Some((enc, te)) => self.m.search(&enc, te, lang, beam.max(1), false, cg.as_ref()),
++            None => Vec::new(),
++        };
++        self.out(&toks, lang)
++    }
++
++    /// Streaming decode: `Stream::accept` in pushes of `push` samples, then `finish`. Also returns the encoder output
++    /// of every chunk (frames x dim, as the stream kept it) and its width.
++    pub fn stream(&self, audio: &[f32], lang: usize, push: usize) -> (Out, Vec<f32>) {
++        let mut st = self.m.stream(lang);
++        st.keep_enc = true;
++        let mut toks = Vec::new();
++        for c in audio.chunks(push.max(1)) {
++            toks.extend(st.accept(c));
++        }
++        toks.extend(st.finish());
++        let enc = core::mem::take(&mut st.enc);
++        (self.out(&toks, lang), enc)
++    }
++
++    /// `Model::full_head`: greedy decode of the clip and P(the speaker has finished) (None: no head in the file).
++    pub fn head(&self, audio: &[f32], lang: usize) -> (Out, Option<f32>) {
++        let (toks, p) = self.m.full_head(audio, lang);
++        (self.out(&toks, lang), p)
++    }
++
++    fn out(&self, toks: &[Token], lang: usize) -> Out {
++        let li = &self.m.langs[lang];
++        let ws = crate::text::words(&self.m.pieces, toks, 0.0);
++        let ws = crate::text::units(ws, li.units);
++        let spans = crate::text::spans(&ws, 0.0, |_| None);
++        let mut text = String::new();
++        let mut words = Vec::with_capacity(ws.len());
++        for (w, (start, end)) in ws.into_iter().zip(spans) {
++            let t = crate::text::show_quotes(w.w, li);
++            if !text.is_empty() && !w.join {
++                text.push(' ');
++            }
++            text.push_str(&t);
++            words.push(OutWord { text: t, start, end, join: w.join });
++        }
++        Out { tokens: toks.iter().map(|t| Tok { id: t.id, frame: t.frame, logp: t.logp }).collect(), text, words }
++    }
++}
+diff --git a/src/zapformer.rs b/src/zapformer.rs
+index 7a54c72..42fde5b 100644
+--- a/src/zapformer.rs
++++ b/src/zapformer.rs
+@@ -833,7 +833,17 @@ impl ZapEncoder {
+             return (Vec::new(), 0);
+         }
+         let d0 = self.d0;
++        #[cfg(feature = "oracle")]
++        let full = chunk_size == 0;
++        #[cfg(feature = "oracle")]
++        if full {
++            crate::oracle::dump("enc.embed.out", "encoder", &e, &[tc, d0]);
++        }
+         e.chunks_exact_mut(d0).for_each(|r| add(r, lang_vec));
++        #[cfg(feature = "oracle")]
++        if full {
++            crate::oracle::dump("enc.lang.out", "encoder", &e, &[tc, d0]);
++        }
+ 
+         // Pad to multiple of ds_max by repeating the last frame
+         let t_pad = tc.div_ceil(self.ds_max) * self.ds_max;
+@@ -846,8 +856,13 @@ impl ZapEncoder {
+         }
+ 
+         let left_chunks = if chunk_size > 0 { left_frames / chunk_size } else { 0 };
+-        for st in &self.stacks {
++        #[allow(unused_variables)]
++        for (si, st) in self.stacks.iter().enumerate() {
+             st.forward(&mut e, t_pad, d0, chunk_size, left_chunks);
++            #[cfg(feature = "oracle")]
++            if full {
++                crate::oracle::dump(&alloc::format!("enc.stack.{si}.out"), "encoder", &e, &[t_pad, e.len() / t_pad]);
++            }
+         }
+ 
+         // Output downsample_by(out_ds) + truncate to ceil(tc / out_ds) + out_norm

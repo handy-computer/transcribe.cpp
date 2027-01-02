@@ -1,0 +1,19 @@
+[package]
+name = "tinyasr-oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "transcribe.cpp reference driver for the tinyasr family: runs the pinned dkaraush/tinyasr runtime (with scripts/envs/tinyasr/oracle.patch) at the Model level and dumps tensors."
+
+[dependencies]
+# The pinned upstream checkout with oracle.patch applied; scripts/lib/tinyasr_oracle.py creates it.
+tinyasr = { path = "../../../../build/tinyasr-oracle/upstream", features = ["oracle"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# Standalone: not a member of the repo-root bindings workspace.
+[workspace]

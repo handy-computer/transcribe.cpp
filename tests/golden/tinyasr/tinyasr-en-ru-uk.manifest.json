@@ -6,7 +6,198 @@
     "hf_repo": "TelegramMessenger/TinyASR",
     "hf_revision": "688bb321efd4609a4ff1378647faba0a6ce4e48e"
   },
+  "reference": {
+    "kind": "author_repo_tinyasr",
+    "source": "https://github.com/dkaraush/tinyasr/tree/82df8aaa266baacd80f54f80459028dd24e55b31",
+    "revision": "82df8aaa266baacd80f54f80459028dd24e55b31",
+    "patch": "scripts/envs/tinyasr/oracle.patch",
+    "driver": "scripts/envs/tinyasr/oracle",
+    "weights": "models/en-ru-uk.tzf.gz (shipped INT4 runtime pack)",
+    "kernel": "TINYASR_KERNEL=f32 (the runtime's exact path)",
+    "entrypoint": "scripts/dump_reference_tinyasr_author.py",
+    "env": "tinyasr",
+    "dump_args": [
+      "--variant",
+      "tinyasr-en-ru-uk"
+    ]
+  },
   "expected_dtype": "q4_0",
   "dtype_source": "manual",
-  "_skeleton": true
+  "frontend": {
+    "sample_rate": 16000,
+    "n_mels": 80,
+    "hop_length": 160,
+    "fft_size": 512,
+    "window": "povey (hann^0.85)",
+    "normalization": "none",
+    "preemphasis": 0.97,
+    "dither": 0.0,
+    "center": null,
+    "padding_mode": "reflect",
+    "mel_filterbank_norm": "htk",
+    "win_length": 400,
+    "snip_edges": false,
+    "log_floor": "FLT_EPSILON",
+    "mel_low_hz": 20,
+    "mel_high_hz": 7600
+  },
+  "tokenizer_summary": {
+    "type": "sentencepiece",
+    "vocab_size": 3104,
+    "special_tokens": {
+      "blank": 0,
+      "sos_eos": 1,
+      "unk": 2,
+      "word_boundary": 3,
+      "eou": 12,
+      "quote_open": 13,
+      "quote_close": 14
+    },
+    "vocab_sha256": "2c7ab4173ca7b0ccf54bcf300df9de226a5eb2ab5bb5571e82b32a0305a8d301"
+  },
+  "capabilities": {
+    "languages": [
+      "en",
+      "ru",
+      "uk"
+    ],
+    "language_detection": false,
+    "translation": false,
+    "timestamps": [
+      "word"
+    ],
+    "streaming": true,
+    "speaker_diarization": false
+  },
+  "head_type": "tdt",
+  "default_beam": 4,
+  "tolerance_file": "tests/tolerances/tinyasr-en-ru-uk.json",
+  "transcript_compare": "exact",
+  "word_timestamps_compare": "exact",
+  "_word_timestamps_compare_note": "Reference words are text::spans(words, 0, no VAD flags): a word ends at its last emission and starts at its first, both moved back by 0.32 s (40 ms frames), never before the previous word's end; gaps of <= 3 frames are closed.",
+  "_cases_note": "decode = greedy tensor dumps + transcript at beam 4 (default) unless dump_args --beam 1; stream = Stream::accept/finish (320 ms pushes); turn = Model::full_head on the last 30 s. C++ greedy selection (cpp_env TRANSCRIBE_TINYASR_BEAM) is provisional: Stage 4 fixes the mechanism.",
+  "cases": [
+    {
+      "id": "jfk",
+      "audio": "jfk",
+      "language": "en",
+      "stages": [
+        "decode"
+      ],
+      "_note": "primary tensor case: fbank, embed, lang add, 6 stacks, enc.out, joiner.enc_proj, 16 greedy joint steps; transcript at beam 4"
+    },
+    {
+      "id": "jfk-greedy",
+      "audio": "jfk",
+      "language": "en",
+      "stages": [
+        "decode"
+      ],
+      "_note": "greedy (beam 1): the tensor-parity decode",
+      "dump_args": [
+        "--beam",
+        "1"
+      ],
+      "cpp_env": {
+        "TRANSCRIBE_TINYASR_BEAM": "1"
+      }
+    },
+    {
+      "id": "jfk-auto",
+      "audio": "jfk",
+      "language": "auto",
+      "stages": [
+        "decode"
+      ],
+      "_note": "no hint = the pack's first language (en); must equal jfk"
+    },
+    {
+      "id": "ru-short",
+      "audio": "ru-short",
+      "language": "ru",
+      "stages": [
+        "decode"
+      ],
+      "_note": "Russian: lang_embed row 1, mask shared + English + ru block"
+    },
+    {
+      "id": "uk-short",
+      "audio": "uk-short",
+      "language": "uk",
+      "stages": [
+        "decode"
+      ],
+      "_note": "Ukrainian: lang_embed row 2, mask shared + English + uk block (own letters ґҐ)"
+    },
+    {
+      "id": "uk-short-vocab",
+      "audio": "uk-short",
+      "language": "uk",
+      "stages": [
+        "decode"
+      ],
+      "_note": "context biasing: 'Маріанських островів' turns 'морянських островів' into 'Маріанських Островів' (as-is / lowercase / title-case phrase variants, score 1.3)",
+      "dump_args": [
+        "--phrases",
+        "Маріанських островів"
+      ],
+      "cpp_args": [
+        "--vocabulary",
+        "Маріанських островів"
+      ]
+    },
+    {
+      "id": "jfk-stream",
+      "audio": "jfk",
+      "language": "en",
+      "stages": [
+        "stream"
+      ],
+      "cpp_args": [
+        "--stream-chunk-ms",
+        "320",
+        "--backend",
+        "cpu",
+        "--threads",
+        "1"
+      ],
+      "_note": "model streaming: 16-frame chunks at 50 Hz (320 ms), 128 frames left context, greedy; byte-equal gate"
+    },
+    {
+      "id": "turn-complete-en",
+      "audio": "turn-complete-en",
+      "language": "en",
+      "stages": [
+        "turn"
+      ],
+      "_note": "end of turn, finished question (p ~ 0.59, ended)"
+    },
+    {
+      "id": "turn-incomplete-en",
+      "audio": "turn-incomplete-en",
+      "language": "en",
+      "stages": [
+        "turn"
+      ],
+      "_note": "end of turn, trailing 'and' (p ~ 0.009, not ended)"
+    },
+    {
+      "id": "turn-uncertain-en",
+      "audio": "turn-uncertain-en",
+      "language": "en",
+      "stages": [
+        "turn"
+      ],
+      "_note": "end of turn, uncertain (p ~ 0.23, not ended)"
+    },
+    {
+      "id": "jfk-turn",
+      "audio": "jfk",
+      "language": "en",
+      "stages": [
+        "turn"
+      ],
+      "_note": "end of turn on jfk (p ~ 0.80, ended)"
+    }
+  ]
 }

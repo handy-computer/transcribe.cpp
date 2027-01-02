@@ -41,6 +41,21 @@ and is recorded here so each clip can be traced back.
 Regenerate the source pool, not the clips themselves, with
 `uv run scripts/wer/ingest.py fleurs <lang>`.
 
+## tinyasr reference clips (FLEURS)
+
+Golden-manifest cases for `tinyasr-hu-fi-et` (`tests/golden/tinyasr/`). Rule:
+the first utterance of 9-11 s, in `samples/wer/fleurs-<lang>.manifest.jsonl`
+order, copied byte-for-byte (16 kHz mono PCM16 as `ingest.py` wrote it).
+
+Source: [google/fleurs](https://huggingface.co/datasets/google/fleurs), test
+split, licensed **CC-BY-4.0**.
+
+| file | duration | config | FLEURS utterance id |
+| --- | ---: | --- | --- |
+| `hu-short.wav` | 10.14 s | `hu_hu` | 1002334602329362802 |
+| `fi-short.wav` | 9.60 s | `fi_fi` | 10443399549998330739 |
+| `et-short.wav` | 9.24 s | `et_ee` | 10055942360523460029 |
+
 ## Language ID clips (FLEURS)
 
 Fixtures for the ecapa_tdnn (LANGID) family, carried over byte-for-byte from

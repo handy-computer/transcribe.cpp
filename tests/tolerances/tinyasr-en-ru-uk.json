@@ -1,0 +1,238 @@
+{
+  "_comment": [
+    "tinyasr tinyasr-en-ru-uk: PROVISIONAL per-tensor tolerances (Stage 2). Stage 4 finalizes them against observed C++ drift.",
+    "Magnitude-aware: max_abs = max(1e-4 x p99_abs, 1e-6), mean_abs = max(1e-5 x rms, 1e-6), taking the max p99_abs / rms over every case that dumps the tensor.",
+    "Reference: the shipped INT4 pack through the pinned dkaraush/tinyasr runtime (+ scripts/envs/tinyasr/oracle.patch) on TINYASR_KERNEL=f32 (dequantized weights, f32 activations). The C++ Q4_0 path quantizes activations to Q8_0 blocks, so real drift is expected well above these budgets: investigate, then set measured values.",
+    "dec.greedy.* are the first 16 greedy joint evaluations (frame, token, decoder output, tanh hidden, the language's masked logits, duration logits); dec.greedy.frame / dec.greedy.token are integers and must match exactly.",
+    "Entries with _provisional: true mean finalization has not run. Do NOT ship while _provisional entries remain."
+  ],
+  "dec.greedy.dec_out": {
+    "max_abs": 0.000295,
+    "mean_abs": 8.54e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "dec.greedy.dur_logits": {
+    "max_abs": 0.0021,
+    "mean_abs": 0.000113,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "dec.greedy.frame": {
+    "max_abs": 0.00594,
+    "mean_abs": 0.000352,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "dec.greedy.joint_hidden": {
+    "max_abs": 9.98e-05,
+    "mean_abs": 5.51e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "dec.greedy.logits": {
+    "max_abs": 0.00298,
+    "mean_abs": 0.000102,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "dec.greedy.token": {
+    "max_abs": 0.299,
+    "mean_abs": 0.0179,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.embed.out": {
+    "max_abs": 6.83e-05,
+    "mean_abs": 1.78e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.lang.out": {
+    "max_abs": 6.53e-05,
+    "mean_abs": 1.8e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.out": {
+    "max_abs": 3.72e-05,
+    "mean_abs": 1.14e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.stack.0.out": {
+    "max_abs": 6.78e-05,
+    "mean_abs": 2.29e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.stack.1.out": {
+    "max_abs": 6.43e-05,
+    "mean_abs": 1.99e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.stack.2.out": {
+    "max_abs": 5.65e-05,
+    "mean_abs": 1.72e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.stack.3.out": {
+    "max_abs": 4.57e-05,
+    "mean_abs": 1.33e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.stack.4.out": {
+    "max_abs": 3.91e-05,
+    "mean_abs": 1.31e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "enc.stack.5.out": {
+    "max_abs": 4.21e-05,
+    "mean_abs": 1.52e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "frontend.fbank": {
+    "max_abs": 0.00159,
+    "mean_abs": 0.000139,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "joiner.enc_proj": {
+    "max_abs": 0.00021,
+    "mean_abs": 7.02e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk",
+      "jfk-auto",
+      "jfk-greedy",
+      "ru-short",
+      "uk-short",
+      "uk-short-vocab"
+    ]
+  },
+  "stream.enc.out": {
+    "max_abs": 3.32e-05,
+    "mean_abs": 1.02e-06,
+    "_provisional": true,
+    "_seen_in": [
+      "jfk-stream"
+    ]
+  }
+}

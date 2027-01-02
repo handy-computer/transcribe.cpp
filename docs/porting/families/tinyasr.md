@@ -1,7 +1,8 @@
 # TinyASR
 
-Status: research. The Stage 1 intakes are drafted for the two reference
-variants, and the owner has signed off scope (2027-01-02).
+Status: oracle. The Stage 1 intakes are signed off (2027-01-02). The Stage 2
+oracle packet (reference dumps, golden manifests, provisional tolerances,
+reference WER) exists for both reference variants.
 
 ## Identity
 
@@ -94,15 +95,60 @@ Architecture (en-ru-uk; hu-fi-et in its intake):
 | `Q4_0` (default) | shipped INT4 pack, lossless import | INT4 g64 f16-scale -> two Q4_0 blocks per group (codes -7..7 fit). Zapformer: INT8 f16-scale -> Q8_0, exact, so the whole pack imports exactly. Zipformer: INT4 rows not a multiple of 32 (101 tensors) and INT8 per-row f32-scale parts stay F32, dequantized, exact. Bit-identical weights to what users run. |
 | `F32` | F32 master checkpoint | pre-quantization weights, a different model from the default; only for packs with an original master |
 | `Q8_0` | F32 master checkpoint | as above |
+| `F32` (expanded from the pack) | shipped INT4 pack, dequantized | validation artifact only, not shipped: exactly the weights the reference computes with (`TINYASR_KERNEL=f32`), so it is the reference-dtype GGUF for Stage 4 tensor and exact-text parity. Same compute path as every preset (ggml takes the stored weight type); no API or env switch. |
 
 ## Commands
 
-Reference run (Stage 2 to finalize):
+The reference toolchain is `cargo` (the pinned Rust runtime) plus `uv`.
+`scripts/lib/tinyasr_oracle.py` does three things on first use, all under
+`build/tinyasr-oracle/`:
+
+- sparse-checks-out `dkaraush/tinyasr` @ `82df8aa5` and applies
+  `scripts/envs/tinyasr/oracle.patch`;
+- builds the driver `scripts/envs/tinyasr/oracle`;
+- downloads and gunzips the packs, checking each against
+  `checkpoints/manifest.json` `runtime_sha256`.
+
+Every driver run sets `TINYASR_KERNEL=f32`.
+
+The patch adds an `oracle` cargo feature to the runtime. Under that feature it
+adds:
+
+- a Model-level API: whole clip, no VAD, no pause compression, no piece
+  cutting;
+- `Model::allowed_ids`;
+- `ContextGraph::phrase_seqs`, split out of `from_phrases` unchanged;
+- dump hooks that write only while a dump session is open.
+
+Without the feature, nothing changes.
+
+Reference dumps, all golden cases, through validate.py:
 
 ```bash
-uv run --project scripts/envs/tinyasr scripts/dump_reference_tinyasr.py \
-  --variant tinyasr-en-ru-uk --language en samples/jfk.wav
+uv run scripts/validate.py ref --family tinyasr --variant tinyasr-en-ru-uk
+uv run scripts/validate.py ref --family tinyasr --variant tinyasr-hu-fi-et
 ```
+
+One case by hand (subcommands: `decode`, `stream`, `turn`):
+
+```bash
+uv run --project scripts/envs/tinyasr scripts/dump_reference_tinyasr_author.py decode \
+  --variant tinyasr-en-ru-uk --language en --audio samples/jfk.wav \
+  --out build/validate/tinyasr/tinyasr-en-ru-uk/jfk/ref
+```
+
+Reference WER (beam 4 unless `--beam 1`):
+
+```bash
+uv run --project scripts/envs/tinyasr scripts/wer/run_reference_tinyasr_author.py \
+  --variant tinyasr-en-ru-uk --language en \
+  --manifest samples/wer/librispeech-test-clean.manifest.jsonl \
+  --out reports/wer/tinyasr-en-ru-uk-REF.librispeech-test-clean.jsonl --jobs 8
+uv run scripts/wer/score.py reports/wer/tinyasr-en-ru-uk-REF.librispeech-test-clean.jsonl
+```
+
+FLEURS manifests: `uv run --python 3.12 scripts/wer/ingest.py fleurs --lang <l>`.
+datasets 3.6 fails under Python 3.14.
 
 Conversion (Stage 3 to finalize):
 
@@ -116,9 +162,91 @@ uv run scripts/convert-tinyasr.py --repo TelegramMessenger/TinyASR --pack en-ru-
 Validation:
 
 ```bash
-uv run scripts/preflight.py --family tinyasr --variant tinyasr-en-ru-uk --gate A
 uv run scripts/validate.py all --family tinyasr --variant tinyasr-en-ru-uk
 ```
+
+## Oracle (Stage 2)
+
+Golden manifests: `tests/golden/tinyasr/<variant>.manifest.json`.
+Tolerances: `tests/tolerances/<variant>.json`, provisional.
+
+Cases:
+
+- `tinyasr-en-ru-uk` (11 cases):
+  - `jfk` (primary tensor case), `jfk-greedy`, `jfk-auto`, `ru-short`,
+    `uk-short`;
+  - `uk-short-vocab` (context biasing);
+  - `jfk-stream`;
+  - four end-of-turn cases: `turn-complete-en`, `turn-incomplete-en`,
+    `turn-uncertain-en`, `jfk-turn`.
+- `tinyasr-hu-fi-et` (6 cases): `hu-short` (primary), `hu-short-greedy`,
+  `hu-short-auto`, `fi-short`, `et-short`, `hu-short-stream`.
+
+Tensors per decode case (greedy run):
+
+- `frontend.fbank` [T, 80]
+- `enc.embed.out` and `enc.lang.out` [T/2, d0]
+- `enc.stack.{s}.out`: Zipformer [T/2, dim_s] at 50 Hz; Zapformer
+  [t_pad, width]
+- `enc.out` [T_enc, 512]
+- `joiner.enc_proj` [T_enc, 512]
+- `dec.greedy.*`: the first 16 joint steps (frame, token, decoder output,
+  tanh hidden, masked logits, duration logits)
+
+Stream cases add `stream.enc.out`. Turn cases write `turn.json`
+(`p`, `ended` at p > 0.5, crop to the last 30 s).
+
+Reference WER (beam 4, whole clips, `TINYASR_KERNEL=f32`). Publisher
+numbers are context only: INT4 with integer kernels, VAD pieces and their
+own normalization.
+
+| Variant | Dataset | N | Reference WER | Publisher |
+|---|---|---:|---:|---:|
+| en-ru-uk | LibriSpeech test-clean | 2620 | 3.83% (greedy 4.15%) | n/a |
+| en-ru-uk | FLEURS en | 647 | 7.21% | 7.8% |
+| en-ru-uk | FLEURS ru | 775 | 6.46% | 5.1% |
+| en-ru-uk | FLEURS uk | 750 | 6.58% | 6.5% |
+| hu-fi-et | FLEURS hu | 905 | 13.66% | 13.6% |
+| hu-fi-et | FLEURS fi | 918 | 8.84% | 9.1% |
+| hu-fi-et | FLEURS et | 893 | 10.36% | 9.7% |
+
+Part of the Russian gap is `ё`: 224 hypotheses contain it against 134
+references, and `score.py` does not fold `ё` to `е`.
+
+Findings for Stage 4:
+
+- Word times come from `text::spans` with no VAD flags. A mid-sentence word
+  is usually one frame long, (t - 0.32 s, tw + 0.04 - 0.32 s), because the
+  start is the first emission moved back, not the previous word's end.
+  Only gaps of at most 3 frames are closed.
+- Zapformer streaming (`Stream::chunk`, zap branch) keeps no attention or
+  convolution caches. It re-encodes a sliding window of at most
+  2 x (left + chunk) + 13 fbank frames every chunk, chunk-masked, and keeps
+  the newest `chunk / 2` output frames. The C++ streaming path must do the
+  same to be byte-equal.
+- Zipformer streaming carries caches (keys, nonlinear-attention input,
+  values, conv tails). It pads the end with max(window x 160, 16000) zero
+  samples.
+- Parity methodology: tensor and exact-text parity run on the expanded F32 GGUF
+  (the reference dtype: INT4 values computed in f32). Q4_0 holds the same weights
+  bit-exactly, but ggml quantizes its activations to Q8_0 (the runtime's own integer
+  kernels quantize activations to int8 too). It is gated Stage 5 style: text agreement
+  and WER against the same baseline, with the runtime's integer-kernel output as a
+  cross-check.
+- Zapformer code: a shared `src/zapformer/` core extracted from `src/arch/gigaam`
+  (owner, 2027-01-02). First, move gigaam's Zapformer with no numeric change (gigaam
+  goldens bit-identical). Then add the tinyasr variation points as options:
+  - relative-position bias vs RoPE;
+  - causal running means vs global means;
+  - causal depthwise padding with input x3;
+  - ballast running-RMS norm + clamp vs RMSNorm;
+  - Swash vs SwishR/SiLU;
+  - lang_embed vs FiLM / fusion;
+  - chunk masks.
+  Open PR #313 (gigaam streaming) touches the same code.
+- Beam 4 changes the text against greedy on several golden clips (commas,
+  "400" vs "neljäsataa", "põhja pool" vs "põhjapool"), so beam parity is a
+  real gate, not a formality.
 
 ## Acceptance
 
@@ -149,7 +277,8 @@ Q4_0.
 | End of turn | `TRANSCRIBE_ROLE_TURN`, clip-scored (`transcribe_turn_run`), en-ru-uk only | turn-run golden clips (mid-sentence pauses and finished turns) | `p` within tolerance of `Model::full_head`, `ended` equal at threshold 0.5; `transcribe_model_roles` = ASR, TURN; hu-fi-et returns `UNSUPPORTED_ROLE` | MUST PASS | TODO |
 | Batch (offline) | run_batch vs serial | `uv run scripts/batch_parity.py --model <gguf> --samples-dir samples/wer/librispeech-test-clean --batch-sizes 2,4,8 --backend cpu` | byte-identical hypotheses + CPU tensor parity, or `ACCEPTED GAP — serial fallback` | MUST PASS | TODO |
 | Master presets | F32 / Q8_0 from `model.safetensors` | validate.py + WER on the master GGUFs | plausible transcripts; WER reported next to the default (no parity target: there is no runtime for master weights) | MUST PASS | TODO |
-| Long-form | > 30 s input | n/a | n/a | OUT OF SCOPE — owner: unsupported; inputs past the limit return `INPUT_TOO_LONG`, and segmentation (upstream: VAD + end-of-turn + pause compression, 20 s pieces) is the caller's job | TODO |
+| Input length | soft window (docs/input-limits.md bucket 3) | `transcribe_model_get_capabilities` + `build/bin/transcribe-cli -m <gguf> --language en samples/wer/librispeech-test-clean/<35 s clip>.wav` | `max_audio_ms` = 30000; a clip over 30 s decodes whole with a WARN (no INPUT_TOO_LONG), text-equal to the reference's whole-clip decode; streaming has no limit | MUST PASS (owner, 2027-01-02) | TODO |
+| Long-form | a chunker past the window | n/a | n/a | OUT OF SCOPE — owner: no chunker (FEATURE_LONG_FORM false); the upstream segmentation (VAD + end-of-turn + pause compression, 20 s pieces) is the caller's job | TODO |
 | Live session | partial / commit / replace events, periodic full-context re-decode | n/a | n/a | OUT OF SCOPE — the upstream Session re-decodes on a wall-clock schedule (not reproducible) and depends on the long-form segmentation; callers can build it from streaming + offline beam + the TURN role | TODO |
 | Context biasing | `run_params.vocabulary` (`TRANSCRIBE_FEATURE_VOCABULARY`) = upstream `set_context_phrases`, inside beam 4 | `build/bin/transcribe-cli -m <gguf> --language en --vocabulary "<terms>" <clip>` on golden clips with rare / cross-script terms | token-id phrase sequences equal to `ContextGraph::from_phrases` (as-is / lowercase / title-case variants, 2..12 tokens, at most 64 phrases, runtime BPE over the language's allowed ids), and transcript text-equal to the reference beam with the same phrases; default score 1.3; no terms = bit-exact unbiased decode | MUST PASS (owner, 2027-01-02) | TODO |
 | Context biasing | from raw text sources (`set_context`: rare-word extraction from titles, bios, captions) | n/a | n/a | OUT OF SCOPE — the public API takes a term list, not free text to mine; back in scope with a context-text extension | TODO |
