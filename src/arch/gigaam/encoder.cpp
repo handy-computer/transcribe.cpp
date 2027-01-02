@@ -656,7 +656,7 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
 
         x = ggml_add(ctx, stack_res, ggml_mul_mat(ctx, sw.proj_out_w, bypass));
         {
-            char nm[32];
+            char nm[48];
             std::snprintf(nm, sizeof(nm), "enc.stage.%zu.out", s);
             ggml_set_name(x, nm);
             eb.dumps.zap_stage_outs.push_back(x);
